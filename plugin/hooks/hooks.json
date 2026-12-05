@@ -1,0 +1,14 @@
+{
+  "description": "Chroniclr: deliver design decisions when code they cover is read or edited. Requires the chroniclr binary on PATH.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Read|Bash", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ]
+  }
+}

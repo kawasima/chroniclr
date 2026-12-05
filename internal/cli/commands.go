@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/kawasima/chroniclr/internal/claudecode"
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
@@ -144,4 +145,12 @@ func runExplain(env Env, args []string) error {
 		return err
 	}
 	return render.Explain(env.Stdout, e)
+}
+
+// runHook never fails: a broken hook must not stop the agent's work.
+func runHook(env Env, args []string) error {
+	if err := claudecode.Handle(env.Stdin, env.Stdout); err != nil {
+		fmt.Fprintf(env.Stderr, "chroniclr hook: %v\n", err)
+	}
+	return nil
 }

@@ -40,12 +40,15 @@ type State struct {
 	Epoch     int             `json:"epoch"`
 	Decisions map[string]Seen `json:"decisions"`
 	Turn      Turn            `json:"turn"`
+	// ProblemsWarned is set once the agent was told about unreadable records.
+	ProblemsWarned bool `json:"problemsWarned,omitempty"`
 }
 
 // NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
 func (s *State) NextEpoch() {
 	s.Epoch++
 	s.Decisions = map[string]Seen{}
+	s.ProblemsWarned = false
 }
 
 // Mark records a delivery. It never lowers explained to notified for the same content.
