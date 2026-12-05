@@ -44,6 +44,7 @@ func init() {
 		"record":    {"record a decision read as JSON from stdin", runRecord},
 		"resolve":   {"list decisions whose scope covers a path", runResolve},
 		"explain":   {"show a decision with its context", runExplain},
+		"challenge": {"list what a decision rests on that could be questioned", runChallenge},
 		"hook":      {"handle a Claude Code hook event read from stdin", runHook},
 		"question":  {"record a question read as JSON from stdin (question record)", runQuestion},
 		"validate":  {"check every record and the links between them", runValidate},

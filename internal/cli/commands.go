@@ -263,3 +263,26 @@ func runHook(env Env, args []string) error {
 	}
 	return nil
 }
+
+func runChallenge(env Env, args []string) error {
+	fl := newFlags("challenge", env.Stderr)
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(reorder(args)); err != nil {
+		return err
+	}
+	if fl.NArg() != 1 {
+		return errors.New("usage: chroniclr challenge <decision-id>")
+	}
+	c, err := loadCorpus(env)
+	if err != nil {
+		return err
+	}
+	ch, err := query.ChallengeDecision(c, fl.Arg(0))
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(env.Stdout, ch)
+	}
+	return render.Challenge(env.Stdout, ch)
+}
