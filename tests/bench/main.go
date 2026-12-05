@@ -16,9 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
-	"syscall"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -115,13 +113,7 @@ func measure(runs int, mk func(int) *exec.Cmd) result {
 		}
 		r.times = append(r.times, time.Since(start))
 		r.output = out.Len()
-		if ru, ok := cmd.ProcessState.SysUsage().(*syscall.Rusage); ok {
-			rss := int64(ru.Maxrss)
-			if runtime.GOOS != "darwin" { // Linux and the BSDs report KiB
-				rss *= 1024
-			}
-			r.maxRSS = max(r.maxRSS, rss)
-		}
+		r.maxRSS = max(r.maxRSS, peakRSS(cmd.ProcessState))
 	}
 	sort.Slice(r.times, func(i, j int) bool { return r.times[i] < r.times[j] })
 	return r
