@@ -107,15 +107,15 @@ func (c *Corpus) with(k decision.Kind, id string, rec Record) *Corpus {
 	return n
 }
 
-// newErrors returns the errors of after that before does not have.
+// newErrors returns the errors of after that are new or larger than in
+// before. Violations are compared, not messages: a record that shrinks an
+// existing inconsistency, such as withdrawing one of three competing
+// answers, is a repair and is allowed.
 func newErrors(before, after *Corpus) []Diagnostic {
-	had := map[string]bool{}
-	for _, d := range before.Errors() {
-		had[d.Code+"\x00"+d.Message] = true
-	}
+	had := violationSizes(before.Errors())
 	var out []Diagnostic
 	for _, d := range after.Errors() {
-		if !had[d.Code+"\x00"+d.Message] {
+		if d.Grows(had) {
 			out = append(out, d)
 		}
 	}

@@ -1,6 +1,7 @@
 package query
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,5 +137,39 @@ func TestClaimNotesFlagUnpinnedMutableSources(t *testing.T) {
 	notes := strings.Join(ClaimNotes(cl, corpus.Verdicts{Statuses: []string{"confirmed"}}), "; ")
 	if !strings.Contains(notes, "no revision") {
 		t.Fatalf("notes %q", notes)
+	}
+}
+
+// Review P2-4 (second round): a problem in a record a query was built from
+// is shown with the result, not only with that record.
+func TestQuestionCycleIsShownWithTheDecision(t *testing.T) {
+	root := t.TempDir()
+	os.Mkdir(filepath.Join(root, corpus.DirName), 0o755)
+	for _, q := range []string{"Q-0000000000Q1", "Q-0000000000Q2", "Q-0000000000Q3"} {
+		mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+	}
+	for i, p := range [][2]string{{"Q-0000000000Q1", "Q-0000000000Q2"}, {"Q-0000000000Q2", "Q-0000000000Q3"}, {"Q-0000000000Q3", "Q-0000000000Q1"}} {
+		id := fmt.Sprintf("R-00000000000%d", i+1)
+		mustCreate(t, root, id, &decision.Reframing{ID: id, From: p[0], To: p[1], Relation: "broader", Reason: "r", Recorded: rec})
+	}
+	d := newDecision("D-0000000000D1", "x")
+	d.Question = "Q-0000000000Q1"
+	mustCreate(t, root, d.ID, d)
+	c, err := corpus.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(ds []corpus.Diagnostic) bool {
+		for _, x := range ds {
+			if x.Code == "question-cycle" {
+				return true
+			}
+		}
+		return false
+	}
+	ch, _ := ChallengeDecision(c, d.ID)
+	e, _ := Explain(c, d.ID)
+	if !has(ch.Diagnostics) || !has(e.Diagnostics) {
+		t.Fatalf("challenge %v, explain %v", ch.Diagnostics, e.Diagnostics)
 	}
 }

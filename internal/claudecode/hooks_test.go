@@ -100,24 +100,15 @@ func edit(t *testing.T, root, rel string) hookOut {
 
 func denied(o hookOut) bool { return o.HookSpecificOutput.PermissionDecision == "deny" }
 
-// explainPages returns every page of `chroniclr explain id` as printed.
-func explainPages(t *testing.T, root, id string) []string {
+// summary returns what `chroniclr explain id` prints.
+func summary(t *testing.T, root, id string) string {
 	t.Helper()
 	c, _ := corpus.Load(root)
 	e, err := query.Explain(c, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, n, err := render.ExplainPage(e, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pages := []string{first}
-	for i := 2; i <= n; i++ {
-		p, _, _ := render.ExplainPage(e, i)
-		pages = append(pages, p)
-	}
-	return pages
+	return render.ExplainSummary(e, render.DefaultInvocation)
 }
 
 func bash(t *testing.T, root, stdout string) {
@@ -125,11 +116,7 @@ func bash(t *testing.T, root, stdout string) {
 		"tool_input": map[string]any{"command": "chroniclr explain x"}, "tool_response": map[string]any{"stdout": stdout, "stderr": ""}})
 }
 
-func explainAll(t *testing.T, root, id string) {
-	for _, p := range explainPages(t, root, id) {
-		bash(t, root, p)
-	}
-}
+func explainAll(t *testing.T, root, id string) { bash(t, root, summary(t, root, id)) }
 
 func TestReadNotifiesEachDecisionOnce(t *testing.T) {
 	root := fixture(t)
@@ -155,7 +142,7 @@ func TestEditRequiresExplainOfPreferredButNotPrecedent(t *testing.T) {
 	if denied(edit(t, root, "src/util/Strings.java")) {
 		t.Fatal("edit covered only by a precedent was blocked")
 	}
-	page := explainPages(t, root, preferredID)[0]
+	page := summary(t, root, preferredID)
 	bash(t, root, page[:len(page)-10]) // truncated: no receipt
 	if !denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("truncated explain output counted as explained")
@@ -169,7 +156,7 @@ func TestEditRequiresExplainOfPreferredButNotPrecedent(t *testing.T) {
 // Review P2-1.
 func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
 	root := fixture(t)
-	page := explainPages(t, root, preferredID)[0]
+	page := summary(t, root, preferredID)
 	lines := strings.Split(strings.TrimRight(page, "\n"), "\n")
 	bash(t, root, lines[len(lines)-1]+"\n")                               // | tail -1
 	bash(t, root, lines[0]+"\n"+lines[len(lines)-1]+"\n")                 // | sed -n '1p;$p'
@@ -181,35 +168,47 @@ func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
 	}
 }
 
-// Review P1-1: a decision too large for one output is read page by page,
-// and the edit is allowed once every page has arrived.
-func TestLargeDecisionCanBeReadInPages(t *testing.T) {
+// Review P1-1 (second round): reading before an edit always ends. However
+// many binding decisions cover a file, an edit requires at most
+// render.MaxRequired summaries of bounded size, and after a context reset
+// half-way the agent reads them again and goes on.
+func TestRequiredReadingIsBoundedAndSurvivesCompaction(t *testing.T) {
 	root := fixture(t)
-	big := newDecision("D-0000000000G1", decision.ForceRequired, "src/big/**")
-	big.Context = strings.Repeat("A long account of how the decision came about. ", 1500)
-	q := &decision.Question{ID: "Q-0000000000Q2", Text: "Big?", Recorded: rec}
-	mustCreate(t, root, q.ID, q)
-	big.Question = q.ID
-	mustCreate(t, root, big.ID, big)
-	pages := explainPages(t, root, big.ID)
-	if len(pages) < 3 {
-		t.Fatalf("expected several pages, got %d", len(pages))
+	var ids []string
+	for i := range 20 {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		q := fmt.Sprintf("Q-00000000%04d", i)
+		mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+		d := newDecision(id, decision.ForceRequired, "src/hot/**")
+		d.Question = q
+		d.Context = strings.Repeat("A long account of how the decision came about. ", 1500)
+		mustCreate(t, root, id, d)
+		ids = append(ids, id)
 	}
-	for i, p := range pages {
-		if len(p) > 30*1024 {
-			t.Fatalf("page %d is %d bytes, more than the agent is shown in full", i+1, len(p))
+	o := edit(t, root, "src/hot/A.java")
+	reason := o.HookSpecificOutput.PermissionDecisionReason
+	if !denied(o) || strings.Count(reason, "\n- D-") != render.MaxRequired || !strings.Contains(reason, "12 more binding decision(s)") {
+		t.Fatalf("unexpected refusal: %s", reason)
+	}
+	read := func(n int) {
+		total := 0
+		for _, id := range ids[:n] {
+			s := summary(t, root, id)
+			total += len(s)
+			bash(t, root, s)
+		}
+		if total > render.MaxRequired*render.SummaryBudget {
+			t.Fatalf("required reading is %d bytes", total)
 		}
 	}
-	for _, p := range pages[:len(pages)-1] {
-		bash(t, root, p)
+	read(4)
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "compact"})
+	if !denied(edit(t, root, "src/hot/A.java")) {
+		t.Fatal("compaction did not reset what was read")
 	}
-	o := edit(t, root, "src/big/A.java")
-	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, fmt.Sprintf("--page %d", len(pages))) {
-		t.Fatalf("missing page not named: %+v", o)
-	}
-	bash(t, root, pages[len(pages)-1])
-	if denied(edit(t, root, "src/big/A.java")) {
-		t.Fatal("still blocked after every page was read")
+	read(render.MaxRequired)
+	if o := edit(t, root, "src/hot/A.java"); denied(o) {
+		t.Fatalf("still blocked after reading every required summary: %s", o.HookSpecificOutput.PermissionDecisionReason)
 	}
 }
 
@@ -265,14 +264,35 @@ func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
 	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
 	o, _ := read(t, root, "src/ast/Node.java")
 	ctx := o.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "1 problem(s)") {
+	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "could not read 1 decision or withdrawal file(s)") {
 		t.Fatalf("expected notice and warning, got %q", ctx)
 	}
-	if o, _ := read(t, root, "src/x.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, "problem(s)") {
+	if o, _ := read(t, root, "src/x.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, "could not") {
 		t.Fatal("warning repeated")
 	}
 	if !denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("broken record disabled enforcement")
+	}
+}
+
+// Review P1-2 (second round): an edit straight after a decision file broke,
+// with no Read before it, is not let through as if nothing covered it.
+func TestEditTellsWhenTheDecisionsCouldNotAllBeRead(t *testing.T) {
+	root := fixture(t)
+	explainAll(t, root, preferredID)
+	broken := filepath.Join(root, corpus.DirName, "decisions", "D-0000000000R9.yaml")
+	os.WriteFile(broken, []byte("id: D-0000000000R9\nforce: required\n"), 0o644) // e.g. after a checkout
+	o := edit(t, root, "src/ast/Node.java")
+	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "D-0000000000R9.yaml could not be read") ||
+		!strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "retry the edit") {
+		t.Fatalf("not told: %+v", o)
+	}
+	if denied(edit(t, root, "src/ast/Node.java")) {
+		t.Fatal("blocked again after being told")
+	}
+	os.WriteFile(broken, []byte("id: [\n"), 0o644) // broken in a new way
+	if !denied(edit(t, root, "src/ast/Node.java")) {
+		t.Fatal("a new problem in the same corpus was not told")
 	}
 }
 
@@ -285,10 +305,10 @@ func TestContradictionsAreShownWithTheDecisions(t *testing.T) {
 	o, _ := read(t, root, "src/ast/Node.java")
 	ctx := o.HookSpecificOutput.AdditionalContext
 	if !strings.Contains(ctx, preferredID+" [preferred] statement "+preferredID+" (2 problem(s) reported") ||
-		!strings.Contains(ctx, "contradict") {
+		!strings.Contains(ctx, "both current but conflict with each other") {
 		t.Fatalf("contradiction not shown: %q", ctx)
 	}
-	page := explainPages(t, root, preferredID)[0]
+	page := summary(t, root, preferredID)
 	if !strings.Contains(page, "Problem: D-0000000000P1 and D-0000000000P2 are both current but conflict") {
 		t.Fatalf("explain does not show the conflict:\n%s", page)
 	}
@@ -301,7 +321,7 @@ func TestNewAnnotationRequiresExplainAgain(t *testing.T) {
 		t.Fatal("blocked after explain")
 	}
 	mustCreate(t, root, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Found later.",
-		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"}, Recorded: rec})
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation", Source: "test:fixture"}, Recorded: rec})
 	if !denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("explanation changed but the old receipt still counted")
 	}
@@ -376,7 +396,10 @@ func TestStopAsksOncePerTurnAndOnlyAfterEdits(t *testing.T) {
 
 func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 	root := fixture(t)
-	mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "**"))
+	mustCreate(t, root, "Q-0000000000Q9", &decision.Question{ID: "Q-0000000000Q9", Text: "Which Java?", Recorded: rec})
+	r1 := newDecision("D-0000000000R1", decision.ForceRequired, "**")
+	r1.Question = "Q-0000000000Q9"
+	mustCreate(t, root, r1.ID, r1)
 	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	ctx := o.HookSpecificOutput.AdditionalContext
 	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 statement D-0000000000R1") || strings.Contains(ctx, "- "+preferredID) {

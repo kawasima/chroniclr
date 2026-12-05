@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kawasima/chroniclr/internal/claudecode"
+	"github.com/kawasima/chroniclr/internal/render"
 )
 
 type result struct {
@@ -131,7 +134,7 @@ func TestRecordFillsClaimRecorderFromEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	agent := map[string]string{"CLAUDECODE": "1"}
-	in := `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]},"claims":[{"text":"t","kind":"fact","provenance":{"assertedBy":"human:maintainer","extraction":"summary"}}]}`
+	in := `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]},"claims":[{"text":"t","kind":"fact","provenance":{"assertedBy":"human:maintainer","source":"test:fixture","extraction":"summary"}}]}`
 	r := run(t, dir, in, agent, "record", "--json")
 	if r.code != 0 {
 		t.Fatal(r.stderr)
@@ -139,7 +142,7 @@ func TestRecordFillsClaimRecorderFromEnvironment(t *testing.T) {
 	var created struct{ ID string }
 	json.Unmarshal([]byte(r.stdout), &created)
 	out := run(t, dir, "", nil, "explain", created.ID, "--section", "claims").stdout
-	if !strings.Contains(out, "C1 [fact, unverified]") || !strings.Contains(out, "Asserted by human:maintainer, recorded by agent:claude-code (summary)") {
+	if !strings.Contains(out, "C1 [fact, unverified]") || !strings.Contains(out, "Asserted by human:maintainer, recorded by agent:claude-code (summary of test:fixture)") {
 		t.Fatalf("unexpected explain output:\n%s", out)
 	}
 	forged := strings.Replace(in, `"extraction":"summary"`, `"extraction":"summary","recordedBy":"human:maintainer"`, 1)
@@ -202,11 +205,12 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 	q1 := recordJSON(t, dir, `{"text":"How do we send updated data to system B?"}`, "question", "record")
 	q2 := recordJSON(t, dir, `{"text":"How does system B learn about changes?"}`, "question", "record")
 	d := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q1+`","statement":"Send IDs over SQS and let B read the shared database","scope":{"include":["sync/**"]},
-		"claims":[{"text":"Payloads exceed the SQS message size limit","kind":"fact","provenance":{"assertedBy":"human","extraction":"summary"}}]}`, "record")
+		"claims":[{"text":"Payloads exceed the SQS message size limit","kind":"fact","provenance":{"assertedBy":"human","source":"test:fixture","extraction":"summary"}}]}`, "record")
 	recordJSON(t, dir, `{"from":"`+q1+`","to":"`+q2+`","relation":"broader","reason":"Sending updated data was one possible answer, not the goal."}`, "reframe")
 	recordJSON(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"refuted","text":"Only 2% of payloads exceed the limit.","provenance":{"assertedBy":"agent","source":"metrics:sync-sizes","extraction":"observation"}}`, "annotate")
-	out := run(t, dir, "", nil, "explain", d).stdout
+	out := run(t, dir, "", nil, "explain", d).stdout + run(t, dir, "", nil, "explain", d, "--section", "related").stdout
 	for _, want := range []string{
+		"Reframed 1 time(s)",
 		q2 + " is broader than this question",
 		"Sending updated data was one possible answer",
 		"## Added after the decision",
@@ -218,7 +222,7 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	if r := run(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"confirmed","text":"x","provenance":{"assertedBy":"agent","recordedBy":"human","extraction":"observation"}}`, nil, "annotate"); r.code == 0 {
+	if r := run(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"confirmed","text":"x","provenance":{"assertedBy":"agent","recordedBy":"human","source":"test:fixture","extraction":"observation"}}`, nil, "annotate"); r.code == 0 {
 		t.Fatal("caller-supplied recordedBy accepted on annotate")
 	}
 }
@@ -242,7 +246,7 @@ func TestCommandsRefuseEmptyDecisionReferences(t *testing.T) {
 	if r := run(t, dir, "", nil, "withdraw", "", "--reason", "x"); r.code == 0 {
 		t.Fatal("withdraw with an empty id succeeded")
 	}
-	if r := run(t, dir, `{"text":"later","provenance":{"assertedBy":"agent","extraction":"observation"}}`, nil, "annotate"); r.code == 0 {
+	if r := run(t, dir, `{"text":"later","provenance":{"assertedBy":"agent","source":"test:fixture","extraction":"observation"}}`, nil, "annotate"); r.code == 0 {
 		t.Fatal("annotate without a target succeeded")
 	}
 	if r := run(t, dir, "", nil, "explain", ""); r.code == 0 {
@@ -304,24 +308,88 @@ func TestRecordNumbersLocalIDsAfterGivenOnes(t *testing.T) {
 	}
 }
 
-func TestExplainPagesAndSections(t *testing.T) {
+func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	long := strings.Repeat("A long context sentence. ", 3000)
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
-	first := run(t, dir, "", nil, "explain", id)
-	if first.code != 0 || !strings.Contains(first.stdout, "Continued: run `chroniclr explain "+id+" --page 2`") || !strings.Contains(first.stdout, "page=1/") {
-		t.Fatalf("first page:\n%.400s", first.stdout)
+	summary := run(t, dir, "", nil, "explain", id)
+	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "Full context: see --section context") {
+		t.Fatalf("summary (%d bytes):\n%.400s", len(summary.stdout), summary.stdout)
 	}
-	if r := run(t, dir, "", nil, "explain", id, "--page", "2"); r.code != 0 || !strings.Contains(r.stdout, "page=2/") {
-		t.Fatalf("page 2: %s", r.stderr)
+	if r := run(t, dir, "", nil, "explain", id, "--page", "2"); r.code == 0 {
+		t.Fatal("--page without --section accepted")
 	}
-	if r := run(t, dir, "", nil, "explain", id, "--page", "99"); r.code == 0 {
+	first := run(t, dir, "", nil, "explain", id, "--section", "context")
+	if first.code != 0 || !strings.Contains(first.stdout, "Continued: run `chroniclr explain "+id+" --section context --page 2`") || strings.Contains(first.stdout, "Chroniclr-Explain-Receipt") {
+		t.Fatalf("section page 1:\n%.400s", first.stdout)
+	}
+	if r := run(t, dir, "", nil, "explain", id, "--section", "context", "--page", "99"); r.code == 0 {
 		t.Fatal("page past the end accepted")
 	}
-	if r := run(t, dir, "", nil, "explain", id, "--section", "arguments"); r.code != 0 || strings.Contains(r.stdout, "Chroniclr-Explain-Receipt") {
-		t.Fatalf("section: %+v", r)
+}
+
+// Review P1-2 (second round): resolve tells "nothing covers this" apart from
+// "could not check".
+func TestResolveSaysWhenItCouldNotCheckEverything(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	if r := run(t, dir, "", nil, "resolve", "--path", "src/A.java"); !strings.Contains(r.stdout, "No decisions cover src/A.java.") {
+		t.Fatalf("empty corpus: %s", r.stdout)
+	}
+	os.MkdirAll(filepath.Join(dir, ".chroniclr", "decisions"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", "D-0000000000B9.yaml"), []byte("id: [\n"), 0o644)
+	r := run(t, dir, "", nil, "resolve", "--path", "src/A.java")
+	if strings.Contains(r.stdout, "No decisions cover") || !strings.Contains(r.stdout, "Incomplete: 1 decision or withdrawal file(s) could not be read") {
+		t.Fatalf("incomplete resolve:\n%s", r.stdout)
+	}
+	if r := run(t, dir, "", nil, "resolve", "--path", "src/A.java", "--json"); !strings.Contains(r.stdout, `"complete": false`) {
+		t.Fatalf("json: %s", r.stdout)
+	}
+	if r := run(t, dir, "", nil, "explain", "D-0000000000B9"); !strings.Contains(r.stderr, "exists but") {
+		t.Fatalf("explain of an unreadable decision: %s", r.stderr)
+	}
+}
+
+// Review P2-2 (second round): an edit refused from another working
+// directory can be resumed by running exactly what the refusal says.
+func TestRefusedEditCanBeResumedFromAnotherDirectory(t *testing.T) {
+	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	workspace := t.TempDir()
+	repo := filepath.Join(workspace, "project-a")
+	os.MkdirAll(repo, 0o755)
+	run(t, repo, "", nil, "init")
+	q := recordJSON(t, repo, `{"text":"How?"}`, "question", "record")
+	id := recordJSON(t, repo, `{`+grounds+`"question":"`+q+`","statement":"Keep it","force":"required","scope":{"include":["src/**"]}}`, "record")
+	hook := func(event map[string]any) string {
+		event["session_id"], event["cwd"] = "s1", workspace
+		raw, _ := json.Marshal(event)
+		var out bytes.Buffer
+		claudecode.Handle(bytes.NewReader(raw), &out)
+		return out.String()
+	}
+	editEvent := map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(repo, "src", "A.java")}}
+	refusal := hook(editEvent)
+	want := "chroniclr --root " + repo + " explain "
+	if !strings.Contains(refusal, want) {
+		t.Fatalf("refusal does not name the corpus: %s", refusal)
+	}
+	// The agent runs the command it was given, from the workspace.
+	r := run(t, workspace, "", nil, "--root", repo, "explain", id)
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	hook(map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Bash",
+		"tool_input":    map[string]any{"command": "chroniclr --root " + repo + " explain " + id},
+		"tool_response": map[string]any{"stdout": r.stdout}})
+	if out := hook(editEvent); strings.Contains(out, "deny") {
+		t.Fatalf("still refused: %s", out)
+	}
+	if r := run(t, workspace, "", nil, "--root", workspace, "resolve", "--path", "x"); r.code == 0 {
+		t.Fatal("--root without a corpus accepted")
 	}
 }
 
@@ -366,7 +434,7 @@ func TestAnnotateStoresTheFullDecisionID(t *testing.T) {
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	d := recordJSON(t, dir, `{`+grounds+`"statement":"s","scope":{"include":["**"]}}`, "record")
-	a := recordJSON(t, dir, `{"target":{"decision":"`+d[:6]+`"},"text":"later","provenance":{"assertedBy":"agent","extraction":"observation"}}`, "annotate")
+	a := recordJSON(t, dir, `{"target":{"decision":"`+d[:6]+`"},"text":"later","provenance":{"assertedBy":"agent","source":"test:fixture","extraction":"observation"}}`, "annotate")
 	raw, _ := os.ReadFile(filepath.Join(dir, ".chroniclr", "annotations", a+".yaml"))
 	if !strings.Contains(string(raw), "decision: "+d) {
 		t.Fatalf("annotation stored:\n%s", raw)

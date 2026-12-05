@@ -23,7 +23,7 @@ func reframing(id, from, to, rel string) *decision.Reframing {
 
 func annotation(id, claim, status string) *decision.Annotation {
 	return &decision.Annotation{ID: id, Target: decision.Target{Decision: "D-0000000000A1", Claim: claim}, Status: status, Text: "t",
-		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"}, Recorded: rec}
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation", Source: "test:fixture"}, Recorded: rec}
 }
 
 func claimed(status string) *decision.Decision {

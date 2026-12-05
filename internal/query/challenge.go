@@ -74,7 +74,7 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 		return nil, err
 	}
 	ch := &Challenge{
-		Decision: d, Status: c.Status(d.ID), Diagnostics: c.DiagnosticsOf(d.ID),
+		Decision: d, Status: c.Status(d.ID),
 		Claims: []ClaimReview{}, Rejected: []RejectedOption{}, Foundations: []Foundation{},
 		Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID),
 	}
@@ -126,7 +126,30 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 			ch.Foundations = append(ch.Foundations, Foundation{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle, Diagnostics: c.DiagnosticsOf(t.ID)})
 		}
 	}
+	ch.Diagnostics = c.DiagnosticsFor(ch.sources()...)
 	return ch, nil
+}
+
+// sources lists the records the challenge was built from, so that problems
+// among them, such as a cycle in the question hierarchy, are shown with it.
+func (ch *Challenge) sources() []string {
+	ids := []string{ch.Decision.ID}
+	if q := ch.Questions; q != nil {
+		ids = append(ids, q.Self.ID)
+		for _, ls := range [][]LinkedQuestion{q.Broader, q.Narrower, q.Related} {
+			for _, l := range ls {
+				ids = append(ids, l.Question.ID)
+				ids = append(ids, l.Via...)
+			}
+		}
+	}
+	for _, f := range ch.Foundations {
+		ids = append(ids, f.Decision.ID)
+	}
+	for _, a := range ch.Annotations {
+		ids = append(ids, a.ID)
+	}
+	return ids
 }
 
 // ClaimNotes lists what a reader should weigh before relying on a claim:
@@ -161,8 +184,10 @@ func ClaimNotes(cl decision.Claim, v corpus.Verdicts) []string {
 	} else if p.Extraction == "inference" {
 		notes = append(notes, "inferred by "+p.AssertedBy+"; no source states it")
 	}
-	if p.Source == "" && p.Extraction != "observation" {
-		notes = append(notes, "no source given")
+	if p.Source == "" {
+		// Only an inference may lack a source (the schema requires one
+		// for quotes, summaries and observations).
+		notes = append(notes, "no source given; it rests on the recorder's reasoning alone")
 	}
 	if p.Source != "" && p.Revision == "" && mutableSource(p.Source) {
 		notes = append(notes, "the source can change and no revision was recorded; it may no longer read as it did")

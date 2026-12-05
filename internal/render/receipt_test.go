@@ -22,13 +22,9 @@ func explanation(statement, context string) *query.Explanation {
 	}
 }
 
-func page(t *testing.T, e *query.Explanation, n int) string {
+func page(t *testing.T, e *query.Explanation, _ int) string {
 	t.Helper()
-	text, _, err := ExplainPage(e, n)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return text
+	return ExplainSummary(e, DefaultInvocation)
 }
 
 func lines(s string) []string { return strings.Split(strings.TrimRight(s, "\n"), "\n") }
@@ -36,7 +32,7 @@ func lines(s string) []string { return strings.Split(strings.TrimRight(s, "\n"),
 func TestReceiptFromCompletePage(t *testing.T) {
 	e := explanation("Keep separate types.", "ctx")
 	got, ok := ParseReceipt(page(t, e, 1))
-	if !ok || got.DecisionID != e.Decision.ID || got.ContentHash != e.ContentHash() || got.Page != 1 || got.Pages != 1 {
+	if !ok || got.DecisionID != e.Decision.ID || got.ContentHash != e.ContentHash() {
 		t.Fatalf("got %+v %v", got, ok)
 	}
 }
@@ -74,30 +70,60 @@ func TestReceiptInRecordTextDoesNotCount(t *testing.T) {
 	}
 }
 
-// Review P1-1: a decision of any size is delivered in pages that each fit
-// and each carry a receipt.
-func TestLargeExplanationIsPaged(t *testing.T) {
-	big := strings.Repeat("A sentence of a long context that keeps going. ", 40) + "\n"
-	e := explanation("Keep separate types.", strings.Repeat(big, 60)+strings.Repeat("x", 3*PageBudget))
-	_, n, err := ExplainPage(e, 1)
+// Review P1-1 (second round): what an agent must read before an edit has a
+// fixed size, however large the decision; the rest is in sections, which
+// are paged and carry no receipt.
+func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
+	long := strings.Repeat("A sentence of a long text that keeps going. ", 400)
+	e := explanation(long, long+"\n"+strings.Repeat("x", 3*PageBudget))
+	d := e.Decision
+	d.Rationale = long
+	for i := range 40 {
+		id := fmt.Sprint(i + 1)
+		d.Options = append(d.Options, decision.Option{ID: "O" + id, Text: long, Chosen: i == 0, RejectedBecause: map[bool]string{true: "", false: long}[i == 0]})
+		d.Claims = append(d.Claims, decision.Claim{ID: "C" + id, Text: long, Kind: "fact", Status: "unverified",
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "inference"}})
+		d.ReconsiderWhen = append(d.ReconsiderWhen, decision.Reconsideration{Text: long})
+		e.Diagnostics = append(e.Diagnostics, corpus.Diagnostic{Severity: corpus.SeverityError, Message: long})
+	}
+	out := ExplainSummary(e, DefaultInvocation)
+	if len(out) > SummaryBudget {
+		t.Fatalf("summary is %d bytes, budget %d", len(out), SummaryBudget)
+	}
+	if r, ok := ParseReceipt(out); !ok || r.ContentHash != e.ContentHash() {
+		t.Fatalf("summary has no valid receipt")
+	}
+	for _, want := range []string{"## Decision", "## Rationale", "## Reconsider when", "more: see --section"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary lacks %q", want)
+		}
+	}
+	_, n, err := ExplainSection(e, "context", 1, DefaultInvocation)
 	if err != nil || n < 3 {
-		t.Fatalf("pages %d, err %v", n, err)
+		t.Fatalf("context pages %d, err %v", n, err)
 	}
 	for i := 1; i <= n; i++ {
-		out := page(t, e, i)
-		if len(out) > 20*1024 {
-			t.Errorf("page %d is %d bytes", i, len(out))
+		text, _, _ := ExplainSection(e, "context", i, DefaultInvocation)
+		if len(text) > PageBudget+1024 || strings.Contains(text, ReceiptPrefix) {
+			t.Errorf("page %d: %d bytes or has a receipt", i, len(text))
 		}
-		r, ok := ParseReceipt(out)
-		if !ok || r.Page != i || r.Pages != n || r.ContentHash != e.ContentHash() {
-			t.Errorf("page %d: receipt %+v %v", i, r, ok)
-		}
-		if i < n && !strings.Contains(out, fmt.Sprintf("--page %d", i+1)) {
+		if i < n && !strings.Contains(text, fmt.Sprintf("--section context --page %d", i+1)) {
 			t.Errorf("page %d does not say how to continue", i)
 		}
 	}
-	if _, _, err := ExplainPage(e, n+1); err == nil {
+	if _, _, err := ExplainSection(e, "context", n+1, DefaultInvocation); err == nil {
 		t.Error("page past the end accepted")
+	}
+}
+
+func TestCommandsNameTheCorpus(t *testing.T) {
+	e := explanation("Keep.", strings.Repeat("y", 3*PageBudget))
+	inv := RootInvocation("/work/my project")
+	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section") {
+		t.Fatalf("summary:\n%s", out)
+	}
+	if out, _, _ := ExplainSection(e, "context", 1, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section context --page 2") {
+		t.Fatalf("section:\n%.300s", out)
 	}
 }
 
@@ -105,14 +131,14 @@ func TestSectionsHaveNoReceipt(t *testing.T) {
 	e := explanation("Keep.", "")
 	e.Decision.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact", Status: "confirmed",
 		Provenance: decision.Provenance{AssertedBy: "human:maintainer", RecordedBy: "agent", Extraction: "summary", Source: "github:issue:1", Revision: "git:abc", Excerpt: "quoted"}}}
-	out, _, err := ExplainSection(e, "claims", 1)
+	out, _, err := ExplainSection(e, "claims", 1, DefaultInvocation)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out, ReceiptPrefix) || !strings.Contains(out, "at git:abc") || !strings.Contains(out, "quoted") {
 		t.Fatalf("section:\n%s", out)
 	}
-	if _, _, err := ExplainSection(e, "bogus", 1); err == nil {
+	if _, _, err := ExplainSection(e, "bogus", 1, DefaultInvocation); err == nil {
 		t.Fatal("unknown section accepted")
 	}
 }

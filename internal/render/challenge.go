@@ -2,17 +2,16 @@ package render
 
 import (
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
-// Challenge writes what a decision rests on, for questioning it, as Markdown.
-func Challenge(w io.Writer, ch *query.Challenge) error {
+// ChallengePage renders page n of what a decision rests on, for questioning
+// it, as Markdown, and returns the number of pages.
+func ChallengePage(ch *query.Challenge, n int, inv Invocation) (string, int, error) {
 	d := ch.Decision
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Challenging %s: %s\n\n", d.ID, FirstLine(d.Statement))
 	fmt.Fprintf(&b, "Force: %s. Status: %s.\n", d.Force, ch.Status.Lifecycle)
 	diagnostics(&b, ch.Diagnostics)
 	b.WriteString("\nThis lists everything the decision rests on and what was set aside, with what to weigh in each. It does not argue for or against the decision.\n")
@@ -108,6 +107,8 @@ func Challenge(w io.Writer, ch *query.Challenge) error {
 		b.WriteString("\n## Added after the decision\n\n")
 		annotationsFull(&b, ch.Annotations)
 	}
-	_, err := io.WriteString(w, b.String())
-	return err
+	heading := fmt.Sprintf("# Challenging %s: %s", d.ID, clip(FirstLine(d.Statement), 300))
+	return Page(heading, b.String(), n, func(next int) string {
+		return inv.Cmd("challenge", d.ID, "--page", fmt.Sprint(next))
+	})
 }

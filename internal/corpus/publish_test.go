@@ -2,6 +2,9 @@ package corpus
 
 import (
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -65,5 +68,93 @@ func TestPublishRefusesNewInconsistencyButNotOldOnes(t *testing.T) {
 	}
 	if n := len(mustLoad(t, root).Decisions); n != 2 {
 		t.Fatalf("%d decisions on disk, want 2", n)
+	}
+}
+
+func answerTo(id, q string) *decision.Decision {
+	d := sampleDecision(id, "src/**")
+	d.Question = q
+	return d
+}
+
+// Review P2-1 (second round): a record that shrinks an inconsistency left by
+// a merge is a repair and is accepted; one that enlarges it is not.
+func TestPublishAcceptsRepairsThatShrinkAnInconsistency(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, question("Q-0000000000Q1"))
+	for _, id := range []string{"D-0000000000D1", "D-0000000000D2", "D-0000000000D3"} {
+		mustCreate(t, root, answerTo(id, "Q-0000000000Q1")) // three branches merged
+	}
+	if _, _, err := Publish(root, decision.KindDecision, func(c *Corpus, id string) (Record, error) {
+		return answerTo(id, "Q-0000000000Q1"), nil
+	}); err == nil {
+		t.Fatal("a fourth competing answer was accepted")
+	}
+	if _, _, err := Publish(root, decision.KindWithdrawal, func(c *Corpus, id string) (Record, error) {
+		return &decision.Withdrawal{ID: id, Decision: "D-0000000000D3", Reason: "r", Recorded: rec}, nil
+	}); err != nil {
+		t.Fatalf("withdrawing one of three competing answers was refused: %v", err)
+	}
+	// Merging two of the remaining answers leaves the new one and D2 competing:
+	// a different pair, but no more answers than before.
+	if _, _, err := Publish(root, decision.KindDecision, func(c *Corpus, id string) (Record, error) {
+		d := answerTo(id, "Q-0000000000Q1")
+		d.Supersedes = []string{"D-0000000000D1"}
+		return d, nil
+	}); err != nil {
+		t.Fatalf("superseding one competing answer was refused: %v", err)
+	}
+	if _, _, err := Publish(root, decision.KindDecision, func(c *Corpus, id string) (Record, error) {
+		d := answerTo(id, "Q-0000000000Q1")
+		d.Supersedes = slices.Collect(maps.Keys(c.Decisions))
+		return d, nil
+	}); err != nil {
+		t.Fatalf("the final merge was refused: %v", err)
+	}
+	if c := mustLoad(t, root); len(c.Errors()) != 0 {
+		t.Fatalf("not repaired: %v", c.Errors())
+	}
+}
+
+func TestPublishAcceptsPartialMergeOfAFork(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000D0", "src/**"))
+	for _, id := range []string{"D-0000000000F1", "D-0000000000F2", "D-0000000000F3"} {
+		mustCreate(t, root, successor(id, "D-0000000000D0"))
+	}
+	supersede := func(olds ...string) error {
+		_, _, err := Publish(root, decision.KindDecision, func(c *Corpus, id string) (Record, error) {
+			return successor(id, olds...), nil
+		})
+		return err
+	}
+	if err := supersede("D-0000000000D0"); err == nil {
+		t.Fatal("a fourth branch was accepted")
+	}
+	if err := supersede("D-0000000000F1", "D-0000000000F2"); err != nil {
+		t.Fatalf("merging two of three branches was refused: %v", err)
+	}
+}
+
+func TestCurrentSuccessorsOfALongHistory(t *testing.T) {
+	c := &Corpus{Decisions: map[string]*decision.Decision{}, Questions: map[string]*decision.Question{},
+		Withdrawals: map[string]*decision.Withdrawal{}, Annotations: map[string]*decision.Annotation{}, Reframings: map[string]*decision.Reframing{}}
+	prev := ""
+	var last string
+	for i := range 5000 {
+		id := fmt.Sprintf("D-%012d", i)
+		d := sampleDecision(id, "src/**")
+		if prev != "" {
+			d.Supersedes = []string{prev}
+		}
+		c.Decisions[id] = d
+		prev, last = id, id
+	}
+	c.project()
+	if got := c.CurrentSuccessors("D-000000000000"); len(got) != 1 || got[0] != last {
+		t.Fatalf("successors %v", got)
+	}
+	if len(c.Errors()) != 0 {
+		t.Fatalf("errors %v", c.Errors())
 	}
 }

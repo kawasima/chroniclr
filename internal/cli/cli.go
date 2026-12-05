@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/render"
 )
 
 // Env carries the process environment so commands can be tested.
@@ -20,6 +22,9 @@ type Env struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Dir    string
+	// Root is the repository given with --root. When empty, commands find
+	// the corpus by walking up from Dir.
+	Root   string
 	Getenv func(string) string
 	Now    func() time.Time
 }
@@ -57,6 +62,18 @@ func init() {
 
 // Run executes the command line and returns the process exit code.
 func Run(env Env, args []string) int {
+	for len(args) > 0 && (args[0] == "--root" || strings.HasPrefix(args[0], "--root=")) {
+		_, rest, ok := strings.Cut(args[0], "=")
+		if !ok {
+			if len(args) < 2 {
+				fmt.Fprintln(env.Stderr, "chroniclr: --root needs a directory")
+				return 2
+			}
+			rest, args = args[1], args[1:]
+		}
+		env.Root = rest
+		args = args[1:]
+	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		usage(env.Stdout)
 		return 0
@@ -75,19 +92,45 @@ func Run(env Env, args []string) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: chroniclr <command> [options]")
+	fmt.Fprintln(w, "usage: chroniclr [--root <repository>] <command> [options]")
 	fmt.Fprintln(w)
 	for _, name := range sortedKeys(commands) {
 		fmt.Fprintf(w, "  %-10s %s\n", name, commands[name].summary)
 	}
 }
 
+// corpusRoot returns the repository the command works on: the one given
+// with --root, which must contain .chroniclr, or else the nearest one above
+// the working directory.
+func corpusRoot(env Env) (string, error) {
+	if env.Root == "" {
+		return corpus.FindRoot(env.Dir)
+	}
+	root := env.Root
+	if !filepath.IsAbs(root) {
+		root = filepath.Join(env.Dir, root)
+	}
+	if fi, err := os.Stat(filepath.Join(root, corpus.DirName)); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("--root %s: no %s directory there", env.Root, corpus.DirName)
+	}
+	return filepath.Clean(root), nil
+}
+
 func loadCorpus(env Env) (*corpus.Corpus, error) {
-	root, err := corpus.FindRoot(env.Dir)
+	root, err := corpusRoot(env)
 	if err != nil {
 		return nil, err
 	}
 	return corpus.Load(root)
+}
+
+// invocation is how the output should tell the reader to run chroniclr on
+// the same corpus: with --root if the command was given one.
+func invocation(env Env, c *corpus.Corpus) render.Invocation {
+	if env.Root == "" {
+		return render.DefaultInvocation
+	}
+	return render.RootInvocation(c.Root)
 }
 
 // recorded fills provenance of the write from the environment, never from input,

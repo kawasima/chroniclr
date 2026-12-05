@@ -15,31 +15,31 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
+	"strings"
 	"time"
 
+	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/filelock"
 )
 
 // Delivery levels of a decision in the current context.
 const (
 	Notified  = "notified"  // a one-line summary was shown
-	Explained = "explained" // every page of the explanation was received
+	Explained = "explained" // the summary printed by explain was received
 )
 
 // Seen is what the agent has received for one decision.
 type Seen struct {
 	Hash  string `json:"hash"`
 	Level string `json:"level"`
-	// Pages received so far of an explanation with this hash, and how many it has.
-	Pages []int `json:"pages,omitempty"`
-	Total int   `json:"total,omitempty"`
 }
 
 // Turn tracks one user prompt and the responses that follow it.
 type Turn struct {
 	Edited   bool `json:"edited"`
 	Prompted bool `json:"prompted"`
+	// Roots are the repositories whose code the turn edited.
+	Roots []string `json:"roots,omitempty"`
 }
 
 // State is the stored state of one session.
@@ -49,15 +49,16 @@ type State struct {
 	Epoch     int             `json:"epoch"`
 	Decisions map[string]Seen `json:"decisions"`
 	Turn      Turn            `json:"turn"`
-	// Warned lists the corpora whose problems the agent was told about.
-	Warned []string `json:"warned,omitempty"`
+	// Told maps each corpus problem the agent was told about to its size
+	// then (see corpus.Diagnostic.Grows).
+	Told map[string]int `json:"told,omitempty"`
 }
 
 // NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
 func (s *State) NextEpoch() {
 	s.Epoch++
 	s.Decisions = map[string]Seen{}
-	s.Warned = nil
+	s.Told = nil
 }
 
 // Notify records that a summary of the decision with this hash was shown.
@@ -69,21 +70,9 @@ func (s *State) Notify(id, hash string) {
 	s.Decisions[id] = Seen{Hash: hash, Level: Notified}
 }
 
-// Receive records one page of an explanation. The decision counts as
-// explained once every page for the same content has arrived.
-func (s *State) Receive(id, hash string, page, total int) {
-	cur := s.Decisions[id]
-	if cur.Hash != hash || cur.Total != total {
-		cur = Seen{Hash: hash, Level: Notified, Total: total}
-	}
-	if !slices.Contains(cur.Pages, page) {
-		cur.Pages = append(cur.Pages, page)
-		slices.Sort(cur.Pages)
-	}
-	if len(cur.Pages) == cur.Total {
-		cur.Level = Explained
-	}
-	s.Decisions[id] = cur
+// Receive records that the summary of an explanation was received.
+func (s *State) Receive(id, hash string) {
+	s.Decisions[id] = Seen{Hash: hash, Level: Explained}
 }
 
 // Explained reports whether the agent received the whole explanation with this content hash.
@@ -98,29 +87,25 @@ func (s *State) Notified(id, hash string) bool {
 	return ok && cur.Hash == hash
 }
 
-// MissingPages returns the pages of the explanation with this hash not yet received.
-func (s *State) MissingPages(id, hash string) []int {
-	cur, ok := s.Decisions[id]
-	if !ok || cur.Hash != hash || cur.Total == 0 {
-		return nil
+// Tell returns the diagnostics among ds the agent has not been told about
+// in this context, or that have grown since, and marks them told. Problems
+// are identified by their violations, not by the corpus they are in, so a
+// new problem in a corpus is told even after an old one was.
+func (s *State) Tell(ds []corpus.Diagnostic) []corpus.Diagnostic {
+	if s.Told == nil {
+		s.Told = map[string]int{}
 	}
-	var out []int
-	for p := 1; p <= cur.Total; p++ {
-		if !slices.Contains(cur.Pages, p) {
-			out = append(out, p)
+	var out []corpus.Diagnostic
+	for _, d := range ds {
+		if !d.Grows(s.Told) {
+			continue
+		}
+		out = append(out, d)
+		for _, v := range d.Violations {
+			s.Told[v] = max(s.Told[v], len(d.Subjects))
 		}
 	}
 	return out
-}
-
-// Warn reports whether the agent still has to be told about the problems of
-// the corpus at root in this context, and marks it told.
-func (s *State) Warn(root string) bool {
-	if slices.Contains(s.Warned, root) {
-		return false
-	}
-	s.Warned = append(s.Warned, root)
-	return true
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -174,7 +159,11 @@ func Update(sessionID string, create bool, fn func(*State) error) error {
 	return write(data, s)
 }
 
-// Prune removes the state of sessions untouched for longer than age.
+// Prune removes the state of sessions whose state file has not changed for
+// longer than age. Each session is removed under its own lock, after
+// checking its age again, and the lock file goes last while still held;
+// filelock.Lock notices a removed lock file, so a hook that was waiting for
+// it locks a fresh one instead.
 func Prune(age time.Duration) {
 	dir, err := Dir()
 	if err != nil {
@@ -184,9 +173,34 @@ func Prune(age time.Duration) {
 	if err != nil {
 		return
 	}
+	old := func(path string) bool {
+		fi, err := os.Stat(path)
+		return err == nil && time.Since(fi.ModTime()) > age
+	}
 	for _, e := range entries {
-		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > age {
-			os.Remove(filepath.Join(dir, e.Name()))
+		name := e.Name()
+		path := filepath.Join(dir, name)
+		switch {
+		case strings.HasPrefix(name, ".state-"):
+			// A temporary file left by a hook that died mid-write.
+			if old(path) {
+				os.Remove(path)
+			}
+		case strings.HasSuffix(name, ".json"):
+			sid := strings.TrimSuffix(name, ".json")
+			if !safeID.MatchString(sid) || !old(path) {
+				continue
+			}
+			lockPath := filepath.Join(dir, sid+".lock")
+			release, err := filelock.Lock(lockPath)
+			if err != nil {
+				continue
+			}
+			if old(path) {
+				os.Remove(path)
+				os.Remove(lockPath)
+			}
+			release()
 		}
 	}
 }

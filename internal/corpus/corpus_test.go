@@ -114,12 +114,6 @@ func TestLoadIsIndependentOfCreationOrder(t *testing.T) {
 		for i := range c.Diagnostics {
 			c.Diagnostics[i].Path = filepath.Base(c.Diagnostics[i].Path)
 		}
-		for k, ds := range c.diagnosticsOf {
-			for i := range ds {
-				ds[i].Path = filepath.Base(ds[i].Path)
-			}
-			c.diagnosticsOf[k] = ds
-		}
 		return c
 	}
 	a, b := load([]int{0, 1, 2}), load([]int{2, 0, 1})

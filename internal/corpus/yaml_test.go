@@ -165,3 +165,33 @@ func TestSchemaErrorsSayWhatIsWrong(t *testing.T) {
 		t.Fatalf("unhelpful error: %v", err)
 	}
 }
+
+// Review P2-3 (second round): a claim says what its verdict rests on.
+func TestClaimProvenanceRules(t *testing.T) {
+	claim := func(body string) string {
+		return strings.Replace(validYAML, "reconsiderWhen:", "claims:\n- id: C1\n  text: All consumers need Java 8.\n  kind: fact\n"+body+"reconsiderWhen:", 1)
+	}
+	ok := map[string]string{
+		"observation with source":  "  status: confirmed\n  provenance:\n    source: config:pom.xml\n    assertedBy: agent\n    recordedBy: agent\n    extraction: observation\n",
+		"inference without source": "  status: unverified\n  provenance:\n    assertedBy: agent\n    recordedBy: agent\n    extraction: inference\n",
+		"assumed, with verifyBy":   "  status: unverified\n  assumed: true\n  verifyBy: Ask the consumers.\n  provenance:\n    assertedBy: agent\n    recordedBy: agent\n    extraction: inference\n",
+	}
+	bad := map[string]string{
+		"observation of nothing": "  status: confirmed\n  provenance:\n    assertedBy: agent\n    recordedBy: agent\n    extraction: observation\n",
+		"quote of nothing":       "  status: confirmed\n  provenance:\n    assertedBy: human\n    recordedBy: agent\n    extraction: quote\n",
+		"summary of nothing":     "  status: confirmed\n  provenance:\n    assertedBy: human\n    recordedBy: agent\n    extraction: summary\n",
+		"assumed, no verifyBy":   "  status: unverified\n  assumed: true\n  provenance:\n    assertedBy: agent\n    recordedBy: agent\n    extraction: inference\n",
+		"assumed but refuted":    "  status: refuted\n  assumed: true\n  verifyBy: x\n  provenance:\n    assertedBy: agent\n    recordedBy: agent\n    extraction: inference\n",
+		"assumed but confirmed":  "  status: confirmed\n  assumed: true\n  verifyBy: x\n  provenance:\n    assertedBy: agent\n    recordedBy: agent\n    extraction: inference\n",
+	}
+	for name, body := range ok {
+		if _, err := decodeDecision(claim(body)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, body := range bad {
+		if _, err := decodeDecision(claim(body)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

@@ -85,6 +85,7 @@ func reportCreated(env Env, asJSON bool, id, path string) error {
 func runResolve(env Env, args []string) error {
 	fl := newFlags("resolve", env.Stderr)
 	path := fl.String("path", "", "file path to resolve (required)")
+	page := fl.Int("page", 1, "page of the output to show")
 	asJSON := fl.Bool("json", false, "print the result as JSON")
 	if err := fl.Parse(args); err != nil {
 		return err
@@ -105,7 +106,7 @@ func runResolve(env Env, args []string) error {
 		return fmt.Errorf("%s is outside the repository", *path)
 	}
 	rel := rels[0]
-	matches := query.Resolve(c, rels...)
+	res := query.Resolve(c, rels...)
 	if *asJSON {
 		type item struct {
 			ID          string              `json:"id"`
@@ -115,34 +116,55 @@ func runResolve(env Env, args []string) error {
 			Diagnostics []corpus.Diagnostic `json:"diagnostics,omitempty"`
 		}
 		items := []item{}
-		for _, m := range matches {
+		for _, m := range res.Matches {
 			items = append(items, item{m.Decision.ID, m.Decision.Force, m.Decision.Statement, m.MatchedBy, m.Diagnostics})
 		}
-		return writeJSON(env.Stdout, map[string]any{"path": rel, "decisions": items})
+		unreadable := []corpus.Diagnostic{}
+		unreadable = append(unreadable, res.Unreadable...)
+		return writeJSON(env.Stdout, map[string]any{"path": rel, "complete": res.Complete, "unreadable": unreadable, "decisions": items})
 	}
-	if len(matches) == 0 {
-		fmt.Fprintf(env.Stdout, "No decisions cover %s.\n", rel)
-		return nil
+	inv := invocation(env, c)
+	var b strings.Builder
+	if !res.Complete {
+		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), rel)
+		for _, d := range res.Unreadable {
+			fmt.Fprintf(&b, "- %s\n", d.Message)
+		}
+		b.WriteString("\n")
 	}
-	fmt.Fprintf(env.Stdout, "Decisions covering %s:\n", rel)
-	for _, m := range matches {
-		fmt.Fprintf(env.Stdout, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.FirstLine(m.Decision.Statement), m.MatchedBy)
+	switch {
+	case len(res.Matches) == 0 && res.Complete:
+		fmt.Fprintf(&b, "No decisions cover %s.\n", rel)
+	case len(res.Matches) == 0:
+		fmt.Fprintf(&b, "No readable decision covers %s.\n", rel)
+	default:
+		fmt.Fprintf(&b, "Decisions covering %s:\n", rel)
+	}
+	for _, m := range res.Matches {
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.FirstLine(m.Decision.Statement), m.MatchedBy)
 		for _, d := range m.Diagnostics {
-			fmt.Fprintf(env.Stdout, "  %s: %s\n", d.Severity, d.Message)
+			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, d.Message)
 		}
 	}
-	return nil
+	text, _, err := render.Page("# Resolve "+rel, b.String(), *page, func(next int) string {
+		return inv.Cmd("resolve", "--path", rel, "--page", fmt.Sprint(next))
+	})
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(env.Stdout, text)
+	return err
 }
 
 func runExplain(env Env, args []string) error {
 	fl := newFlags("explain", env.Stderr)
-	page := fl.Int("page", 1, "page of the output to show")
+	page := fl.Int("page", 1, "page of a section to show")
 	section := fl.String("section", "", "show one part in full: "+strings.Join(render.Sections, ", "))
 	if err := fl.Parse(reorder(args)); err != nil {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: chroniclr explain <decision-id> [--section <name>] [--page <n>]")
+		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--page <n>]]")
 	}
 	c, err := loadCorpus(env)
 	if err != nil {
@@ -152,11 +174,15 @@ func runExplain(env Env, args []string) error {
 	if err != nil {
 		return err
 	}
+	inv := invocation(env, c)
 	var text string
-	if *section == "" {
-		text, _, err = render.ExplainPage(e, *page)
-	} else {
-		text, _, err = render.ExplainSection(e, *section, *page)
+	switch {
+	case *section != "":
+		text, _, err = render.ExplainSection(e, *section, *page, inv)
+	case *page != 1:
+		err = errors.New("the summary has one page; --page applies to --section")
+	default:
+		text = render.ExplainSummary(e, inv)
 	}
 	if err != nil {
 		return err
@@ -176,11 +202,12 @@ func runHook(env Env, args []string) error {
 func runChallenge(env Env, args []string) error {
 	fl := newFlags("challenge", env.Stderr)
 	asJSON := fl.Bool("json", false, "print the result as JSON")
+	page := fl.Int("page", 1, "page of the output to show")
 	if err := fl.Parse(reorder(args)); err != nil {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: chroniclr challenge <decision-id>")
+		return errors.New("usage: chroniclr challenge <decision-id> [--page <n>]")
 	}
 	c, err := loadCorpus(env)
 	if err != nil {
@@ -193,7 +220,12 @@ func runChallenge(env Env, args []string) error {
 	if *asJSON {
 		return writeJSON(env.Stdout, ch)
 	}
-	return render.Challenge(env.Stdout, ch)
+	text, _, err := render.ChallengePage(ch, *page, invocation(env, c))
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(env.Stdout, text)
+	return err
 }
 
 // runRender writes decisions as Markdown documents for people: one file per

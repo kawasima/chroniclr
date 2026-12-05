@@ -36,7 +36,47 @@ type Diagnostic struct {
 	// Path is the file the problem is reported at. It is not part of the
 	// JSON form, so content hashes do not depend on where the repository is.
 	Path string `json:"-"`
+	// Violations identify the broken invariants, independently of how the
+	// message words them: a rule and the records it binds, such as
+	// "competing-answers Q-…". The size of a violation is the number of
+	// subjects; see Grows.
+	Violations []string `json:"-"`
+	// kind is, for an unreadable file, the kind of record it should hold.
+	kind decision.Kind
 }
+
+// violationSizes maps each violation of ds to its largest size.
+func violationSizes(ds []Diagnostic) map[string]int {
+	out := map[string]int{}
+	for _, d := range ds {
+		for _, v := range d.Violations {
+			out[v] = max(out[v], len(d.Subjects))
+		}
+	}
+	return out
+}
+
+// Grows reports whether d is a violation that before does not have, or one
+// that now binds more records than it did: a third current answer to a
+// question that already had two grows the violation, and a repair that
+// leaves two of three does not.
+func (d Diagnostic) Grows(before map[string]int) bool {
+	if len(d.Violations) == 0 {
+		return true
+	}
+	for _, v := range d.Violations {
+		if n, ok := before[v]; !ok || len(d.Subjects) > n {
+			return true
+		}
+	}
+	return false
+}
+
+// ViolationSizes maps every violation in the corpus to its size, for
+// comparison with Grows.
+func (c *Corpus) ViolationSizes() map[string]int { return violationSizes(c.Diagnostics) }
+
+func key(parts ...string) string { return strings.Join(parts, " ") }
 
 // Status is the derived lifecycle of one decision.
 type Status struct {
@@ -58,6 +98,7 @@ func (c *Corpus) project() {
 	c.annotationsOf = map[string][]string{}
 	c.supersededBy = map[string][]string{}
 	c.lifecycle = map[string]string{}
+	c.successors = map[string][]string{}
 	c.Diagnostics = append([]Diagnostic{}, c.loadProblems...)
 
 	for _, id := range sortedIDs(c.Withdrawals) {
@@ -111,19 +152,21 @@ func (c *Corpus) project() {
 		}
 		return a.Message < b.Message
 	})
-	c.diagnosticsOf = map[string][]Diagnostic{}
-	for _, d := range c.Diagnostics {
+	c.diagnosticsOf = map[string][]int{}
+	for i, d := range c.Diagnostics {
 		for _, s := range d.Subjects {
-			c.diagnosticsOf[s] = append(c.diagnosticsOf[s], d)
+			c.diagnosticsOf[s] = append(c.diagnosticsOf[s], i)
 		}
 	}
 }
 
-func (c *Corpus) report(sev, code, path string, subjects []string, format string, a ...any) {
+// report adds a diagnostic. violations identify what is broken; see Diagnostic.
+func (c *Corpus) report(sev, code, path string, subjects, violations []string, format string, a ...any) {
 	subjects = slices.Clone(subjects)
 	sort.Strings(subjects)
 	subjects = slices.Compact(subjects)
-	c.Diagnostics = append(c.Diagnostics, Diagnostic{Severity: sev, Code: code, Path: path, Subjects: subjects, Message: fmt.Sprintf(format, a...)})
+	c.Diagnostics = append(c.Diagnostics, Diagnostic{Severity: sev, Code: code, Path: path, Subjects: subjects,
+		Violations: violations, Message: fmt.Sprintf(format, a...)})
 }
 
 // projectSupersession derives which decisions are superseded. Decisions that
@@ -154,7 +197,7 @@ func (c *Corpus) projectSupersession() {
 	}
 	for _, id := range ids {
 		if m := members[scc[id]]; len(m) > 1 && m[0] == id {
-			c.report(SeverityError, "supersedes-cycle", c.RecordPath(id), m,
+			c.report(SeverityError, "supersedes-cycle", c.RecordPath(id), m, []string{key("supersedes-cycle", key(m...))},
 				"%s supersede one another in a cycle; none of them is treated as superseded by the others. Record one decision that supersedes them all", strings.Join(m, ", "))
 		}
 	}
@@ -206,22 +249,22 @@ func (c *Corpus) checkReferences() {
 	for _, id := range sortedIDs(c.Decisions) {
 		d, p := c.Decisions[id], c.RecordPath(id)
 		if d.Question != "" && c.Questions[d.Question] == nil {
-			c.report(SeverityError, "missing-reference", p, []string{id}, "%s answers question %s, which does not exist", id, d.Question)
+			c.report(SeverityError, "missing-reference", p, []string{id}, []string{key("missing-reference", id, "question", d.Question)}, "%s answers question %s, which does not exist", id, d.Question)
 		}
 		for _, r := range d.Relations {
 			if c.Decisions[r.Target] == nil {
-				c.report(SeverityError, "missing-reference", p, []string{id}, "%s %s %s, which does not exist", id, r.Type, r.Target)
+				c.report(SeverityError, "missing-reference", p, []string{id}, []string{key("missing-reference", id, r.Type, r.Target)}, "%s %s %s, which does not exist", id, r.Type, r.Target)
 			}
 		}
 		for _, old := range d.Supersedes {
 			if c.Decisions[old] == nil {
-				c.report(SeverityError, "missing-reference", p, []string{id}, "%s supersedes %s, which does not exist", id, old)
+				c.report(SeverityError, "missing-reference", p, []string{id}, []string{key("missing-reference", id, "supersedes", old)}, "%s supersedes %s, which does not exist", id, old)
 			}
 		}
 	}
 	for _, id := range sortedIDs(c.Withdrawals) {
 		if w := c.Withdrawals[id]; c.Decisions[w.Decision] == nil {
-			c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id}, "%s withdraws %s, which does not exist", id, w.Decision)
+			c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id}, []string{key("missing-reference", id, "withdraws", w.Decision)}, "%s withdraws %s, which does not exist", id, w.Decision)
 		}
 	}
 	for _, id := range sortedIDs(c.Annotations) {
@@ -229,16 +272,16 @@ func (c *Corpus) checkReferences() {
 		d := c.Decisions[a.Target.Decision]
 		switch {
 		case d == nil:
-			c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id}, "%s annotates %s, which does not exist", id, a.Target.Decision)
+			c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id}, []string{key("missing-reference", id, "annotates", a.Target.Decision)}, "%s annotates %s, which does not exist", id, a.Target.Decision)
 		case a.Target.Claim != "" && d.Claim(a.Target.Claim) == nil:
-			c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id, d.ID}, "%s annotates claim %s, which %s does not have", id, a.Target.Claim, d.ID)
+			c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id, d.ID}, []string{key("missing-reference", id, "annotates", d.ID, a.Target.Claim)}, "%s annotates claim %s, which %s does not have", id, a.Target.Claim, d.ID)
 		}
 	}
 	for _, id := range sortedIDs(c.Reframings) {
 		r := c.Reframings[id]
 		for _, q := range []string{r.From, r.To} {
 			if c.Questions[q] == nil {
-				c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id}, "%s refers to question %s, which does not exist", id, q)
+				c.report(SeverityError, "missing-reference", c.RecordPath(id), []string{id}, []string{key("missing-reference", id, "reframes", q)}, "%s refers to question %s, which does not exist", id, q)
 			}
 		}
 	}
@@ -247,50 +290,69 @@ func (c *Corpus) checkReferences() {
 // CurrentSuccessors returns the current decisions that replace id, directly
 // or through later decisions, in ID order. Branches that end in a
 // withdrawal contribute nothing.
+//
+// Supersession between decisions in a cycle does not count (see
+// projectSupersession), so supersededBy is acyclic and the result for each
+// decision is computed once and reused: a long history costs linear time.
 func (c *Corpus) CurrentSuccessors(id string) []string {
-	seen := map[string]bool{}
-	var out []string
-	var walk func(string)
-	walk = func(cur string) {
-		for _, s := range c.supersededBy[cur] {
-			if seen[s] {
-				continue
-			}
-			seen[s] = true
-			if c.lifecycle[s] == Current {
-				out = append(out, s)
-			}
-			walk(s)
+	if out, ok := c.successors[id]; ok {
+		return out
+	}
+	set := map[string]bool{}
+	for _, s := range c.supersededBy[id] {
+		if c.lifecycle[s] == Current {
+			set[s] = true
+		}
+		for _, t := range c.CurrentSuccessors(s) {
+			set[t] = true
 		}
 	}
-	walk(id)
+	out := make([]string, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
 	sort.Strings(out)
+	c.successors[id] = out
 	return out
 }
 
 // checkForks reports lineages that end in more than one current decision:
-// parallel work replaced the same decision differently.
+// parallel work replaced the same decision differently. Each replaced
+// decision with several current successors is one violation, so merging
+// some of the branches shrinks it.
 func (c *Corpus) checkForks() {
-	reported := map[string]bool{}
+	byEnds := map[string][]string{} // successor set -> replaced decisions
+	var order []string
 	for _, id := range sortedIDs(c.Decisions) {
 		if len(c.supersededBy[id]) == 0 {
 			continue
 		}
 		succ := c.CurrentSuccessors(id)
-		key := strings.Join(succ, ",")
-		if len(succ) < 2 || reported[key] {
+		if len(succ) < 2 {
 			continue
 		}
-		reported[key] = true
-		c.report(SeverityError, "fork", c.RecordPath(id), succ,
-			"%s are all current and all replace %s, directly or through later decisions. Record one decision that supersedes them", strings.Join(succ, ", "), id)
+		k := key(succ...)
+		if _, ok := byEnds[k]; !ok {
+			order = append(order, k)
+		}
+		byEnds[k] = append(byEnds[k], id)
+	}
+	for _, k := range order {
+		replaced := byEnds[k]
+		succ := strings.Split(k, " ")
+		var vs []string
+		for _, r := range replaced {
+			vs = append(vs, key("fork", r))
+		}
+		c.report(SeverityError, "fork", c.RecordPath(replaced[0]), succ, vs,
+			"%s are all current and all replace %s, directly or through later decisions. Record one decision that supersedes them", strings.Join(succ, ", "), replaced[0])
 	}
 }
 
 func (c *Corpus) checkCompetingAnswers() {
 	for _, q := range sortedIDs(c.Questions) {
 		if cur := c.CurrentFor(q); len(cur) > 1 {
-			c.report(SeverityError, "competing-answers", c.RecordPath(q), cur,
+			c.report(SeverityError, "competing-answers", c.RecordPath(q), cur, []string{key("competing-answers", q)},
 				"%s are all current answers to question %s. Supersede them with one decision", strings.Join(cur, ", "), q)
 		}
 	}
@@ -313,15 +375,15 @@ func (c *Corpus) checkRelations() {
 			case r.Type == "conflicts_with" && tl == Current:
 				pair := []string{id, t.ID}
 				sort.Strings(pair)
-				if key := strings.Join(pair, ","); !reported[key] {
-					reported[key] = true
-					c.report(SeverityError, "conflict", c.RecordPath(id), pair, "%s and %s are both current but conflict with each other", pair[0], pair[1])
+				if k := strings.Join(pair, ","); !reported[k] {
+					reported[k] = true
+					c.report(SeverityError, "conflict", c.RecordPath(id), pair, []string{key("conflict", pair[0], pair[1])}, "%s and %s are both current but conflict with each other", pair[0], pair[1])
 				}
 			case r.Type == "requires" && tl != Current:
-				c.report(SeverityWarning, "requirement-lapsed", c.RecordPath(id), []string{id},
+				c.report(SeverityWarning, "requirement-lapsed", c.RecordPath(id), []string{id}, []string{key("requirement-lapsed", id, t.ID)},
 					"%s requires %s, which is %s; %s may no longer hold", id, t.ID, c.describe(t.ID), id)
 			case (r.Type == "based_on" || r.Type == "refines") && tl != Current:
-				c.report(SeverityWarning, "foundation-changed", c.RecordPath(id), []string{id},
+				c.report(SeverityWarning, "foundation-changed", c.RecordPath(id), []string{id}, []string{key("foundation-changed", id, t.ID)},
 					"%s is %s %s, which is %s", id, strings.ReplaceAll(r.Type, "_", " "), t.ID, c.describe(t.ID))
 			}
 		}
@@ -357,7 +419,7 @@ func (c *Corpus) checkDerivationCycles() {
 	}
 	for _, id := range ids {
 		if m := members[scc[id]]; len(m) > 1 && m[0] == id {
-			c.report(SeverityError, "derivation-cycle", c.RecordPath(id), m, "%s are based on or refine one another in a cycle", strings.Join(m, ", "))
+			c.report(SeverityError, "derivation-cycle", c.RecordPath(id), m, []string{key("derivation-cycle", key(m...))}, "%s are based on or refine one another in a cycle", strings.Join(m, ", "))
 		}
 	}
 }
@@ -372,7 +434,7 @@ func (c *Corpus) checkQuestionHierarchy() {
 	}
 	for _, id := range ids {
 		if m := members[scc[id]]; len(m) > 1 && m[0] == id {
-			c.report(SeverityError, "question-cycle", c.RecordPath(id), m, "questions %s are each broader than another in a cycle", strings.Join(m, ", "))
+			c.report(SeverityError, "question-cycle", c.RecordPath(id), m, []string{key("question-cycle", key(m...))}, "questions %s are each broader than another in a cycle", strings.Join(m, ", "))
 		}
 	}
 }
@@ -383,9 +445,9 @@ func (c *Corpus) checkClaims() {
 			v := c.Verdicts(id, cl)
 			switch {
 			case v.Conflicting():
-				c.report(SeverityWarning, "claim-conflict", c.RecordPath(id), []string{id}, "claim %s of %s has conflicting verdicts (confirmed and refuted)", cl.ID, id)
+				c.report(SeverityWarning, "claim-conflict", c.RecordPath(id), []string{id}, []string{key("claim-conflict", id, cl.ID)}, "claim %s of %s has conflicting verdicts (confirmed and refuted)", cl.ID, id)
 			case v.Has("refuted"):
-				c.report(SeverityWarning, "claim-refuted", c.RecordPath(id), []string{id}, "claim %s of %s has been refuted; the decision may need reconsideration", cl.ID, id)
+				c.report(SeverityWarning, "claim-refuted", c.RecordPath(id), []string{id}, []string{key("claim-refuted", id, cl.ID)}, "claim %s of %s has been refuted; the decision may need reconsideration", cl.ID, id)
 			}
 		}
 	}
@@ -397,7 +459,36 @@ func (c *Corpus) Status(id string) Status {
 }
 
 // DiagnosticsOf returns the diagnostics that concern record id.
-func (c *Corpus) DiagnosticsOf(id string) []Diagnostic { return c.diagnosticsOf[id] }
+func (c *Corpus) DiagnosticsOf(id string) []Diagnostic { return c.DiagnosticsFor(id) }
+
+// DiagnosticsFor returns the diagnostics that concern any of ids, each once,
+// in corpus order. A query passes every record its result was built from.
+func (c *Corpus) DiagnosticsFor(ids ...string) []Diagnostic {
+	var idx []int
+	for _, id := range ids {
+		idx = append(idx, c.diagnosticsOf[id]...)
+	}
+	sort.Ints(idx)
+	idx = slices.Compact(idx)
+	out := make([]Diagnostic, 0, len(idx))
+	for _, i := range idx {
+		out = append(out, c.Diagnostics[i])
+	}
+	return out
+}
+
+// Unreadable returns the files of the given kinds that could not be read.
+// A query that depends on records of those kinds cannot be sure its answer
+// is complete while any exist.
+func (c *Corpus) Unreadable(kinds ...decision.Kind) []Diagnostic {
+	var out []Diagnostic
+	for _, d := range c.loadProblems {
+		if slices.Contains(kinds, d.kind) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
 
 // Errors returns the diagnostics of error severity.
 func (c *Corpus) Errors() []Diagnostic {

@@ -26,6 +26,12 @@ type Explanation struct {
 	Withdrawals []*decision.Withdrawal     `json:"withdrawals,omitempty"`
 	Annotations []*decision.Annotation     `json:"annotations,omitempty"`
 	Verdicts    map[string]corpus.Verdicts `json:"verdicts,omitempty"`
+	// Unreadable lists files that could not be read. Any of them might be a
+	// withdrawal, successor, annotation or reframing that belongs here, so
+	// the explanation may be incomplete while they exist. They are left out
+	// of the content hash: a broken file elsewhere does not change what was
+	// recorded about this decision.
+	Unreadable []corpus.Diagnostic `json:"-"`
 }
 
 // ReframedQuestion is a reframing of the decision's question together with the other question.
@@ -50,7 +56,6 @@ func Explain(c *corpus.Corpus, ref string) (*Explanation, error) {
 	e := &Explanation{
 		Decision:    d,
 		Status:      c.Status(d.ID),
-		Diagnostics: c.DiagnosticsOf(d.ID),
 		Question:    c.Questions[d.Question],
 		Withdrawals: c.WithdrawalsOf(d.ID),
 		Annotations: c.AnnotationsOf(d.ID),
@@ -77,6 +82,8 @@ func Explain(c *corpus.Corpus, ref string) (*Explanation, error) {
 			e.Related = append(e.Related, RelatedDecision{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle})
 		}
 	}
+	e.Diagnostics = c.DiagnosticsFor(e.sources()...)
+	e.Unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation, decision.KindReframing)
 	for _, cl := range d.Claims {
 		if v := c.Verdicts(d.ID, cl); len(v.Assessments) > 0 {
 			if e.Verdicts == nil {
@@ -86,6 +93,33 @@ func Explain(c *corpus.Corpus, ref string) (*Explanation, error) {
 		}
 	}
 	return e, nil
+}
+
+// sources lists every record the explanation shows, so that their problems
+// are shown with it: a cycle among the questions, a conflict of a related
+// decision, a dangling annotation.
+func (e *Explanation) sources() []string {
+	ids := []string{e.Decision.ID}
+	if e.Question != nil {
+		ids = append(ids, e.Question.ID)
+	}
+	for _, r := range e.Reframings {
+		ids = append(ids, r.Reframing.ID, r.Other.ID)
+	}
+	for _, r := range e.Related {
+		ids = append(ids, r.Decision.ID)
+	}
+	for _, s := range e.Successors {
+		ids = append(ids, s.ID)
+	}
+	ids = append(ids, e.InEffect...)
+	for _, w := range e.Withdrawals {
+		ids = append(ids, w.ID)
+	}
+	for _, a := range e.Annotations {
+		ids = append(ids, a.ID)
+	}
+	return ids
 }
 
 // ContentHash returns "sha256:<hex>" over the canonical JSON form of the explanation.

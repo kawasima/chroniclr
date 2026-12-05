@@ -15,7 +15,7 @@ func base() Decision {
 
 func claim(id string) Claim {
 	return Claim{ID: id, Text: "t", Kind: "fact", Status: "unverified",
-		Provenance: Provenance{AssertedBy: "human", RecordedBy: "agent:claude-code", Extraction: "quote"}}
+		Provenance: Provenance{AssertedBy: "human", RecordedBy: "agent:claude-code", Extraction: "quote", Source: "test:fixture"}}
 }
 
 func TestDeliberationRules(t *testing.T) {

@@ -331,9 +331,36 @@
           "$ref": "#/$defs/provenance"
         },
         "verifyBy": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S"
         }
-      }
+      },
+      "allOf": [
+        {
+          "description": "A claim the decision went ahead on without verifying it is unverified by definition, and says what would settle it.",
+          "if": {
+            "properties": {
+              "assumed": {
+                "const": true
+              }
+            },
+            "required": [
+              "assumed"
+            ]
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "unverified"
+              }
+            },
+            "required": [
+              "verifyBy"
+            ]
+          }
+        }
+      ]
     },
     "provenance": {
       "type": "object",
@@ -345,7 +372,10 @@
       ],
       "properties": {
         "source": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Where the claim comes from. Required unless extraction is inference: a quote, a summary or an observation is of something, and the record must say of what."
         },
         "assertedBy": {
           "$ref": "#/$defs/actor"
@@ -373,7 +403,27 @@
           "pattern": "\\S",
           "description": "The part of the source the claim was taken from, as it read at the time."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "extraction": {
+                "enum": [
+                  "quote",
+                  "summary",
+                  "observation"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "source"
+            ]
+          }
+        }
+      ]
     }
   },
   "allOf": [

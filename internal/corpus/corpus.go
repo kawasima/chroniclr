@@ -2,6 +2,8 @@
 package corpus
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -53,9 +55,12 @@ type Corpus struct {
 	annotationsOf map[string][]string
 	// answersOf and reframingsOf index decisions and reframings by
 	// question, so per-question lookups do not scan the corpus.
-	answersOf     map[string][]string
-	reframingsOf  map[string][]string
-	diagnosticsOf map[string][]Diagnostic
+	answersOf    map[string][]string
+	reframingsOf map[string][]string
+	// successors memoizes CurrentSuccessors.
+	successors map[string][]string
+	// diagnosticsOf indexes Diagnostics by subject.
+	diagnosticsOf map[string][]int
 }
 
 // FindRoot walks up from start to the nearest directory containing .chroniclr.
@@ -115,6 +120,7 @@ func loadKind[T any, PT interface {
 	type result struct {
 		path string
 		rec  PT
+		sum  string
 		err  error
 	}
 	results := make([]result, len(paths))
@@ -132,11 +138,11 @@ func loadKind[T any, PT interface {
 			for i := range next {
 				p := paths[i]
 				v := PT(new(T))
-				err := readRecord(p, k, v)
+				sum, err := readRecord(p, k, v)
 				if err == nil {
 					err = checkFileID(p, idOf(v))
 				}
-				results[i] = result{p, v, err}
+				results[i] = result{p, v, sum, err}
 			}
 		}()
 	}
@@ -147,11 +153,14 @@ func loadKind[T any, PT interface {
 	wg.Wait()
 	for _, r := range results {
 		if r.err != nil {
-			var subjects []string
-			if id := strings.TrimSuffix(filepath.Base(r.path), ".yaml"); id != "" {
-				subjects = []string{id}
-			}
-			c.loadProblems = append(c.loadProblems, Diagnostic{Severity: SeverityError, Code: "unreadable", Path: r.path, Subjects: subjects, Message: r.err.Error()})
+			rel := filepath.ToSlash(filepath.Join(DirName, KindDir(k), filepath.Base(r.path)))
+			c.loadProblems = append(c.loadProblems, Diagnostic{Severity: SeverityError, Code: "unreadable", Path: r.path,
+				Subjects: []string{strings.TrimSuffix(filepath.Base(r.path), ".yaml")},
+				// The content is part of the violation: a file broken in a
+				// new way is a new problem.
+				Violations: []string{key("unreadable", rel, r.sum)},
+				Message:    fmt.Sprintf("%s could not be read: %v", rel, r.err),
+				kind:       k})
 			continue
 		}
 		into[idOf(r.rec)] = r.rec
@@ -194,16 +203,20 @@ func recordFiles(dir string) ([]string, error) {
 	return out, nil
 }
 
-func readRecord(path string, k decision.Kind, v Record) error {
+// readRecord decodes the record at path into v and returns a hash of the
+// file's content.
+func readRecord(path string, k decision.Kind, v Record) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return "", err
 	}
+	sum := sha256.Sum256(data)
+	h := hex.EncodeToString(sum[:8])
 	g, err := ParseYAML(data)
 	if err != nil {
-		return err
+		return h, err
 	}
-	return DecodeRecord(k, g, v)
+	return h, DecodeRecord(k, g, v)
 }
 
 func checkFileID(path, id string) error {
@@ -230,6 +243,12 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 	}
 	switch len(found) {
 	case 0:
+		// Not found and could not be read are different answers.
+		for _, d := range c.Unreadable(decision.KindDecision) {
+			if strings.HasPrefix(d.Subjects[0], ref) {
+				return nil, fmt.Errorf("decision %s exists but %s", d.Subjects[0], strings.TrimPrefix(d.Message, filepath.ToSlash(filepath.Join(DirName, "decisions", d.Subjects[0]+".yaml"))+" "))
+			}
+		}
 		return nil, fmt.Errorf("decision %s not found", ref)
 	case 1:
 		return found[0], nil

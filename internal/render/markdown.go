@@ -12,74 +12,232 @@ import (
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
-// Sections are the parts of an explanation that the default view only
-// summarizes. `chroniclr explain <ID> --section <name>` shows one in full.
-var Sections = []string{"arguments", "claims", "annotations"}
+// Sections are the parts of an explanation that the summary only
+// abridges. `chroniclr explain <ID> --section <name>` shows one in full.
+var Sections = []string{"context", "arguments", "claims", "annotations", "related"}
 
-// ExplainPage renders page n (from 1) of the default view of an
-// explanation, ending with its receipt, and returns the number of pages.
-//
-// The default view is what an agent must receive before editing under a
-// binding decision: the decision, its rationale, status and problems, the
-// question, the options with why each was turned down, a line per claim,
-// the expected consequences and the conditions for revisiting it. Full
-// arguments, claim provenance and annotations are in the sections.
-func ExplainPage(e *query.Explanation, n int) (string, int, error) {
+// SummaryBudget is the most bytes the summary printed by explain may have,
+// receipt included. The summary is what an agent must read before editing
+// under a binding decision, so its size is fixed by construction: every
+// field is clipped, every list is capped, and what is left out is named
+// with the section that has it. A hook asks for at most MaxRequired
+// summaries per edit, so reading them always fits in an agent's context.
+const SummaryBudget = 8 * 1024
+
+// MaxRequired is the most decisions a single edit can require reading.
+const MaxRequired = 8
+
+// Limits for the fields and lists of a summary.
+const (
+	clipTitle = 300
+	clipLong  = 1500 // statement, rationale
+	clipShort = 300  // list items
+	capList   = 6
+)
+
+// ExplainSummary renders the summary of an explanation, ending with its
+// receipt. It covers the decision, its status and problems, its rationale,
+// the conditions for revisiting it, the options and why they were turned
+// down, the criteria, a line per claim, consequences, later annotations and
+// related decisions, each abridged to fit SummaryBudget.
+func ExplainSummary(e *query.Explanation, inv Invocation) string {
+	d := e.Decision
 	var b strings.Builder
-	brief(&b, e)
-	fmt.Fprintf(&b, "\nMore detail: `chroniclr explain %s --section <%s>`.\n", e.Decision.ID, strings.Join(Sections, "|"))
-	pages := paginate(b.String(), PageBudget)
-	if n < 1 || n > len(pages) {
-		return "", len(pages), fmt.Errorf("page %d does not exist; the explanation has %d page(s)", n, len(pages))
+	fmt.Fprintf(&b, "# %s: %s\n", d.ID, clip(FirstLine(d.Statement), clipTitle))
+	summary(&b, e, inv)
+	more := fmt.Sprintf("\nMore detail: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">"))
+	text := b.String()
+	// The caps keep a summary well under the budget; the cut is the last
+	// guard, and it keeps the most important parts, which come first.
+	limit := SummaryBudget - len(more) - 512 // the receipt and the cut notice
+	if len(text) > limit {
+		cut := strings.LastIndexByte(text[:limit], '\n')
+		if cut < 0 {
+			cut = limit
+		}
+		text = text[:cut] + "\n\n[The summary was cut to fit; the sections have the rest.]\n"
 	}
-	text := pageText(e.Decision, "", pages, n)
-	r := Receipt{DecisionID: e.Decision.ID, ContentHash: e.ContentHash(), Page: n, Pages: len(pages), PayloadHash: payloadHash(text)}
-	return strings.TrimRight(text, " \t\r\n") + "\n\n" + FormatReceipt(r) + "\n", len(pages), nil
+	text += more
+	r := Receipt{DecisionID: d.ID, ContentHash: e.ContentHash(), PayloadHash: payloadHash(text)}
+	return strings.TrimRight(text, " \t\r\n") + "\n\n" + FormatReceipt(r) + "\n"
 }
 
-// ExplainSection renders page n of one section of an explanation.
-func ExplainSection(e *query.Explanation, section string, n int) (string, int, error) {
+// ExplainSection renders page n of one section of an explanation in full.
+func ExplainSection(e *query.Explanation, section string, n int, inv Invocation) (string, int, error) {
 	var b strings.Builder
+	d := e.Decision
 	switch section {
+	case "context":
+		if d.Context != "" {
+			fmt.Fprintf(&b, "%s\n", block(d.Context))
+		}
+		if q := e.Question; q != nil {
+			fmt.Fprintf(&b, "\nQuestion %s: %s\n", q.ID, block(q.Text))
+			if q.Background != "" {
+				fmt.Fprintf(&b, "\nBackground:\n%s\n", block(q.Background))
+			}
+		}
 	case "arguments":
-		optionsFull(&b, e.Decision)
+		optionsFull(&b, d)
 	case "claims":
 		claimsFull(&b, e)
 	case "annotations":
 		annotationsFull(&b, e.Annotations)
+	case "related":
+		header(&b, e)
+		for _, r := range e.Reframings {
+			fmt.Fprintf(&b, "\nReframed (%s): %s is %s: %s\n  Reason: %s\n", r.Reframing.ID, r.Other.ID, reframeWord(r, d.Question), indent(r.Other.Text, "  "), indent(r.Reframing.Reason, "  "))
+		}
+		related(&b, e)
 	default:
 		return "", 0, fmt.Errorf("unknown section %q; use one of %s", section, strings.Join(Sections, ", "))
 	}
-	if b.Len() == 0 {
-		fmt.Fprintf(&b, "%s records no %s.\n", e.Decision.ID, section)
+	if strings.TrimSpace(b.String()) == "" {
+		fmt.Fprintf(&b, "%s records no %s.\n", d.ID, section)
 	}
-	pages := paginate(b.String(), PageBudget)
-	if n < 1 || n > len(pages) {
-		return "", len(pages), fmt.Errorf("page %d does not exist; the section has %d page(s)", n, len(pages))
-	}
-	return pageText(e.Decision, section, pages, n) + "\n", len(pages), nil
+	heading := fmt.Sprintf("# %s: %s (section %s)", d.ID, clip(FirstLine(d.Statement), clipTitle), section)
+	return Page(heading, b.String(), n, func(next int) string {
+		return inv.Cmd("explain", d.ID, "--section", section, "--page", fmt.Sprint(next))
+	})
 }
 
-func pageText(d *decision.Decision, section string, pages []string, n int) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s: %s", d.ID, clip(FirstLine(d.Statement), 300))
-	if section != "" {
-		fmt.Fprintf(&b, " (section %s)", section)
-	}
-	if len(pages) > 1 {
-		fmt.Fprintf(&b, " (page %d of %d)", n, len(pages))
-	}
-	b.WriteString("\n\n")
-	b.WriteString(strings.TrimLeft(pages[n-1], "\n"))
+// summary writes the abridged explanation, most important first.
+func summary(b *strings.Builder, e *query.Explanation, inv Invocation) {
+	d := e.Decision
 	b.WriteString("\n")
-	if n < len(pages) {
-		cmd := "chroniclr explain " + d.ID
-		if section != "" {
-			cmd += " --section " + section
-		}
-		fmt.Fprintf(&b, "\nContinued: run `%s --page %d` (page %d of %d).\n", cmd, n+1, n, len(pages))
+	fmt.Fprintf(b, "Force: %s\n", d.Force)
+	fmt.Fprintf(b, "Scope: %s", clip(strings.Join(d.Scope.Include, ", "), clipShort))
+	if len(d.Scope.Exclude) > 0 {
+		fmt.Fprintf(b, " (excluding %s)", clip(strings.Join(d.Scope.Exclude, ", "), clipShort))
 	}
-	return b.String()
+	fmt.Fprintf(b, "\nRecorded: %s by %s\n", d.Recorded.At, d.Recorded.By)
+	fmt.Fprintf(b, "Status: %s\n", e.Status.Lifecycle)
+	capped(b, len(e.Successors), "related", func(i int) {
+		s := e.Successors[i]
+		fmt.Fprintf(b, "Superseded by: %s [%s] %s\n", s.ID, s.Force, clip(FirstLine(s.Statement), clipShort))
+	})
+	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
+		fmt.Fprintf(b, "Now in effect instead: %s\n", clip(strings.Join(e.InEffect, ", "), clipShort))
+	}
+	capped(b, len(e.Withdrawals), "related", func(i int) {
+		w := e.Withdrawals[i]
+		fmt.Fprintf(b, "Withdrawn by: %s on %s by %s\n  Reason: %s\n", w.ID, w.Recorded.At, w.Recorded.By, indent(clip(w.Reason, clipShort), "  "))
+	})
+	if len(d.Supersedes) > 0 {
+		fmt.Fprintf(b, "Supersedes: %s\n", clip(strings.Join(d.Supersedes, ", "), clipShort))
+	}
+	for i, dg := range e.Diagnostics {
+		if i == capList {
+			fmt.Fprintf(b, "(%d more problem(s): `%s`)\n", len(e.Diagnostics)-i, inv.Cmd("validate"))
+			break
+		}
+		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(dg), clip(dg.Message, clipShort))
+	}
+	if n := len(e.Unreadable); n > 0 {
+		fmt.Fprintf(b, "Incomplete: %d record file(s) could not be read, so this explanation may lack a withdrawal, successor or annotation. `%s` lists them.\n", n, inv.Cmd("validate"))
+	}
+	if q := e.Question; q != nil {
+		fmt.Fprintf(b, "\n## Question %s\n\n%s\n", q.ID, clip(block(q.Text), clipShort))
+		if len(e.Reframings) > 0 {
+			fmt.Fprintf(b, "Reframed %d time(s); see --section related.\n", len(e.Reframings))
+		}
+	}
+	fmt.Fprintf(b, "\n## Decision\n\n%s\n", clip(block(d.Statement), clipLong))
+	fmt.Fprintf(b, "\n## Rationale\n\n%s\n", clip(block(d.Rationale), clipLong))
+	b.WriteString("\n## Reconsider when\n\n")
+	capped(b, len(d.ReconsiderWhen), "context", func(i int) {
+		r := d.ReconsiderWhen[i]
+		fmt.Fprintf(b, "- %s", indent(clip(r.Text, clipShort), "  "))
+		if len(r.Claims) > 0 {
+			fmt.Fprintf(b, " (concerns %s)", strings.Join(r.Claims, ", "))
+		}
+		b.WriteString("\n")
+	})
+	if len(d.Options) > 0 {
+		b.WriteString("\n## Options\n\n")
+		capped(b, len(d.Options), "arguments", func(i int) {
+			o := d.Options[i]
+			state := "rejected"
+			if o.Chosen {
+				state = "chosen"
+			}
+			fmt.Fprintf(b, "- %s (%s) %s\n", o.ID, state, indent(clip(o.Text, clipShort), "  "))
+			if o.RejectedBecause != "" {
+				fmt.Fprintf(b, "  Rejected because: %s\n", indent(clip(o.RejectedBecause, clipShort), "  "))
+			}
+			if n := countArguments(d, o.ID); n > 0 {
+				fmt.Fprintf(b, "  %d argument(s): see --section arguments\n", n)
+			}
+		})
+	}
+	if len(d.Criteria) > 0 {
+		b.WriteString("\n## Criteria\n\n")
+		capped(b, len(d.Criteria), "arguments", func(i int) {
+			c := d.Criteria[i]
+			prio := ""
+			if c.Priority != "" {
+				prio = " [" + c.Priority + "]"
+			}
+			fmt.Fprintf(b, "- %s%s %s\n", c.ID, prio, indent(clip(c.Text, clipShort), "  "))
+		})
+	}
+	if len(d.Claims) > 0 {
+		b.WriteString("\n## Claims\n\n")
+		capped(b, len(d.Claims), "claims", func(i int) {
+			c := d.Claims[i]
+			fmt.Fprintf(b, "- %s [%s] %s\n", c.ID, strings.Join(claimTags(c, e.Verdicts[c.ID]), ", "), clip(FirstLine(c.Text), clipShort))
+		})
+		b.WriteString("Provenance and later verdicts: see --section claims.\n")
+	}
+	if cq := d.Consequences; cq != nil && len(cq.Expected)+len(cq.AcceptedTradeoffs) > 0 {
+		b.WriteString("\n## Expected consequences\n\n")
+		items := append([]string{}, cq.Expected...)
+		for _, x := range cq.AcceptedTradeoffs {
+			items = append(items, "Accepted trade-off: "+x)
+		}
+		capped(b, len(items), "context", func(i int) {
+			fmt.Fprintf(b, "- %s\n", indent(clip(items[i], clipShort), "  "))
+		})
+	}
+	if len(e.Annotations) > 0 {
+		b.WriteString("\n## Added after the decision\n\n")
+		b.WriteString("These were not reasons the decision had when it was made.\n\n")
+		capped(b, len(e.Annotations), "annotations", func(i int) {
+			a := e.Annotations[i]
+			fmt.Fprintf(b, "- %s on %s: %s\n", a.ID, annotationTarget(a), clip(FirstLine(a.Text), clipShort))
+		})
+	}
+	if len(e.Related) > 0 {
+		b.WriteString("\n## Related decisions\n\n")
+		capped(b, len(e.Related), "related", func(i int) {
+			r := e.Related[i]
+			fmt.Fprintf(b, "- %s %s [%s, %s] %s\n", r.Type, r.Decision.ID, r.Decision.Force, r.Lifecycle, clip(FirstLine(r.Decision.Statement), clipShort))
+		})
+	}
+	if d.Context != "" {
+		fmt.Fprintf(b, "\n## Context\n\n%s\n", clip(block(d.Context), clipShort))
+		if len(d.Context) > clipShort {
+			b.WriteString("Full context: see --section context.\n")
+		}
+	}
+}
+
+// capped writes the first capList items of a list with item, and names the
+// section that has the rest.
+func capped(b *strings.Builder, n int, section string, item func(int)) {
+	for i := range min(n, capList) {
+		item(i)
+	}
+	if n > capList {
+		fmt.Fprintf(b, "(%d more: see --section %s)\n", n-capList, section)
+	}
+}
+
+func diagnosticLabel(d corpus.Diagnostic) string {
+	if d.Severity == corpus.SeverityError {
+		return "Problem"
+	}
+	return "Warning"
 }
 
 // Document writes the whole explanation as a stand-alone Markdown document
@@ -111,48 +269,6 @@ func Document(w io.Writer, e *query.Explanation) error {
 	return err
 }
 
-func brief(b *strings.Builder, e *query.Explanation) {
-	d := e.Decision
-	header(b, e)
-	question(b, e)
-	decisionBody(b, d)
-	criteria(b, d)
-	if len(d.Options) > 0 {
-		b.WriteString("\n## Options\n\n")
-		for _, o := range d.Options {
-			state := "rejected"
-			if o.Chosen {
-				state = "chosen"
-			}
-			fmt.Fprintf(b, "- %s (%s) %s\n", o.ID, state, indent(o.Text, "  "))
-			if o.RejectedBecause != "" {
-				fmt.Fprintf(b, "  Rejected because: %s\n", indent(o.RejectedBecause, "  "))
-			}
-			if n := countArguments(d, o.ID); n > 0 {
-				fmt.Fprintf(b, "  %d argument(s): see --section arguments\n", n)
-			}
-		}
-	}
-	if len(d.Claims) > 0 {
-		b.WriteString("\n## Claims\n\n")
-		for _, c := range d.Claims {
-			fmt.Fprintf(b, "- %s [%s] %s\n", c.ID, strings.Join(claimTags(c, e.Verdicts[c.ID]), ", "), indent(c.Text, "  "))
-		}
-		b.WriteString("Provenance and later verdicts: see --section claims.\n")
-	}
-	consequences(b, d)
-	reconsider(b, d)
-	if len(e.Annotations) > 0 {
-		b.WriteString("\n## Added after the decision\n\n")
-		b.WriteString("These were not reasons the decision had when it was made.\n\n")
-		for _, a := range e.Annotations {
-			fmt.Fprintf(b, "- %s on %s: %s\n", a.ID, annotationTarget(a), clip(FirstLine(a.Text), 200))
-		}
-		b.WriteString("Full text and provenance: see --section annotations.\n")
-	}
-	related(b, e)
-}
-
 func header(b *strings.Builder, e *query.Explanation) {
 	d := e.Decision
 	b.WriteString("\n")
@@ -182,11 +298,7 @@ func header(b *strings.Builder, e *query.Explanation) {
 // diagnostics writes corpus problems that concern a decision.
 func diagnostics(b *strings.Builder, ds []corpus.Diagnostic) {
 	for _, d := range ds {
-		label := "Warning"
-		if d.Severity == corpus.SeverityError {
-			label = "Problem"
-		}
-		fmt.Fprintf(b, "%s: %s\n", label, d.Message)
+		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), d.Message)
 	}
 }
 

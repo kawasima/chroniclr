@@ -15,7 +15,7 @@ func runRecord(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	root, err := corpus.FindRoot(env.Dir)
+	root, err := corpusRoot(env)
 	if err != nil {
 		return err
 	}
@@ -46,7 +46,7 @@ func runSupersede(env Env, args []string) error {
 	if fl.NArg() == 0 {
 		return errors.New("usage: chroniclr supersede <decision-id>... < decision.json")
 	}
-	root, err := corpus.FindRoot(env.Dir)
+	root, err := corpusRoot(env)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func runWithdraw(env Env, args []string) error {
 	if fl.NArg() != 1 || strings.TrimSpace(*reason) == "" {
 		return errors.New(`usage: chroniclr withdraw <decision-id> --reason "..."`)
 	}
-	root, err := corpus.FindRoot(env.Dir)
+	root, err := corpusRoot(env)
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,7 @@ func runAnnotate(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	root, err := corpus.FindRoot(env.Dir)
+	root, err := corpusRoot(env)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,7 @@ func recordSimple(env Env, args []string, name string, k decision.Kind, newRec f
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	root, err := corpus.FindRoot(env.Dir)
+	root, err := corpusRoot(env)
 	if err != nil {
 		return err
 	}
