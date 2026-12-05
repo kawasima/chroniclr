@@ -271,7 +271,7 @@ func (h *handler) beforeEdit() *output {
 	for _, d := range missing {
 		b.WriteString(d.line() + "\n")
 	}
-	b.WriteString("Run `chroniclr explain <ID>` for each one, then retry the edit. ")
+	b.WriteString("Run `chroniclr explain <ID>` for each one, as a command of its own with nothing piped or chained, then retry the edit. ")
 	b.WriteString("You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
 	return deny(b.String())
 }

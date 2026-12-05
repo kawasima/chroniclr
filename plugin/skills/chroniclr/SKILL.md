@@ -9,7 +9,7 @@ This repository keeps design decisions in `.chroniclr/`. A decision records what
 
 ## Reading decisions
 
-Run `chroniclr explain <ID>` and read the whole output. Do not pipe it through `head`, redirect it, or combine it with other commands in a way that cuts its output: the last line is a receipt, and an edit stays blocked until the receipt for the decision's current content reaches you.
+Run `chroniclr explain <ID>` and read the whole output. Run it as a command of its own: do not pipe it, redirect it, or chain it with other commands (`;`, `&&`). The output must start with the decision heading and end with the receipt line, and an edit stays blocked until the receipt for the decision's current content reaches you.
 
 Then read the decision for what it rests on, not only for what it says:
 
