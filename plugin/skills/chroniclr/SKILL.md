@@ -105,7 +105,7 @@ Records are never edited. Add a record instead:
 
 A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records, and a record that makes an existing problem smaller is accepted: withdrawing one of three competing answers, or merging two of three branches, can be done one step at a time.
 
-Run `chroniclr validate` after changing records.
+Run `chroniclr validate` after changing records. While a record file cannot be read, Chroniclr records nothing, because it cannot check the new record against the file; fix the file first. Scope patterns are relative to the repository root, without `./`, a leading `/` or a trailing `/`: a directory is `dir/**`.
 
 ## When asked at the end of a turn
 

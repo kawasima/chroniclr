@@ -43,7 +43,7 @@ Deterministic projection. The derived state depends only on the contents of the 
 
 Explicit conflict. Contradictions are reported, never resolved implicitly. In particular, no rule prefers a record because it is newer.
 
-Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if it makes an error appear or grow (see Validation). Errors that are already there do not block records that leave them as they are or make them smaller, so an inconsistency left by a merge can be repaired one record at a time.
+Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if it makes an error appear or grow (see Validation). Errors that are already there do not block records that leave them as they are or make them smaller, so an inconsistency left by a merge can be repaired one record at a time. While any record file cannot be read, nothing is written: the unreadable file might hold the competing answer or the decision the new record refers to, so the check cannot be made.
 
 The CLI upholds immutability and atomic creation. Nothing stops a person or an agent from editing the files directly; `validate`, review and CI are the safeguards there.
 
@@ -76,6 +76,8 @@ A decision answers at most one question. A decision without a question is allowe
 ### Scope
 
 `scope.include` and `scope.exclude` are glob patterns over repository-relative paths with `/` separators, in doublestar syntax (`**` matches any number of directories). A path is in scope if it matches an include pattern and no exclude pattern. Files under `.chroniclr/` are never in scope.
+
+Paths are matched in their clean form, such as `src/ast/Node.java`, so a pattern with an empty, `.` or `..` segment could never match and is refused: write `src/**`, not `./src/**`, `/src/**` or `src/`. A file is matched under every name it is reached by: the path as written, the path with symbolic links resolved, and, on a case-insensitive file system, the path in the case the file system stores, so `SRC/Ast/Node.java` is in the same scopes as `src/ast/Node.java`.
 
 ## Claims
 
@@ -132,7 +134,7 @@ A reframing relates `from` to `to` with `relation`: `broader` means `to` is broa
 
 ## Validation
 
-Loading a corpus computes the lifecycle of every decision together with a list of diagnostics. Each diagnostic has a severity, a code, the records it concerns and a message. `validate` prints them all and fails if any is an error; `resolve`, `explain`, `challenge` and the hooks show the ones that concern the decisions they show.
+Loading a corpus computes the lifecycle of every decision together with a list of diagnostics. Each diagnostic has a severity, a code, the records it concerns and a message. `validate` prints them all, or one page of them with `--page`, and fails if any is an error; `resolve`, `explain`, `challenge` and the hooks show the ones that concern the decisions they show.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |
@@ -151,7 +153,7 @@ Loading a corpus computes the lifecycle of every decision together with a list o
 
 Each diagnostic also names the violations it consists of: the rule and the records it binds, such as competing answers to one question, a fork below one replaced decision, or one unreadable file with its content. A violation's size is the number of records the diagnostic names. Violations, not messages, decide whether a new record adds a problem, and whether an agent has already been told about one: a violation is new if it was not there before, and it grows if it names more records than before.
 
-A file that cannot be read is left out, and everything else is still loaded. A query that could depend on it says that its answer may be incomplete: `resolve` when a decision or withdrawal file cannot be read, `explain` when any file that could hold a withdrawal, successor, annotation or reframing cannot. "No decision covers this file" is only said when every decision and withdrawal could be read.
+A file that cannot be read is left out, and everything else is still loaded. A query that could depend on it says that its answer may be incomplete: `resolve` when a decision or withdrawal file cannot be read, `explain` and `challenge` when any record file cannot. A decision ID prefix is unique only if no unreadable decision file also starts with it. "No decision covers this file" is only said when every decision and withdrawal could be read.
 
 A query shows the diagnostics of every record it was built from, not only of the decision asked about: `explain` and `challenge` show a cycle among the questions around the decision's question, or a problem of a related decision.
 
@@ -169,8 +171,8 @@ Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<content> payload=sha256:<text>
 
 Reading before an edit always ends. An edit requires the summaries of at most eight binding decisions, required ones first and then by ID; further binding decisions covering the file are named but not required. The required reading is therefore at most 64 KiB, however large the corpus or the decisions are, and an agent whose context is reset half-way can read it again and go on.
 
-Every command Chroniclr tells an agent to run names the corpus it is about. The hooks find the corpus from the path of the file being read or edited, not from the working directory; when the working directory is outside that repository, the commands they suggest carry `--root <repository>`, a global option every command accepts.
+Every command Chroniclr tells an agent to run works as printed from the agent's working directory. The hooks find the corpus from the path of the file being read or edited, not from the working directory; when the working directory is outside that repository, the commands they suggest carry `--root <repository>`, a global option every command accepts. Paths in a suggested command are written as the command will read them, relative to the working directory (or absolute when the file is not below it), and arguments are quoted for the shell. A diagnostic message names at most ten records; the diagnostic itself keeps them all.
 
-The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR` or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once its current summary has been received. Problems are told once per violation per context; a new or larger one is told again. When decision or withdrawal files cannot be read, the first edit that could be affected is refused once with that news, and the next attempt goes ahead. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked. State not changed for 30 days is removed, each session under its own lock.
+The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR` or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once its current summary has been received. Problems are told once per violation and corpus per context; a new or larger one is told again, and so is the same one in another checkout. When decision or withdrawal files cannot be read, the first edit that could be affected is refused once with that news, and the next attempt goes ahead. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked. State not changed for 30 days is removed, each session under its own lock.
 
 A turn starts at `UserPromptSubmit`. If a turn edited a file outside `.chroniclr/`, the first `Stop` of that turn is blocked once with a request to record what was decided, and later `Stop`s in the turn pass.
