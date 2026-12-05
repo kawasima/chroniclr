@@ -9,7 +9,13 @@ This repository keeps design decisions in `.chroniclr/`. A decision records what
 
 ## Reading decisions
 
-Run `chroniclr explain <ID>` and read the whole output. Run it as a command of its own: do not pipe it, redirect it, or chain it with other commands (`;`, `&&`). The output must start with the decision heading and end with the receipt line, and an edit stays blocked until the receipt for the decision's current content reaches you.
+Run `chroniclr explain <ID>` and read the whole output. Run it as a command of its own: do not pipe it, redirect it, or chain it with other commands (`;`, `&&`). Each output ends with a receipt line that covers exactly the text above it, so output that was filtered, cut short or mixed with other output does not count. An edit stays blocked until every page for the decision's current content has reached you.
+
+A long decision is split into pages. When the output ends with `Continued: run chroniclr explain <ID> --page N`, run that command too, and so on to the last page. If the edit is refused, the refusal names the pages still missing.
+
+The explanation lists the arguments, claims and annotations in short form. For the full text, run `chroniclr explain <ID> --section arguments`, `--section claims` or `--section annotations`. Sections carry no receipt; read them when the short form is not enough to judge the decision.
+
+Problems in the records, such as two current decisions that conflict or a decision resting on one that was withdrawn, are shown at the top of the explanation and in the notices. Take them into account: a decision marked as conflicting with another does not settle the question on its own.
 
 Then read the decision for what it rests on, not only for what it says:
 
@@ -24,7 +30,7 @@ You are asked to know a decision, not to obey it blindly. After reading it, do o
 
 - Keep to it.
 - Solve the problem in a way that respects it. Rejecting the obvious change is often not the end: there may be another way to get what you want without breaking what the decision protects.
-- Conclude that it no longer holds. Name what changed: a claim that turned out false, a criterion whose weight changed, a condition from `reconsiderWhen` that is now met, or a broader question that makes the original framing wrong. Run `chroniclr challenge <ID>` to see the unverified claims, broader questions, rejected options and criteria in one place.
+- Conclude that it no longer holds. Name what changed: a claim that turned out false, a criterion whose weight changed, a condition from `reconsiderWhen` that is now met, or a broader question that makes the original framing wrong. Run `chroniclr challenge <ID>` to see every claim with what to weigh about it, the broader and narrower questions, rejected options and criteria in one place.
 
 For a `required` decision, departing from it means revisiting the decision itself, with the person you are working for. For `preferred`, state your reason. A `precedent` binds nothing.
 
@@ -43,6 +49,7 @@ chroniclr record <<'JSON'
 {
   "question": "Q-...",
   "statement": "What was chosen, in one sentence.",
+  "rationale": "Why, in a few sentences.",
   "force": "precedent",
   "scope": {"include": ["src/module/**"]},
   "context": "How the decision came about, in prose.",
@@ -53,14 +60,14 @@ chroniclr record <<'JSON'
   ],
   "arguments": [{"option": "O2", "criterion": "K1", "stance": "con", "text": "...", "claims": ["C1"]}],
   "claims": [{"id": "C1", "text": "...", "kind": "fact", "status": "confirmed",
-              "provenance": {"source": "code:path/File.java", "assertedBy": "agent", "extraction": "observation"}}],
+              "provenance": {"source": "code:path/File.java", "revision": "git:4f2a91c", "assertedBy": "agent", "extraction": "observation"}}],
   "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."]},
   "reconsiderWhen": [{"text": "...", "claims": ["C1"]}]
 }
 JSON
 ```
 
-Only `statement` and `scope` are required. Fill in what you actually know.
+`statement`, `rationale`, `scope` and `reconsiderWhen` are required, and a `preferred` or `required` decision also needs a `question`. Every option says whether it was `chosen`, and exactly one is. Fill in the rest only with what you actually know.
 
 Rules for recording:
 
@@ -68,7 +75,8 @@ Rules for recording:
 - Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
 - Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`.
 - If you went ahead without verifying a claim, set `"assumed": true` and say in `verifyBy` what would settle it.
-- Always write `reconsiderWhen`: what would have to change for this decision to be wrong.
+- Write `reconsiderWhen` as what would have to change for this decision to be wrong.
+- When a claim rests on code, a config file or a document that can change, give the `revision` you read (for example `git:<commit>`). When it rests on something a person said, quote the words that matter in `excerpt`.
 - Choose the narrowest scope the decision really applies to.
 - Do not set `id`, `recorded` or `recordedBy`; Chroniclr fills them in.
 
@@ -94,6 +102,8 @@ Records are never edited. Add a record instead:
   {"from": "Q-narrow", "to": "Q-broad", "relation": "broader", "reason": "..."}
   JSON
   ```
+
+A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records.
 
 Run `chroniclr validate` after changing records.
 

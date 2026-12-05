@@ -44,7 +44,7 @@ In the repository you want to record decisions for:
 chroniclr init
 ```
 
-This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds per-session hook state and is ignored by Git.
+This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set.
 
 ## Example
 
@@ -60,6 +60,7 @@ chroniclr record <<'JSON'
 {
   "question": "Q-2H8M1C0Q4V7A",
   "statement": "Keep separate types for pre-analysis and post-analysis nodes.",
+  "rationale": "Post-analysis code must never see an unresolved reference, and two types let the compiler enforce that.",
   "force": "preferred",
   "scope": {"include": ["src/ast/**"]},
   "criteria": [{"id": "K1", "text": "Invalid states must be unrepresentable", "priority": "must"}],
@@ -91,13 +92,15 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
 | `resolve --path <file>` | List the decisions in effect for a file |
-| `explain <ID>` | Show a decision with its full context |
+| `explain <ID> [--page N] [--section S]` | Show a decision with its full context, in pages; `--section` prints arguments, claims or annotations in full |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |
-| `validate` | Check every record and the links between them |
+| `validate` | Check every record and the links between them, and report conflicts, forks and cycles |
 | `render [--out dir]` | Write decisions as Markdown for people |
 | `hook` | Handle a Claude Code hook event (used by the plugin) |
 
 IDs can be abbreviated to any unique prefix. Most commands accept `--json`.
+
+A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
 
 ## Limits
 
@@ -108,7 +111,7 @@ IDs can be abbreviated to any unique prefix. Most commands accept `--json`.
 
 ## Specification
 
-The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). A test checks that the schemas and the Go implementation accept and reject the same records.
+The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). Chroniclr validates every record against these schemas when it loads or writes it, and a test checks that the Go types hold every field the schemas allow.
 
 ## License
 
