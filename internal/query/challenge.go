@@ -63,12 +63,12 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 	}
 	ch := &Challenge{Decision: d, Status: c.Status(d.ID), Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID)}
 	for _, cl := range d.Claims {
-		as := c.Assessments(d.ID, cl.ID)
-		why := doubts(cl, as)
+		v := c.Verdicts(d.ID, cl)
+		why := doubts(cl, v)
 		if len(why) == 0 {
 			continue
 		}
-		oc := OpenClaim{Claim: cl, Why: why, Assessments: as}
+		oc := OpenClaim{Claim: cl, Why: why, Assessments: v.Assessments}
 		for _, a := range d.Arguments {
 			if contains(a.Claims, cl.ID) {
 				oc.Supports = append(oc.Supports, a)
@@ -110,22 +110,14 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 
 // doubts lists why a claim is open to question. A confirmed fact asserted
 // and observed directly has none.
-func doubts(cl decision.Claim, as []corpus.ClaimAssessment) []string {
+func doubts(cl decision.Claim, v corpus.Verdicts) []string {
 	var why []string
-	status := cl.Status
-	if n := len(as); n > 0 {
-		status = as[n-1].Status
-		for _, a := range as {
-			if a.Status != status {
-				why = append(why, "later verdicts disagree")
-				break
-			}
-		}
-	}
-	switch status {
-	case "refuted":
+	switch {
+	case v.Conflicting():
+		why = append(why, "verdicts disagree: both confirmed and refuted")
+	case v.Has("refuted"):
 		why = append(why, "refuted")
-	case "unverified":
+	case v.Has("unverified"):
 		why = append(why, "unverified")
 	}
 	if cl.Assumed {

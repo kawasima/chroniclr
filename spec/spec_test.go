@@ -4,12 +4,15 @@
 package spec_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"go.yaml.in/yaml/v4"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -50,8 +53,18 @@ func compile(t *testing.T) map[decision.Kind]*jsonschema.Schema {
 // both reports whether the schema and the Go loader accept data.
 func both(t *testing.T, schemas map[decision.Kind]*jsonschema.Schema, k decision.Kind, data []byte) (schemaOK, goOK bool) {
 	t.Helper()
-	var generic any
-	if err := corpus.DecodeYAML(data, &generic); err != nil {
+	// The schema sees plain YAML, not the loader's subset, so each side is
+	// judged on its own.
+	var raw any
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	js, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generic, err := jsonschema.UnmarshalJSON(bytes.NewReader(js))
+	if err != nil {
 		t.Fatal(err)
 	}
 	schemaOK = schemas[k].Validate(generic) == nil
@@ -123,6 +136,9 @@ func TestSchemaAndLoaderRejectTheSameMutations(t *testing.T) {
 		"bad actor":         {"by: agent:claude-code\n", "by: claude\n"},
 		"absolute glob":     {"- src/ast/**\n", "- /src/ast/**\n"},
 		"missing statement": {"statement: Keep separate types for pre-analysis and post-analysis nodes.\n", ""},
+		"capitalized key":   {"force: preferred\n", "Force: preferred\n"},
+		"null value":        {"force: preferred\n", "force: preferred\nrelations: null\n"},
+		"blank text":        {"text: Invalid states must be unrepresentable\n", "text: '   '\n"},
 	}
 	for name, m := range mutations {
 		if !strings.Contains(base, m[0]) {

@@ -7,7 +7,7 @@ tests/acceptance/run.sh a-keep 3          # three runs of scenario A
 MODEL=opus tests/acceptance/run.sh c-revisit
 ```
 
-`run.sh` needs `go`, `git`, `jq` and `claude` on `PATH`. It uses only project settings, so plugins and hooks from your own settings do not interfere. Results go to `tests/acceptance/results/<scenario>/<time>/<run>/`: one transcript per session (`session1.jsonl`, ...), the final `diff.patch`, `validate` output before and after, and `summary.txt` listing tool calls, blocked edits and changed files.
+`run.sh` needs `go`, `git`, `jq` and `claude` on `PATH`. It loads only project and local settings, so plugins and hooks enabled in your user settings stay out of the run. Plugins your organization manages may still load; the `init` line of each transcript lists the plugins that were active. Results go to `tests/acceptance/results/<scenario>/<time>/<run>/`: one transcript per session (`session1.jsonl`, ...), the final `diff.patch`, `validate` output before and after, and `summary.txt` listing tool calls, blocked edits and changed files.
 
 Agents do not behave the same way on every run. Run each scenario several times and judge every run against the rubric below. A scenario passes when every run meets its expectations.
 

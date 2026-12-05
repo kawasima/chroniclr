@@ -86,7 +86,7 @@ func (d *Decision) Validate() error {
 
 func (r Recorded) validate() []error {
 	var errs []error
-	if _, err := time.Parse(time.RFC3339, r.At); err != nil {
+	if _, err := time.Parse(time.RFC3339, strings.ToUpper(r.At)); err != nil {
 		errs = append(errs, fmt.Errorf("recorded.at %q is not an RFC 3339 time", r.At))
 	}
 	if !actorRE.MatchString(r.By) {

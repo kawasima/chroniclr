@@ -214,7 +214,10 @@ func checkFileID(path, id string) error {
 
 // Lookup resolves a full ID or a unique prefix of one.
 func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
-	ref = strings.ToUpper(ref)
+	ref = strings.ToUpper(strings.TrimSpace(ref))
+	if !strings.HasPrefix(ref, "D-") || len(ref) < 4 {
+		return nil, fmt.Errorf("decision id %q is too short; give at least two characters after D-", ref)
+	}
 	if d, ok := c.Decisions[ref]; ok {
 		return d, nil
 	}

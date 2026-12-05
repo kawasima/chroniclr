@@ -75,3 +75,33 @@ func TestRejectsUnsafeSessionID(t *testing.T) {
 		t.Fatal("accepted path traversal in session id")
 	}
 }
+
+func TestExclusiveLockSerializes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	var mu sync.Mutex
+	inside, maxInside := 0, 0
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			unlock, err := lockExclusive(path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			inside++
+			maxInside = max(maxInside, inside)
+			mu.Unlock()
+			mu.Lock()
+			inside--
+			mu.Unlock()
+			unlock()
+		}()
+	}
+	wg.Wait()
+	if maxInside != 1 {
+		t.Fatalf("%d holders at once", maxInside)
+	}
+}

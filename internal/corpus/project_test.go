@@ -96,3 +96,45 @@ func TestAnnotationOnMissingClaimIsInvalid(t *testing.T) {
 		t.Fatal("annotation on a missing claim not reported")
 	}
 }
+
+func TestVerdictsDoNotDependOnAnnotationOrder(t *testing.T) {
+	for _, ids := range [][2]string{{"A-0000000000A1", "A-0000000000A2"}, {"A-0000000000A2", "A-0000000000A1"}} {
+		root := newRoot(t)
+		d := sampleDecision("D-0000000000A1", "src/**")
+		d.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact", Status: "confirmed",
+			Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation", Source: "code:x"}}}
+		Create(root, d.ID, d)
+		Create(root, ids[0], annotation(ids[0], "C1", "refuted"))
+		Create(root, ids[1], annotation(ids[1], "C1", "confirmed"))
+		c, _ := Load(root)
+		st := c.Status(d.ID)
+		if len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "conflicting") {
+			t.Fatalf("order %v: %+v", ids, st)
+		}
+	}
+	// A claim recorded as refuted and later confirmed is a disagreement, not an update.
+	root := newRoot(t)
+	d := sampleDecision("D-0000000000A1", "src/**")
+	d.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact", Status: "refuted",
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"}}}
+	Create(root, d.ID, d)
+	Create(root, "A-0000000000A1", annotation("A-0000000000A1", "C1", "confirmed"))
+	c, _ := Load(root)
+	if st := c.Status(d.ID); len(st.Warnings) != 1 || !strings.Contains(st.Warnings[0], "conflicting") {
+		t.Fatalf("recorded refuted + later confirmed: %+v", st)
+	}
+}
+
+func TestLookupRejectsEmptyAndBarePrefixes(t *testing.T) {
+	root := newRoot(t)
+	Create(root, "D-0000000000A1", sampleDecision("D-0000000000A1", "src/**"))
+	c, _ := Load(root)
+	for _, ref := range []string{"", " ", "D-", "D", "d-0"} {
+		if _, err := c.Lookup(ref); err == nil {
+			t.Errorf("Lookup(%q) resolved", ref)
+		}
+	}
+	if d, err := c.Lookup("d-00"); err != nil || d.ID != "D-0000000000A1" {
+		t.Errorf("Lookup(d-00) = %v, %v", d, err)
+	}
+}

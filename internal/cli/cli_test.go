@@ -221,3 +221,18 @@ func TestRenderHasNoReceipt(t *testing.T) {
 		t.Fatalf("render output: %+v", r)
 	}
 }
+
+func TestCommandsRefuseEmptyDecisionReferences(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	recordJSON(t, dir, `{"statement":"only one","scope":{"include":["**"]}}`, "record")
+	if r := run(t, dir, "", nil, "withdraw", "", "--reason", "x"); r.code == 0 {
+		t.Fatal("withdraw with an empty id succeeded")
+	}
+	if r := run(t, dir, `{"text":"later","provenance":{"assertedBy":"agent","extraction":"observation"}}`, nil, "annotate"); r.code == 0 {
+		t.Fatal("annotate without a target succeeded")
+	}
+	if r := run(t, dir, "", nil, "explain", ""); r.code == 0 {
+		t.Fatal("explain with an empty id succeeded")
+	}
+}

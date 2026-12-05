@@ -3,6 +3,7 @@ package corpus
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -98,5 +99,35 @@ func TestDecodeYAMLScalarsFollowYAML12(t *testing.T) {
 	}
 	if err := DecodeYAML([]byte("a: .inf\n"), &v); err == nil {
 		t.Error("infinity accepted")
+	}
+}
+
+func TestDecodeRejectsWhatTheSchemaRejects(t *testing.T) {
+	cases := map[string]string{
+		"capitalized key": strings.Replace(validYAML, "statement:", "Statement:", 1),
+		"shadowing key":   validYAML + "FORCE: required\n",
+		"null value":      validYAML + "question: null\n",
+		"anchor on key":   strings.Replace(validYAML, "force:", "&k force:", 1),
+		"tag on key":      strings.Replace(validYAML, "force:", "!!str force:", 1),
+	}
+	for name, src := range cases {
+		var d decision.Decision
+		if err := DecodeYAML([]byte(src), &d); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	var j decision.Decision
+	if err := DecodeJSON([]byte(`{"Statement":"x"}`), &j); err == nil {
+		t.Error("JSON with a capitalized key accepted")
+	}
+}
+
+func TestYAML11NumberFormsAreText(t *testing.T) {
+	var v map[string]any
+	if err := DecodeYAML([]byte("a: 1_000\nb: 0b11\nc: -9223372036854775808\n"), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v["a"] != "1_000" || v["b"] != "0b11" || v["c"] != float64(math.MinInt64) {
+		t.Fatalf("got %#v", v)
 	}
 }

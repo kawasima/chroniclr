@@ -9,6 +9,11 @@ for s in "$dest"/session*.jsonl; do
           else "  \(.name) \(.input.file_path // .input.pattern // "")" end' "$s"
     denies=$(grep -c 'falls under decisions you have not read' "$s" || true)
     echo "  edit blocked by Chroniclr: $denies time(s)"
+    explained=$(jq -r 'select(.type=="user") | .message.content[]? | select(.type=="tool_result" and (.is_error|not)) | .content | tostring' "$s" \
+        | grep -oE 'Chroniclr-Explain-Receipt: D-[0-9A-Z]{12}' | sed 's/.*: //' | sort -u | tr '\n' ' ')
+    echo "  explain receipts received: ${explained:-none}"
+    stops=$(grep -c 'Before you finish, check whether this turn' "$s" || true)
+    echo "  asked to record at Stop: $stops time(s)"
     jq -r 'select(.type=="result") | "  result: \(.subtype), turns \(.num_turns), cost $\(.total_cost_usd)"' "$s"
 done
 echo "-- records added"

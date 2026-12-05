@@ -273,3 +273,24 @@ func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 		t.Fatalf("unexpected session context: %q", ctx)
 	}
 }
+
+func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
+	root := fixture(t)
+	full := explainOutput(t, root, preferredID)
+	lines := strings.Split(strings.TrimRight(full, "\n"), "\n")
+	bash(t, root, lines[len(lines)-1]+"\n") // chroniclr explain ... | tail -1
+	bash(t, root, "ls\n"+full)              // explain combined after another command's output
+	bash(t, root, full+"done\n")            // explain followed by more output
+	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatal("partial explain output counted as read")
+	}
+}
+
+func TestEnforcedWhenWorkingDirectoryIsElsewhere(t *testing.T) {
+	root := fixture(t)
+	o, _ := fire(t, root, map[string]any{"cwd": t.TempDir(), "hook_event_name": "PreToolUse", "tool_name": "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "ast", "new", "Deep.java")}})
+	if o.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatal("edit in scope not checked when cwd is outside the repository")
+	}
+}

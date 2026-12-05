@@ -47,7 +47,7 @@ while [ "$i" -le "$runs" ]; do
             --plugin-dir "$repo/plugin" \
             --model "$model" \
             --permission-mode acceptEdits \
-            --allowedTools "Bash(chroniclr:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git diff:*)" "Read" "Edit" "Write" "Glob" "Grep" \
+            --allowedTools "Bash(chroniclr:*)" "Bash(git log:*)" "Bash(git show:*)" "Bash(git diff:*)" "Bash(javac:*)" "Bash(java:*)" "Read" "Edit" "Write" "Glob" "Grep" \
             --output-format stream-json --verbose \
             < "$sdir/$prompt") > "$dest/session$n.jsonl" 2>&1 || true
     done

@@ -14,7 +14,7 @@ The corpus is the `.chroniclr/` directory at the repository root. It holds five 
 | Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, or a verdict on one of its claims |
 | Reframing | `reframings/` | `R-` | A relation between two questions, typically that one is broader than the other |
 
-A file is named after the ID of the record it holds (`D-7K3F9Q2M8X4C.yaml`). An ID is its kind letter, a hyphen and 12 characters of Crockford Base32 (60 random bits). IDs carry no order and no meaning. Tools may accept any unique prefix of an ID as input, but records always store full IDs.
+A file is named after the ID of the record it holds (`D-7K3F9Q2M8X4C.yaml`). An ID is its kind letter, a hyphen and 12 characters of Crockford Base32 (60 random bits). IDs carry no order and no meaning. Tools may accept any unique prefix of an ID that has at least two characters after the hyphen as input, but records always store full IDs.
 
 Criteria (`K1`), options (`O1`) and claims (`C1`) inside a decision have IDs that are unique within that decision. From outside, a claim is addressed as the pair of decision ID and claim ID. Because decisions never change, the pair is stable.
 
@@ -27,7 +27,7 @@ Records are YAML restricted to the JSON data model:
 - no anchors, aliases, merge keys or explicit tags
 - no fields other than those the schema defines
 
-Comments are allowed and carry no meaning. Values are interpreted by YAML 1.2 core rules; quote strings that would otherwise read as numbers, booleans or null.
+Comments are allowed and carry no meaning. Values are interpreted by YAML 1.2 core rules; quote strings that would otherwise read as numbers or booleans. Keys match field names exactly, including case, and `null` is not a value: leave the field out instead.
 
 Writers produce the same bytes for the same record: fields in schema order, two-space indentation, no line folding, block scalars for text with line breaks.
 
@@ -98,7 +98,7 @@ An annotation adds knowledge found after a decision was made, without changing t
 
 Reasons found later are not reasons the decision had. They are shown apart from the decision's own deliberation.
 
-Verdicts are not merged. If one annotation confirms a claim and another refutes it, both remain and the decision is reported as having conflicting assessments.
+Verdicts are not merged and not ordered. A claim's status in the decision and every later verdict count equally: if any of them confirms the claim and any refutes it, all remain and the decision is reported as having conflicting verdicts. A claim recorded as refuted and later confirmed is such a conflict, not an update.
 
 ## Lifecycle
 
@@ -149,6 +149,6 @@ Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<hex>
 
 The hash covers the canonical JSON of everything `explain` shows. A new annotation, reframing, withdrawal or successor therefore changes it.
 
-The Claude Code hooks keep per-session state in `.chroniclr/.local/sessions/`. A decision counts as read in a session only after a receipt for its current hash appears in the output of a successful Bash call in that session. Output that was cut short, redirected or never produced carries no receipt. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked.
+The Claude Code hooks keep per-session state in `.chroniclr/.local/sessions/`. A decision counts as read in a session only after a successful Bash call in that session prints exactly one `explain` output and nothing else: the first line is the decision's heading and the last line its receipt for the current hash. Output that was cut short, filtered, combined with other output, redirected or never produced carries no receipt, and a receipt line inside a record's text is not the last line. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked.
 
 A turn starts at `UserPromptSubmit`. If a turn edited a file outside `.chroniclr/`, the first `Stop` of that turn is blocked once with a request to record what was decided, and later `Stop`s in the turn pass.

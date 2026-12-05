@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,7 +29,7 @@ func Handle(in io.Reader, out io.Writer) error {
 	if input.AgentID != "" || input.SessionID == "" {
 		return nil
 	}
-	root, err := corpus.FindRoot(input.Cwd)
+	root, err := findRoot(&input)
 	if err != nil {
 		return nil // not a Chroniclr repository
 	}
@@ -50,6 +51,35 @@ func Handle(in io.Reader, out io.Writer) error {
 		return nil
 	}
 	return json.NewEncoder(out).Encode(result)
+}
+
+// findRoot locates the corpus for the file a tool acts on, falling back to
+// the working directory, so an agent that changed directory is still covered.
+func findRoot(in *Input) (string, error) {
+	if p := in.filePath(); p != "" {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(in.Cwd, p)
+		}
+		if root, err := corpus.FindRoot(nearestDir(filepath.Dir(p))); err == nil {
+			return root, nil
+		}
+	}
+	return corpus.FindRoot(in.Cwd)
+}
+
+// nearestDir returns dir or its closest existing ancestor; a file being
+// created may sit in directories that do not exist yet.
+func nearestDir(dir string) string {
+	for {
+		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir
+		}
+		dir = parent
+	}
 }
 
 type handler struct {
@@ -247,7 +277,7 @@ func (h *handler) beforeEdit() *output {
 }
 
 func (h *handler) afterBash() {
-	for _, r := range render.ParseReceipts(h.input.bashStdout()) {
+	if r, ok := render.ParseReceipt(h.input.bashStdout()); ok {
 		h.state.Mark(r.DecisionID, r.ContentHash, session.Explained)
 	}
 }

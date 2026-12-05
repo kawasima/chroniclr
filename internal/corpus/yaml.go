@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -43,15 +44,40 @@ func DecodeYAML(data []byte, v any) error {
 	if err != nil {
 		return err
 	}
+	if err := checkKeysOf(generic, v); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(generic)
 	if err != nil {
 		return err
 	}
-	return DecodeJSON(raw, v)
+	return decodeStrict(raw, v)
 }
 
 // DecodeJSON decodes a single JSON value into v, rejecting unknown fields and trailing data.
 func DecodeJSON(data []byte, v any) error {
+	if t := reflect.TypeOf(v); t != nil && t.Kind() == reflect.Pointer && t.Elem().Kind() != reflect.Interface {
+		var generic any
+		if err := json.Unmarshal(data, &generic); err != nil {
+			return err
+		}
+		if err := checkKeysOf(generic, v); err != nil {
+			return err
+		}
+	}
+	return decodeStrict(data, v)
+}
+
+// checkKeysOf checks generic's keys against the type v points to.
+func checkKeysOf(generic, v any) error {
+	t := reflect.TypeOf(v)
+	if t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() == reflect.Interface {
+		return nil
+	}
+	return checkKeys(generic, t.Elem(), "")
+}
+
+func decodeStrict(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -77,6 +103,9 @@ func toJSONValue(n *yaml.Node) (any, error) {
 		m := make(map[string]any, len(n.Content)/2)
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, val := n.Content[i], n.Content[i+1]
+			if k.Anchor != "" || k.Style&yaml.TaggedStyle != 0 {
+				return nil, fmt.Errorf("line %d: anchors and tags are not allowed on keys", k.Line)
+			}
 			if k.Kind != yaml.ScalarNode || k.Tag != "!!str" {
 				if k.Tag == "!!merge" {
 					return nil, fmt.Errorf("line %d: merge keys are not allowed", k.Line)
@@ -106,14 +135,26 @@ func toJSONValue(n *yaml.Node) (any, error) {
 	case yaml.ScalarNode:
 		switch n.Tag {
 		case "!!null":
-			return nil, nil
+			return nil, fmt.Errorf("line %d: null is not allowed; leave the field out", n.Line)
 		case "!!bool":
 			return strconv.ParseBool(n.Value)
 		case "!!int":
+			if !coreInt.MatchString(n.Value) {
+				return n.Value, nil // a YAML 1.1 form such as 1_000 or 0b11 is text in YAML 1.2
+			}
 			return yamlInt(n)
 		case "!!float":
-			f, err := strconv.ParseFloat(strings.ReplaceAll(n.Value, "_", ""), 64)
-			if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+			if coreInt.MatchString(n.Value) {
+				return yamlInt(n) // an integer just past the resolver's range, such as math.MinInt64
+			}
+			if !coreFloat.MatchString(n.Value) {
+				if strings.Contains(strings.ToLower(n.Value), "inf") || strings.Contains(strings.ToLower(n.Value), "nan") {
+					return nil, fmt.Errorf("line %d: %q is not a finite number", n.Line, n.Value)
+				}
+				return n.Value, nil
+			}
+			f, err := strconv.ParseFloat(n.Value, 64)
+			if err != nil {
 				return nil, fmt.Errorf("line %d: %q is not a finite number", n.Line, n.Value)
 			}
 			return json.Number(strconv.FormatFloat(f, 'g', -1, 64)), nil
@@ -125,24 +166,24 @@ func toJSONValue(n *yaml.Node) (any, error) {
 	}
 }
 
-// yamlInt converts a YAML 1.2 integer (decimal, 0o octal or 0x hex) to a JSON number.
+// YAML 1.2 core schema number forms.
+var (
+	coreInt   = regexp.MustCompile(`^([-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$`)
+	coreFloat = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
+)
+
+// yamlInt converts a YAML 1.2 core integer to a JSON number.
 func yamlInt(n *yaml.Node) (any, error) {
-	v := strings.ReplaceAll(n.Value, "_", "")
-	neg := strings.HasPrefix(v, "-")
-	v = strings.TrimLeft(v, "+-")
-	base := 10
+	v, base := n.Value, 10
 	switch {
 	case strings.HasPrefix(v, "0o"):
-		base, v = 8, v[2:]
+		v, base = v[2:], 8
 	case strings.HasPrefix(v, "0x"):
-		base, v = 16, v[2:]
+		v, base = v[2:], 16
 	}
 	i, err := strconv.ParseInt(v, base, 64)
 	if err != nil {
 		return nil, fmt.Errorf("line %d: %q is not a 64-bit integer", n.Line, n.Value)
-	}
-	if neg {
-		i = -i
 	}
 	return json.Number(strconv.FormatInt(i, 10)), nil
 }

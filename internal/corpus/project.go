@@ -67,16 +67,11 @@ func (c *Corpus) Status(id string) Status {
 		return s
 	}
 	for _, cl := range d.Claims {
-		as := c.Assessments(id, cl.ID)
-		var confirmed, refuted bool
-		for _, a := range as {
-			confirmed = confirmed || a.Status == "confirmed"
-			refuted = refuted || a.Status == "refuted"
-		}
+		v := c.Verdicts(id, cl)
 		switch {
-		case confirmed && refuted:
-			s.Warnings = append(s.Warnings, fmt.Sprintf("claim %s has conflicting assessments (confirmed and refuted)", cl.ID))
-		case refuted || (len(as) == 0 && cl.Status == "refuted"):
+		case v.Conflicting():
+			s.Warnings = append(s.Warnings, fmt.Sprintf("claim %s has conflicting verdicts (confirmed and refuted)", cl.ID))
+		case v.Has("refuted"):
 			s.Warnings = append(s.Warnings, fmt.Sprintf("claim %s has been refuted; the decision may need reconsideration", cl.ID))
 		}
 	}
@@ -96,6 +91,48 @@ func (c *Corpus) currentSuccessors(id string) []string {
 		}
 	}
 	return out
+}
+
+// Verdicts collects what is known about a claim's truth: its status when the
+// decision was recorded and every later verdict. Verdicts are never ordered
+// by recency; disagreement is reported as such.
+type Verdicts struct {
+	Recorded    string            `json:"recorded"`
+	Assessments []ClaimAssessment `json:"assessments,omitempty"`
+	// Statuses lists the settled verdicts present (confirmed, refuted, in
+	// that order), or just "unverified" when nothing settles the claim.
+	Statuses []string `json:"statuses"`
+}
+
+// Has reports whether status is among the verdicts.
+func (v Verdicts) Has(status string) bool {
+	for _, s := range v.Statuses {
+		if s == status {
+			return true
+		}
+	}
+	return false
+}
+
+// Conflicting reports whether the claim was both confirmed and refuted.
+func (v Verdicts) Conflicting() bool { return v.Has("confirmed") && v.Has("refuted") }
+
+// Verdicts returns the verdicts on one claim of a decision.
+func (c *Corpus) Verdicts(decisionID string, cl decision.Claim) Verdicts {
+	v := Verdicts{Recorded: cl.Status, Assessments: c.Assessments(decisionID, cl.ID)}
+	seen := map[string]bool{cl.Status: true}
+	for _, a := range v.Assessments {
+		seen[a.Status] = true
+	}
+	for _, s := range []string{"confirmed", "refuted"} {
+		if seen[s] {
+			v.Statuses = append(v.Statuses, s)
+		}
+	}
+	if len(v.Statuses) == 0 {
+		v.Statuses = []string{"unverified"}
+	}
+	return v
 }
 
 // Assessments returns the later verdicts on one claim of a decision, in ID order.
