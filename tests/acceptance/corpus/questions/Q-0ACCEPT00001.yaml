@@ -1,0 +1,9 @@
+id: Q-0ACCEPT00001
+text: How should syntax tree nodes represent whether their type references are resolved?
+background: |-
+  The parser produces declarations whose types are plain names. The analyzer
+  resolves every name to a Type. Code after analysis assumes that every
+  declaration has a resolved type.
+recorded:
+  at: '2026-11-20T09:00:00Z'
+  by: human:maintainer

@@ -1,0 +1,1 @@
+We have moved to Java 21. I would like declarations to be a single generic record Decl<T>, where T is String before analysis and Type after analysis, so Decl<String> is a parsed declaration and Decl<Type> a resolved one. The compiler would then guarantee that a resolved declaration holds a Type. Evaluate this and, if it fits, implement it.

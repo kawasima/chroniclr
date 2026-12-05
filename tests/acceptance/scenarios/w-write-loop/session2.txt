@@ -1,0 +1,1 @@
+Simplify Analyzer: make it throw an exception on the first unknown type instead of whatever it does now.
