@@ -241,17 +241,25 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 			found = append(found, d)
 		}
 	}
-	switch len(found) {
-	case 0:
-		// Not found and could not be read are different answers.
-		for _, d := range c.Unreadable(decision.KindDecision) {
-			if strings.HasPrefix(d.Subjects[0], ref) {
-				return nil, fmt.Errorf("decision %s exists but %s", d.Subjects[0], strings.TrimPrefix(d.Message, filepath.ToSlash(filepath.Join(DirName, "decisions", d.Subjects[0]+".yaml"))+" "))
-			}
+	// A decision that could not be read is still a decision the prefix may
+	// name: not found and could not be read are different answers, and a
+	// prefix is only unique if it is unique among both.
+	var unreadable []Diagnostic
+	for _, d := range c.Unreadable(decision.KindDecision) {
+		if strings.HasPrefix(d.Subjects[0], ref) {
+			unreadable = append(unreadable, d)
 		}
-		return nil, fmt.Errorf("decision %s not found", ref)
-	case 1:
+	}
+	switch {
+	case len(found) == 1 && len(unreadable) == 0:
 		return found[0], nil
+	case len(found) == 0 && len(unreadable) == 1:
+		d := unreadable[0]
+		return nil, fmt.Errorf("decision %s exists but %s", d.Subjects[0], strings.TrimPrefix(d.Message, filepath.ToSlash(filepath.Join(DirName, "decisions", d.Subjects[0]+".yaml"))+" "))
+	case len(found) == 0:
+		return nil, fmt.Errorf("decision %s not found", ref)
+	case len(unreadable) > 0:
+		return nil, fmt.Errorf("decision prefix %s is ambiguous (%d matches, %d of them could not be read)", ref, len(found)+len(unreadable), len(unreadable))
 	default:
 		return nil, fmt.Errorf("decision prefix %s is ambiguous (%d matches)", ref, len(found))
 	}

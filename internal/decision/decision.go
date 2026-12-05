@@ -67,10 +67,29 @@ type Decision struct {
 func (d *Decision) Validate() error {
 	var errs []error
 	for _, p := range append(append([]string{}, d.Scope.Include...), d.Scope.Exclude...) {
-		if strings.Contains(p, "\\") || !doublestar.ValidatePattern(p) {
-			errs = append(errs, fmt.Errorf("scope pattern %q is not a valid repository-relative glob", p))
+		if err := checkPattern(p); err != nil {
+			errs = append(errs, fmt.Errorf("scope pattern %q %w", p, err))
 		}
 	}
 	errs = append(errs, d.validateDeliberation()...)
 	return errors.Join(errs...)
+}
+
+// checkPattern checks that a scope pattern can match the paths it is
+// matched against: repository-relative, slash-separated and clean, such as
+// "src/ast/Node.java". A pattern that could never match one would leave
+// the decision silently out of effect.
+func checkPattern(p string) error {
+	if strings.Contains(p, "\\") || !doublestar.ValidatePattern(p) {
+		return errors.New("is not a valid repository-relative glob")
+	}
+	for _, seg := range strings.Split(p, "/") {
+		switch seg {
+		case "":
+			return errors.New(`has an empty path segment; write it without a leading, trailing or doubled "/" (a directory is "dir/**")`)
+		case ".", "..":
+			return errors.New(`has a "." or ".." segment; write it relative to the repository root without them`)
+		}
+	}
+	return nil
 }

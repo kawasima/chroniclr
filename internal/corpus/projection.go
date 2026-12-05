@@ -198,7 +198,7 @@ func (c *Corpus) projectSupersession() {
 	for _, id := range ids {
 		if m := members[scc[id]]; len(m) > 1 && m[0] == id {
 			c.report(SeverityError, "supersedes-cycle", c.RecordPath(id), m, []string{key("supersedes-cycle", key(m...))},
-				"%s supersede one another in a cycle; none of them is treated as superseded by the others. Record one decision that supersedes them all", strings.Join(m, ", "))
+				"%s supersede one another in a cycle; none of them is treated as superseded by the others. Record one decision that supersedes them all", idList(m))
 		}
 	}
 }
@@ -345,7 +345,7 @@ func (c *Corpus) checkForks() {
 			vs = append(vs, key("fork", r))
 		}
 		c.report(SeverityError, "fork", c.RecordPath(replaced[0]), succ, vs,
-			"%s are all current and all replace %s, directly or through later decisions. Record one decision that supersedes them", strings.Join(succ, ", "), replaced[0])
+			"%s are all current and all replace %s, directly or through later decisions. Record one decision that supersedes them", idList(succ), replaced[0])
 	}
 }
 
@@ -353,7 +353,7 @@ func (c *Corpus) checkCompetingAnswers() {
 	for _, q := range sortedIDs(c.Questions) {
 		if cur := c.CurrentFor(q); len(cur) > 1 {
 			c.report(SeverityError, "competing-answers", c.RecordPath(q), cur, []string{key("competing-answers", q)},
-				"%s are all current answers to question %s. Supersede them with one decision", strings.Join(cur, ", "), q)
+				"%s are all current answers to question %s. Supersede them with one decision", idList(cur), q)
 		}
 	}
 }
@@ -419,7 +419,7 @@ func (c *Corpus) checkDerivationCycles() {
 	}
 	for _, id := range ids {
 		if m := members[scc[id]]; len(m) > 1 && m[0] == id {
-			c.report(SeverityError, "derivation-cycle", c.RecordPath(id), m, []string{key("derivation-cycle", key(m...))}, "%s are based on or refine one another in a cycle", strings.Join(m, ", "))
+			c.report(SeverityError, "derivation-cycle", c.RecordPath(id), m, []string{key("derivation-cycle", key(m...))}, "%s are based on or refine one another in a cycle", idList(m))
 		}
 	}
 }
@@ -434,7 +434,7 @@ func (c *Corpus) checkQuestionHierarchy() {
 	}
 	for _, id := range ids {
 		if m := members[scc[id]]; len(m) > 1 && m[0] == id {
-			c.report(SeverityError, "question-cycle", c.RecordPath(id), m, []string{key("question-cycle", key(m...))}, "questions %s are each broader than another in a cycle", strings.Join(m, ", "))
+			c.report(SeverityError, "question-cycle", c.RecordPath(id), m, []string{key("question-cycle", key(m...))}, "questions %s are each broader than another in a cycle", idList(m))
 		}
 	}
 }
@@ -590,4 +590,16 @@ func sortedIDs[V any](m map[string]V) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// maxNamed is the most records a diagnostic message names. Subjects keeps
+// them all; the message stays one readable line however many there are.
+const maxNamed = 10
+
+// idList names ids for a message, at most maxNamed of them.
+func idList(ids []string) string {
+	if len(ids) <= maxNamed {
+		return strings.Join(ids, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(ids[:maxNamed], ", "), len(ids)-maxNamed)
 }

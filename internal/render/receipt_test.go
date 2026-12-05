@@ -118,12 +118,35 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 
 func TestCommandsNameTheCorpus(t *testing.T) {
 	e := explanation("Keep.", strings.Repeat("y", 3*PageBudget))
-	inv := RootInvocation("/work/my project")
+	inv := NewInvocation("/elsewhere", "/work/my project", true)
 	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section") {
 		t.Fatalf("summary:\n%s", out)
 	}
 	if out, _, _ := ExplainSection(e, "context", 1, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section context --page 2") {
 		t.Fatalf("section:\n%.300s", out)
+	}
+}
+
+// A path in a suggested command is read by the command relative to the
+// directory it runs in, not to the repository.
+func TestCommandPathsWorkFromTheWorkingDirectory(t *testing.T) {
+	cases := []struct {
+		inv  Invocation
+		want string
+	}{
+		{NewInvocation("/repo", "/repo", false), "chroniclr resolve --path src/a/X.java"},
+		{NewInvocation("/repo/src", "/repo", false), "chroniclr resolve --path a/X.java"},
+		{NewInvocation("/repo/docs", "/repo", false), "chroniclr resolve --path /repo/src/a/X.java"},
+		{NewInvocation("/elsewhere", "/repo", true), "chroniclr --root /repo resolve --path /repo/src/a/X.java"},
+	}
+	for _, c := range cases {
+		if got := c.inv.Cmd("resolve", "--path", c.inv.Path("src/a/X.java")); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
+	}
+	inv := NewInvocation("/work/my project", "/work/my project", false)
+	if got := inv.Cmd("resolve", "--path", inv.Path("src/My File.java"), "<ID>"); got != "chroniclr resolve --path 'src/My File.java' <ID>" {
+		t.Errorf("quoting: %q", got)
 	}
 }
 

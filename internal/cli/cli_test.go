@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -438,5 +440,83 @@ func TestAnnotateStoresTheFullDecisionID(t *testing.T) {
 	raw, _ := os.ReadFile(filepath.Join(dir, ".chroniclr", "annotations", a+".yaml"))
 	if !strings.Contains(string(raw), "decision: "+d) {
 		t.Fatalf("annotation stored:\n%s", raw)
+	}
+}
+
+// Every command a notice suggests must work as printed from the directory
+// the agent is in. Review of the second review: a repository-relative path
+// was read relative to the working directory.
+func TestSuggestedResolveWorksFromWhereTheAgentIs(t *testing.T) {
+	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	workspace := t.TempDir()
+	repo := filepath.Join(workspace, "project-a")
+	os.MkdirAll(filepath.Join(repo, "src", "deep"), 0o755)
+	run(t, repo, "", nil, "init")
+	for i := range 12 { // more than one notice lists
+		recordJSON(t, repo, fmt.Sprintf(`{`+grounds+`"statement":"Decision %d","scope":{"include":["src/**"]}}`, i), "record")
+	}
+	target := filepath.Join(repo, "src", "A.java")
+	suggested := regexp.MustCompile("`(chroniclr [^`]*resolve --path [^`]*)`")
+	for _, cwd := range []string{workspace, filepath.Join(repo, "src", "deep"), repo} {
+		raw, _ := json.Marshal(map[string]any{"session_id": "s-" + filepath.Base(cwd), "cwd": cwd, "hook_event_name": "PostToolUse",
+			"tool_name": "Read", "tool_input": map[string]any{"file_path": target}})
+		var out bytes.Buffer
+		claudecode.Handle(bytes.NewReader(raw), &out)
+		m := suggested.FindStringSubmatch(out.String())
+		if m == nil {
+			t.Fatalf("from %s: no resolve command in %s", cwd, out.String())
+		}
+		r := run(t, cwd, "", nil, strings.Fields(m[1])[1:]...)
+		if r.code != 0 || !strings.Contains(r.stdout, "Decisions covering src/A.java") {
+			t.Errorf("from %s, `%s` gave: %s%s", cwd, m[1], r.stdout, r.stderr)
+		}
+	}
+}
+
+func TestInitHonoursRoot(t *testing.T) {
+	cwd, target := t.TempDir(), t.TempDir()
+	if r := run(t, cwd, "", nil, "--root", target, "init"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".chroniclr")); err != nil {
+		t.Fatal("not created under --root")
+	}
+	if _, err := os.Stat(filepath.Join(cwd, ".chroniclr")); err == nil {
+		t.Fatal("created in the working directory")
+	}
+}
+
+// A refutation that cannot be read must not look like no refutation.
+func TestChallengeSaysWhenARecordAboutItCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	d := recordJSON(t, dir, `{`+grounds+`"statement":"Keep it","scope":{"include":["src/**"]},
+		"claims":[{"text":"It is fast","kind":"fact","provenance":{"assertedBy":"agent","extraction":"inference"}}]}`, "record")
+	a := recordJSON(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"refuted","text":"It is slow.","provenance":{"assertedBy":"agent","source":"bench:x","extraction":"observation"}}`, "annotate")
+	path := filepath.Join(dir, ".chroniclr", "annotations", a+".yaml")
+	data, _ := os.ReadFile(path)
+	os.WriteFile(path, append(data, "unexpected: 1\n"...), 0o644)
+	out := run(t, dir, "", nil, "challenge", d).stdout
+	if !strings.Contains(out, "Incomplete: 1 record file(s) could not be read, so this list may lack") {
+		t.Fatalf("challenge does not say it may be incomplete:\n%s", out)
+	}
+}
+
+func TestValidateCanBePaged(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	os.MkdirAll(filepath.Join(dir, ".chroniclr", "decisions"), 0o755)
+	for i := range 400 {
+		os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", fmt.Sprintf("D-00000000%04d.yaml", i)), []byte("id: [\n"), 0o644)
+	}
+	all := run(t, dir, "", nil, "validate")
+	first := run(t, dir, "", nil, "validate", "--page", "1")
+	if all.code == 0 || first.code == 0 {
+		t.Fatal("errors not reported in the exit code")
+	}
+	if len(first.stdout) > 17*1024 || !strings.Contains(first.stdout, "Continued: run `chroniclr validate --page 2`") || len(all.stdout) <= len(first.stdout) {
+		t.Fatalf("page 1 is %d bytes of %d:\n%.300s", len(first.stdout), len(all.stdout), first.stdout)
 	}
 }

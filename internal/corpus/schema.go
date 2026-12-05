@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/spec"
@@ -22,7 +23,15 @@ var schemaFiles = map[decision.Kind]string{
 	decision.KindReframing:  "reframing.schema.json",
 }
 
-var schemas = sync.OnceValues(func() (map[decision.Kind]*jsonschema.Schema, error) {
+// compiled holds the compiled schemas and the compiler, which can find the
+// schema at any location; it is not safe for concurrent use.
+type compiled struct {
+	byKind   map[decision.Kind]*jsonschema.Schema
+	mu       sync.Mutex
+	compiler *jsonschema.Compiler
+}
+
+var schemas = sync.OnceValues(func() (*compiled, error) {
 	c := jsonschema.NewCompiler()
 	c.AssertFormat()
 	for _, name := range schemaFiles {
@@ -39,16 +48,33 @@ var schemas = sync.OnceValues(func() (map[decision.Kind]*jsonschema.Schema, erro
 			return nil, err
 		}
 	}
-	out := map[decision.Kind]*jsonschema.Schema{}
+	out := &compiled{byKind: map[decision.Kind]*jsonschema.Schema{}, compiler: c}
 	for k, name := range schemaFiles {
 		s, err := c.Compile(spec.BaseURL + name)
 		if err != nil {
 			return nil, err
 		}
-		out[k] = s
+		out.byKind[k] = s
 	}
 	return out, nil
 })
+
+// description returns the description of the schema at url or of the
+// nearest schema containing it.
+func (s *compiled) description(url string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for {
+		if sch, err := s.compiler.Compile(url); err == nil && sch.Description != "" {
+			return sch.Description
+		}
+		i := strings.LastIndexByte(url, '/')
+		if i < 0 || !strings.Contains(url[:i], "#") {
+			return ""
+		}
+		url = url[:i]
+	}
+}
 
 // Record is a record type: Question, Decision, Withdrawal, Annotation or Reframing.
 type Record interface {
@@ -66,8 +92,8 @@ func DecodeRecord(k decision.Kind, generic any, v Record) error {
 	if err != nil {
 		return fmt.Errorf("load schemas: %w", err)
 	}
-	if err := all[k].Validate(generic); err != nil {
-		return schemaError(err)
+	if err := all.byKind[k].Validate(generic); err != nil {
+		return all.schemaError(err)
 	}
 	raw, err := json.Marshal(generic)
 	if err != nil {
@@ -82,7 +108,9 @@ func DecodeRecord(k decision.Kind, generic any, v Record) error {
 var printer = message.NewPrinter(language.English)
 
 // schemaError flattens a validation error to one line per failed keyword.
-func schemaError(err error) error {
+// A failed "not" or "pattern" says nothing a reader can act on, so the
+// schema's own description of the value is added to it.
+func (all *compiled) schemaError(err error) error {
 	ve, ok := err.(*jsonschema.ValidationError)
 	if !ok {
 		return err
@@ -92,7 +120,20 @@ func schemaError(err error) error {
 	walk = func(e *jsonschema.ValidationError) {
 		if len(e.Causes) == 0 {
 			loc := "/" + strings.Join(e.InstanceLocation, "/")
-			lines = append(lines, fmt.Sprintf("at %s: %s", loc, e.ErrorKind.LocalizedString(printer)))
+			line := fmt.Sprintf("at %s: %s", loc, e.ErrorKind.LocalizedString(printer))
+			switch k := e.ErrorKind.(type) {
+			case *kind.Pattern:
+				if k.Want == `\S` {
+					line = fmt.Sprintf("at %s: is blank", loc)
+				} else if d := all.description(e.SchemaURL); d != "" {
+					line += " (" + d + ")"
+				}
+			case *kind.Not:
+				if d := all.description(e.SchemaURL); d != "" {
+					line += " (" + d + ")"
+				}
+			}
+			lines = append(lines, line)
 			return
 		}
 		for _, c := range e.Causes {

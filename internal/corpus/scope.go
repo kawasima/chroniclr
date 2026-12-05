@@ -27,7 +27,9 @@ func MatchScope(s decision.Scope, rel string) (string, bool) {
 }
 
 // RelPaths returns the slash-separated paths of path relative to root: the
-// path as written and the path with symlinks resolved, without duplicates.
+// path as written, the path with symlinks resolved and the path as the file
+// system stores it (which differs in case on a case-insensitive one),
+// without duplicates.
 // A symlink in the repository that points outside it is still the
 // repository path it was written as, and a path outside the repository that
 // resolves into it is the repository path it resolves to. It returns nothing
@@ -41,8 +43,14 @@ func RelPaths(root, path string) []string {
 	if r, err := filepath.EvalSymlinks(root); err == nil {
 		roots = append(roots, r)
 	}
+	if r, ok := diskPath(root); ok {
+		roots = append(roots, r)
+	}
 	candidates := []string{abs}
 	if r, err := evalExisting(abs); err == nil {
+		candidates = append(candidates, r)
+	}
+	if r, ok := onDisk(abs); ok {
 		candidates = append(candidates, r)
 	}
 	var out []string
@@ -82,4 +90,22 @@ func evalExisting(p string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(r, filepath.Base(p)), nil
+}
+
+// onDisk returns p as the file system stores it: the stored path of its
+// longest existing prefix, followed by the rest as written, so a file about
+// to be created is placed where it will be.
+func onDisk(p string) (string, bool) {
+	if r, ok := diskPath(p); ok {
+		return r, true
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return "", false
+	}
+	r, ok := onDisk(parent)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(r, filepath.Base(p)), true
 }

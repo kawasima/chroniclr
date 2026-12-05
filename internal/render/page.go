@@ -2,33 +2,75 @@ package render
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
-// Invocation is the command an agent should run to reach the same corpus,
-// such as "chroniclr --root /work/project-a". Every command Chroniclr tells
-// an agent to run is built from it, so the advice works from any directory.
-type Invocation string
-
-// DefaultInvocation finds the corpus from the working directory.
-const DefaultInvocation Invocation = "chroniclr"
-
-// RootInvocation names the corpus at root explicitly.
-func RootInvocation(root string) Invocation {
-	return Invocation("chroniclr --root " + shellQuote(root))
+// Invocation is how an agent reaches a corpus from its working directory.
+// Every command Chroniclr tells an agent to run is built from it, so the
+// command works as printed: it names the corpus when the working directory
+// would find another one or none, its arguments are quoted for the shell,
+// and the paths in it are written relative to the working directory, which
+// is how the command will read them.
+type Invocation struct {
+	cwd, root string
+	rooted    bool
 }
 
-// Cmd returns the command line for args.
+// DefaultInvocation finds the corpus from the working directory and passes
+// paths as given. It is for output whose reader's directory is unknown.
+var DefaultInvocation = Invocation{}
+
+// NewInvocation returns how to reach the corpus at root from cwd. rooted
+// says whether commands must name it with --root.
+func NewInvocation(cwd, root string, rooted bool) Invocation {
+	return Invocation{cwd: cwd, root: root, rooted: rooted}
+}
+
+// Rooted reports whether commands name the corpus with --root.
+func (inv Invocation) Rooted() bool { return inv.rooted }
+
+// Cmd returns the command line for args. Arguments are quoted for a POSIX
+// shell, except placeholders such as <ID> that the agent replaces.
 func (inv Invocation) Cmd(args ...string) string {
-	return strings.Join(append([]string{string(inv)}, args...), " ")
+	parts := []string{"chroniclr"}
+	if inv.rooted {
+		parts = append(parts, "--root", shellQuote(inv.root))
+	}
+	for _, a := range args {
+		if placeholder.MatchString(a) {
+			parts = append(parts, a)
+		} else {
+			parts = append(parts, shellQuote(a))
+		}
+	}
+	return strings.Join(parts, " ")
 }
+
+// Path returns how a command run from the working directory reaches the
+// repository-relative path rel: relative to the working directory when the
+// file is below it, otherwise absolute.
+func (inv Invocation) Path(rel string) string {
+	if inv.root == "" {
+		return rel
+	}
+	abs := filepath.Join(inv.root, filepath.FromSlash(rel))
+	if inv.cwd != "" {
+		if r, err := filepath.Rel(inv.cwd, abs); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return r
+		}
+	}
+	return abs
+}
+
+var placeholder = regexp.MustCompile(`^<[A-Za-z|-]+>$`)
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 func shellQuote(s string) string {
-	if shellSafe.MatchString(s) {
+	if s != "" && shellSafe.MatchString(s) {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

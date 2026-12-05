@@ -14,6 +14,7 @@ func ChallengePage(ch *query.Challenge, n int, inv Invocation) (string, int, err
 	var b strings.Builder
 	fmt.Fprintf(&b, "Force: %s. Status: %s.\n", d.Force, ch.Status.Lifecycle)
 	diagnostics(&b, ch.Diagnostics)
+	incompleteNote(&b, len(ch.Unreadable), "this list", inv)
 	b.WriteString("\nThis lists everything the decision rests on and what was set aside, with what to weigh in each. It does not argue for or against the decision.\n")
 
 	fmt.Fprintf(&b, "\n## Rationale\n\n%s\n", block(d.Rationale))

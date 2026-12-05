@@ -4,7 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -157,4 +160,68 @@ func TestCurrentSuccessorsOfALongHistory(t *testing.T) {
 	if len(c.Errors()) != 0 {
 		t.Fatalf("errors %v", c.Errors())
 	}
+}
+
+// A record is checked against the whole corpus. While an existing answer
+// cannot be read (here: an unfinished merge), a second answer would pass
+// the check and leave two answers once the file is fixed.
+func TestPublishRefusesWhileTheCorpusCannotBeReadWhole(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, question("Q-0000000000Q1"))
+	first := sampleDecision("D-0000000000D1", "src/**")
+	first.Question = "Q-0000000000Q1"
+	first.Force = decision.ForceRequired
+	mustCreate(t, root, first)
+	path := filepath.Join(root, DirName, "decisions", "D-0000000000D1.yaml")
+	data, _ := os.ReadFile(path)
+	os.WriteFile(path, append([]byte("<<<<<<< HEAD\n"), data...), 0o644)
+	_, _, err := Publish(root, decision.KindDecision, func(c *Corpus, id string) (Record, error) {
+		d := sampleDecision(id, "src/**")
+		d.Question, d.Force = "Q-0000000000Q1", decision.ForceRequired
+		return d, nil
+	})
+	var inc *IncompleteError
+	if !errors.As(err, &inc) || !strings.Contains(err.Error(), "D-0000000000D1.yaml") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLookupCountsDecisionsThatCouldNotBeRead(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
+	os.WriteFile(filepath.Join(root, DirName, "decisions", "D-0000000000A2.yaml"), []byte("id: [\n"), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Lookup("D-0000000000A"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("prefix of a readable and an unreadable decision: %v", err)
+	}
+	if _, err := c.Lookup("D-0000000000A2"); err == nil || !strings.Contains(err.Error(), "exists but") {
+		t.Fatalf("unreadable decision: %v", err)
+	}
+	if d, err := c.Lookup("D-0000000000A1"); err != nil || d.ID != "D-0000000000A1" {
+		t.Fatalf("full ID: %v", err)
+	}
+}
+
+// A message is one readable line however many records a problem binds;
+// Subjects, and so the violation's size, keep them all.
+func TestDiagnosticMessagesNameABoundedNumberOfRecords(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, question("Q-0000000000Q1"))
+	for i := range 40 { // as left by merging many branches
+		mustCreate(t, root, answerTo(fmt.Sprintf("D-00000000%04d", i), "Q-0000000000Q1"))
+	}
+	c := mustLoad(t, root)
+	for _, d := range c.Errors() {
+		if d.Code != "competing-answers" {
+			continue
+		}
+		if len(d.Subjects) != 40 || len(d.Message) > 400 || !strings.Contains(d.Message, "and 30 more") {
+			t.Fatalf("%d subjects, message (%d bytes): %s", len(d.Subjects), len(d.Message), d.Message)
+		}
+		return
+	}
+	t.Fatal("no competing-answers diagnostic")
 }

@@ -24,7 +24,14 @@ func runInit(env Env, args []string) error {
 	if len(args) != 0 {
 		return errors.New("init takes no arguments")
 	}
-	dir := filepath.Join(env.Dir, corpus.DirName)
+	base := env.Dir
+	if env.Root != "" {
+		base = env.Root
+		if !filepath.IsAbs(base) {
+			base = filepath.Join(env.Dir, base)
+		}
+	}
+	dir := filepath.Join(base, corpus.DirName)
 	if _, err := os.Stat(dir); err == nil {
 		return fmt.Errorf("%s already exists", dir)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -45,6 +52,7 @@ func runInit(env Env, args []string) error {
 
 func runValidate(env Env, args []string) error {
 	fl := newFlags("validate", env.Stderr)
+	page := fl.Int("page", 0, "show only this page of the problems; by default all are printed")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -53,20 +61,35 @@ func runValidate(env Env, args []string) error {
 		return err
 	}
 	errs := 0
+	var b strings.Builder
 	for _, d := range c.Diagnostics {
 		rel, err := filepath.Rel(env.Dir, d.Path)
 		if err != nil {
 			rel = d.Path
 		}
-		fmt.Fprintf(env.Stdout, "%s: %s: %s\n", rel, d.Severity, d.Message)
+		fmt.Fprintf(&b, "%s: %s: %s\n", rel, d.Severity, d.Message)
 		if d.Severity == corpus.SeverityError {
 			errs++
 		}
 	}
+	if errs == 0 {
+		fmt.Fprintf(&b, "OK: %d questions, %d decisions\n", len(c.Questions), len(c.Decisions))
+	}
+	text := b.String()
+	if *page > 0 {
+		inv := invocation(env, c)
+		if text, _, err = render.Page(fmt.Sprintf("# Validate (%d problem(s))", len(c.Diagnostics)), text, *page, func(next int) string {
+			return inv.Cmd("validate", "--page", fmt.Sprint(next))
+		}); err != nil {
+			return err
+		}
+	}
+	if _, err := io.WriteString(env.Stdout, text); err != nil {
+		return err
+	}
 	if errs > 0 {
 		return fmt.Errorf("%d error(s) found", errs)
 	}
-	fmt.Fprintf(env.Stdout, "OK: %d questions, %d decisions\n", len(c.Questions), len(c.Decisions))
 	return nil
 }
 
@@ -147,7 +170,7 @@ func runResolve(env Env, args []string) error {
 		}
 	}
 	text, _, err := render.Page("# Resolve "+rel, b.String(), *page, func(next int) string {
-		return inv.Cmd("resolve", "--path", rel, "--page", fmt.Sprint(next))
+		return inv.Cmd("resolve", "--path", inv.Path(rel), "--page", fmt.Sprint(next))
 	})
 	if err != nil {
 		return err

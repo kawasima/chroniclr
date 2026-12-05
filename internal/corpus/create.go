@@ -28,10 +28,32 @@ func (e *RejectedError) Error() string {
 	return b.String()
 }
 
+// IncompleteError says a record was not checked, and so not written,
+// because part of the corpus could not be read.
+type IncompleteError struct{ Unreadable []Diagnostic }
+
+func (e *IncompleteError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "the record cannot be checked against the corpus: %d record file(s) could not be read, and one of them may hold a record it conflicts with:", len(e.Unreadable))
+	for i, d := range e.Unreadable {
+		if i == 10 {
+			fmt.Fprintf(&b, "\n- … and %d more (`chroniclr validate --page 1` lists them)", len(e.Unreadable)-i)
+			break
+		}
+		b.WriteString("\n- " + d.Message)
+	}
+	b.WriteString("\nFix or remove the file(s), then record again.")
+	return b.String()
+}
+
 // Publish adds one record to the corpus at root. Under the corpus write
 // lock it loads the corpus, calls build with the corpus and a fresh ID (build
 // may refuse), and refuses the record if adding it would introduce an error
 // the corpus does not already have. Only then is the file created.
+//
+// The check is only as good as the corpus it reads: a file that cannot be
+// read may hold a competing answer or the decision a new record refers to.
+// So nothing is written while any record file is unreadable.
 //
 // The lock serializes writers in one working tree. Records made on other
 // branches can still disagree once merged; validate reports that.
@@ -48,6 +70,9 @@ func Publish(root string, k decision.Kind, build func(c *Corpus, id string) (Rec
 	c, err := Load(root)
 	if err != nil {
 		return "", "", err
+	}
+	if len(c.loadProblems) > 0 {
+		return "", "", &IncompleteError{c.loadProblems}
 	}
 	for range 5 {
 		id, err := decision.NewID(k)

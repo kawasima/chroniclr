@@ -128,14 +128,12 @@ func summary(b *strings.Builder, e *query.Explanation, inv Invocation) {
 	}
 	for i, dg := range e.Diagnostics {
 		if i == capList {
-			fmt.Fprintf(b, "(%d more problem(s): `%s`)\n", len(e.Diagnostics)-i, inv.Cmd("validate"))
+			fmt.Fprintf(b, "(%d more problem(s): `%s`)\n", len(e.Diagnostics)-i, inv.Cmd("validate", "--page", "1"))
 			break
 		}
 		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(dg), clip(dg.Message, clipShort))
 	}
-	if n := len(e.Unreadable); n > 0 {
-		fmt.Fprintf(b, "Incomplete: %d record file(s) could not be read, so this explanation may lack a withdrawal, successor or annotation. `%s` lists them.\n", n, inv.Cmd("validate"))
-	}
+	incompleteNote(b, len(e.Unreadable), "this explanation", inv)
 	if q := e.Question; q != nil {
 		fmt.Fprintf(b, "\n## Question %s\n\n%s\n", q.ID, clip(block(q.Text), clipShort))
 		if len(e.Reframings) > 0 {
@@ -246,6 +244,7 @@ func Document(w io.Writer, e *query.Explanation) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, FirstLine(e.Decision.Statement))
 	header(&b, e)
+	incompleteNote(&b, len(e.Unreadable), "this document", DefaultInvocation)
 	question(&b, e)
 	decisionBody(&b, e.Decision)
 	criteria(&b, e.Decision)
@@ -504,13 +503,14 @@ func provenanceDetail(b *strings.Builder, p decision.Provenance) {
 	}
 }
 
-// FirstLine returns the first line of s, marking that more follows.
+// FirstLine returns the first line of s, at most clipTitle bytes, marking
+// that more follows. It is the label of a record in every list.
 func FirstLine(s string) string {
 	s = strings.TrimSpace(s)
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i] + " …"
+		s = s[:i] + " …"
 	}
-	return s
+	return clip(s, clipTitle)
 }
 
 // clip shortens s to at most n bytes without splitting a character.
@@ -528,4 +528,11 @@ func block(s string) string { return strings.TrimRight(s, "\n") }
 
 func indent(s, prefix string) string {
 	return strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n"+prefix)
+}
+
+// incompleteNote says that what follows may lack records that could not be read.
+func incompleteNote(b *strings.Builder, n int, what string, inv Invocation) {
+	if n > 0 {
+		fmt.Fprintf(b, "Incomplete: %d record file(s) could not be read, so %s may lack a withdrawal, successor, annotation or reframing. `%s` lists them.\n", n, what, inv.Cmd("validate", "--page", "1"))
+	}
 }

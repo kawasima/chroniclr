@@ -216,3 +216,22 @@ func hasDiagnostic(ds []Diagnostic, code, text string) bool {
 	}
 	return false
 }
+
+// On a case-insensitive file system a path spelled in another case opens
+// the same file; it must fall under the same scopes.
+func TestRelPathsSeeTheStoredCase(t *testing.T) {
+	root := newRoot(t)
+	os.MkdirAll(filepath.Join(root, "src", "ast"), 0o755)
+	os.WriteFile(filepath.Join(root, "src", "ast", "X.java"), nil, 0o644)
+	other := filepath.Join(root, "SRC", "Ast", "X.java")
+	if _, err := os.Stat(other); err != nil {
+		t.Skip("case-sensitive file system")
+	}
+	for _, p := range []string{other, filepath.Join(root, "SRC", "Ast", "New.java"), strings.ToUpper(root[:3]) + root[3:] + "/src/ast/X.java"} {
+		rels := RelPaths(root, p)
+		want := "src/ast/" + filepath.Base(p)
+		if !slices.Contains(rels, want) {
+			t.Errorf("%s: %v, want %s among them", p, rels, want)
+		}
+	}
+}

@@ -140,10 +140,8 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 // find the corpus from the file being edited; the commands they suggest
 // must reach the same one.
 func invocationFor(cwd, root string) render.Invocation {
-	if r, err := corpus.FindRoot(cwd); err == nil && sameDir(r, root) {
-		return render.DefaultInvocation
-	}
-	return render.RootInvocation(root)
+	r, err := corpus.FindRoot(cwd)
+	return render.NewInvocation(cwd, root, err != nil || !sameDir(r, root))
 }
 
 func sameDir(a, b string) bool {
@@ -184,7 +182,7 @@ func (h *handler) sessionStart() (*output, error) {
 			return nil
 		}
 		var b strings.Builder
-		inv := render.DefaultInvocation
+		inv := render.NewInvocation(h.input.Cwd, root, false)
 		current := 0
 		var repoWide []string
 		for _, id := range sortedDecisionIDs(c) {
@@ -266,8 +264,8 @@ func (h *handler) beforeStop(s *session.State) *output {
 	t.Prompted = true
 	reason := StopChecklist
 	for _, root := range t.Roots {
-		if inv := invocationFor(h.input.Cwd, root); inv != render.DefaultInvocation {
-			reason += fmt.Sprintf("\nRecords about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv)
+		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
+			reason += fmt.Sprintf("\nRecords about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv.Cmd())
 		}
 	}
 	return &output{Decision: "block", Reason: reason}
@@ -316,10 +314,10 @@ func (h *handler) afterRead(s *session.State, t fileTarget) *output {
 	}
 	var b strings.Builder
 	if len(lines) > 0 {
-		fmt.Fprintf(&b, "Chroniclr: recorded decisions cover %s:\n%s\n", t.display(), strings.Join(capLines(lines, t.inv.Cmd("resolve", "--path", t.display())), "\n"))
+		fmt.Fprintf(&b, "Chroniclr: recorded decisions cover %s:\n%s\n", t.display(), strings.Join(capLines(lines, t.inv.Cmd("resolve", "--path", t.inv.Path(t.display()))), "\n"))
 		fmt.Fprintf(&b, "Run `%s` to see why a decision was made, what was rejected and what would justify revisiting it.", t.inv.Cmd("explain", "<ID>"))
 	}
-	incomplete(&b, s, res, t.inv)
+	incomplete(&b, s, t.corpus.Root, res, t.inv)
 	appendProblems(&b, s, t.corpus, t.inv)
 	if b.Len() == 0 {
 		return nil
@@ -356,7 +354,7 @@ func (h *handler) beforeEdit(s *session.State, t fileTarget) *output {
 			s.Notify(d.Decision.ID, d.hash)
 		}
 	}
-	untold := s.Tell(res.Unreadable)
+	untold := s.Tell(t.corpus.Root, res.Unreadable)
 	if len(missing) == 0 && len(untold) == 0 {
 		return nil // leave the permission decision to Claude Code
 	}
@@ -369,7 +367,7 @@ func (h *handler) beforeEdit(s *session.State, t fileTarget) *output {
 		fmt.Fprintf(&b, "Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>"))
 		b.WriteString("You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
 		if len(beyond) > 0 {
-			fmt.Fprintf(&b, "\n%d more binding decision(s) cover this file. They are not required before this edit, but read the ones that bear on it: `%s`.", len(beyond), t.inv.Cmd("resolve", "--path", t.display()))
+			fmt.Fprintf(&b, "\n%d more binding decision(s) cover this file. They are not required before this edit, but read the ones that bear on it: `%s`.", len(beyond), t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())))
 		}
 	}
 	if len(untold) > 0 {
@@ -386,8 +384,8 @@ func (h *handler) beforeEdit(s *session.State, t fileTarget) *output {
 
 // incomplete tells the agent, once per problem, that the decisions listed
 // for a file may not be all of them.
-func incomplete(b *strings.Builder, s *session.State, res query.Resolution, inv render.Invocation) {
-	if untold := s.Tell(res.Unreadable); len(untold) > 0 {
+func incomplete(b *strings.Builder, s *session.State, root string, res query.Resolution, inv render.Invocation) {
+	if untold := s.Tell(root, res.Unreadable); len(untold) > 0 {
 		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
@@ -401,7 +399,7 @@ func describeIncomplete(b *strings.Builder, ds []corpus.Diagnostic, inv render.I
 	for _, d := range ds {
 		lines = append(lines, "- "+render.FirstLine(d.Message))
 	}
-	b.WriteString(strings.Join(capLines(lines, inv.Cmd("validate")), "\n"))
+	b.WriteString(strings.Join(capLines(lines, inv.Cmd("validate", "--page", "1")), "\n"))
 	b.WriteString("\nFix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
 }
 
@@ -422,7 +420,7 @@ func (h *handler) afterBash() (*output, error) {
 // told about in this context. A problem is told once; a new or larger one
 // is told again.
 func appendProblems(b *strings.Builder, s *session.State, c *corpus.Corpus, inv render.Invocation) {
-	untold := s.Tell(c.Errors())
+	untold := s.Tell(c.Root, c.Errors())
 	if len(untold) == 0 {
 		return
 	}
@@ -434,6 +432,6 @@ func appendProblems(b *strings.Builder, s *session.State, c *corpus.Corpus, inv 
 	for _, d := range untold {
 		lines = append(lines, "- "+render.FirstLine(d.Message))
 	}
-	b.WriteString(strings.Join(capLines(lines, inv.Cmd("validate")), "\n"))
+	b.WriteString(strings.Join(capLines(lines, inv.Cmd("validate", "--page", "1")), "\n"))
 	b.WriteString("\nDecisions involved say so when explained.")
 }

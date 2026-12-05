@@ -195,3 +195,19 @@ func TestClaimProvenanceRules(t *testing.T) {
 		}
 	}
 }
+
+// A schema error says what to change, not only which keyword failed.
+func TestSchemaErrorsSayWhatToChange(t *testing.T) {
+	_, err := decodeDecision(strings.Replace(validYAML, "- src/**", "- ./src/**", 1))
+	if err == nil || !strings.Contains(err.Error(), `a directory is written "dir/**"`) {
+		t.Errorf("unclean scope pattern: %v", err)
+	}
+	g, err := ParseYAML([]byte(validYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.(map[string]any)["statement"] = "  "
+	if err := DecodeRecord(decision.KindDecision, g, &decision.Decision{}); err == nil || !strings.Contains(err.Error(), "at /statement: is blank") {
+		t.Errorf("blank statement: %v", err)
+	}
+}

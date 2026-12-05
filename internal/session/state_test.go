@@ -59,20 +59,23 @@ func diag(size int, violations ...string) corpus.Diagnostic {
 // another one was, and a grown one is told again.
 func TestTellIsPerProblemNotPerCorpus(t *testing.T) {
 	s := &State{Decisions: map[string]Seen{}}
-	if got := s.Tell([]corpus.Diagnostic{diag(2, "competing-answers Q1")}); len(got) != 1 {
+	if got := s.Tell("/r", []corpus.Diagnostic{diag(2, "competing-answers Q1")}); len(got) != 1 {
 		t.Fatal("first problem not told")
 	}
-	if got := s.Tell([]corpus.Diagnostic{diag(2, "competing-answers Q1")}); len(got) != 0 {
+	if got := s.Tell("/r", []corpus.Diagnostic{diag(2, "competing-answers Q1")}); len(got) != 0 {
 		t.Fatal("problem told twice")
 	}
-	if got := s.Tell([]corpus.Diagnostic{diag(2, "competing-answers Q1"), diag(1, "unreadable x h")}); len(got) != 1 {
+	if got := s.Tell("/r", []corpus.Diagnostic{diag(2, "competing-answers Q1"), diag(1, "unreadable x h")}); len(got) != 1 {
 		t.Fatalf("new problem in the same corpus: %v", got)
 	}
-	if got := s.Tell([]corpus.Diagnostic{diag(3, "competing-answers Q1")}); len(got) != 1 {
+	if got := s.Tell("/r", []corpus.Diagnostic{diag(3, "competing-answers Q1")}); len(got) != 1 {
 		t.Fatal("grown problem not told again")
 	}
+	if got := s.Tell("/worktree", []corpus.Diagnostic{diag(3, "competing-answers Q1")}); len(got) != 1 {
+		t.Fatal("the same problem in another checkout was not told")
+	}
 	s.NextEpoch()
-	if got := s.Tell([]corpus.Diagnostic{diag(1, "unreadable x h")}); len(got) != 1 {
+	if got := s.Tell("/r", []corpus.Diagnostic{diag(1, "unreadable x h")}); len(got) != 1 {
 		t.Fatal("problem not told again after a context reset")
 	}
 }

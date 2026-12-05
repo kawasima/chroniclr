@@ -15,9 +15,12 @@ import (
 // on, and what was learned later. Chroniclr does not judge the grounds; it
 // makes sure the reader has everything needed to judge them.
 type Challenge struct {
-	Decision       *decision.Decision         `json:"decision"`
-	Status         corpus.Status              `json:"status"`
-	Diagnostics    []corpus.Diagnostic        `json:"diagnostics,omitempty"`
+	Decision    *decision.Decision  `json:"decision"`
+	Status      corpus.Status       `json:"status"`
+	Diagnostics []corpus.Diagnostic `json:"diagnostics,omitempty"`
+	// Unreadable lists files that could not be read and might hold a
+	// record about the decision, such as a refuting annotation.
+	Unreadable     []corpus.Diagnostic        `json:"unreadable,omitempty"`
 	Claims         []ClaimReview              `json:"claims"`
 	Questions      *QuestionContext           `json:"questions,omitempty"`
 	Rejected       []RejectedOption           `json:"rejected"`
@@ -77,6 +80,7 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 		Decision: d, Status: c.Status(d.ID),
 		Claims: []ClaimReview{}, Rejected: []RejectedOption{}, Foundations: []Foundation{},
 		Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID),
+		Unreadable: aroundDecision(c),
 	}
 	for _, cl := range d.Claims {
 		v := c.Verdicts(d.ID, cl)

@@ -49,8 +49,8 @@ type State struct {
 	Epoch     int             `json:"epoch"`
 	Decisions map[string]Seen `json:"decisions"`
 	Turn      Turn            `json:"turn"`
-	// Told maps each corpus problem the agent was told about to its size
-	// then (see corpus.Diagnostic.Grows).
+	// Told maps each corpus problem the agent was told about, as
+	// "<root>\n<violation>", to its size then (see corpus.Diagnostic.Grows).
 	Told map[string]int `json:"told,omitempty"`
 }
 
@@ -87,22 +87,31 @@ func (s *State) Notified(id, hash string) bool {
 	return ok && cur.Hash == hash
 }
 
-// Tell returns the diagnostics among ds the agent has not been told about
-// in this context, or that have grown since, and marks them told. Problems
-// are identified by their violations, not by the corpus they are in, so a
+// Tell returns the diagnostics among ds, problems of the corpus at root,
+// that the agent has not been told about in this context or that have grown
+// since, and marks them told. A problem is a fact about one corpus: the
+// same violation in another checkout of the repository is told again, and a
 // new problem in a corpus is told even after an old one was.
-func (s *State) Tell(ds []corpus.Diagnostic) []corpus.Diagnostic {
+func (s *State) Tell(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
 	if s.Told == nil {
 		s.Told = map[string]int{}
 	}
 	var out []corpus.Diagnostic
 	for _, d := range ds {
-		if !d.Grows(s.Told) {
+		grown := len(d.Violations) == 0
+		for _, v := range d.Violations {
+			if n, ok := s.Told[root+"\n"+v]; !ok || len(d.Subjects) > n {
+				grown = true
+				break
+			}
+		}
+		if !grown {
 			continue
 		}
 		out = append(out, d)
 		for _, v := range d.Violations {
-			s.Told[v] = max(s.Told[v], len(d.Subjects))
+			k := root + "\n" + v
+			s.Told[k] = max(s.Told[k], len(d.Subjects))
 		}
 	}
 	return out

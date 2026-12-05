@@ -26,9 +26,9 @@ type Explanation struct {
 	Withdrawals []*decision.Withdrawal     `json:"withdrawals,omitempty"`
 	Annotations []*decision.Annotation     `json:"annotations,omitempty"`
 	Verdicts    map[string]corpus.Verdicts `json:"verdicts,omitempty"`
-	// Unreadable lists files that could not be read. Any of them might be a
-	// withdrawal, successor, annotation or reframing that belongs here, so
-	// the explanation may be incomplete while they exist. They are left out
+	// Unreadable lists files that could not be read. Any of them might hold
+	// a record that belongs here (see aroundDecision), so the explanation
+	// may be incomplete while they exist. They are left out
 	// of the content hash: a broken file elsewhere does not change what was
 	// recorded about this decision.
 	Unreadable []corpus.Diagnostic `json:"-"`
@@ -83,7 +83,7 @@ func Explain(c *corpus.Corpus, ref string) (*Explanation, error) {
 		}
 	}
 	e.Diagnostics = c.DiagnosticsFor(e.sources()...)
-	e.Unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation, decision.KindReframing)
+	e.Unreadable = aroundDecision(c)
 	for _, cl := range d.Claims {
 		if v := c.Verdicts(d.ID, cl); len(v.Assessments) > 0 {
 			if e.Verdicts == nil {
@@ -130,4 +130,12 @@ func (e *Explanation) ContentHash() string {
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// aroundDecision returns the files that could not be read and might hold a
+// record about a decision: its question or a broader one, a reframing, a
+// withdrawal, a successor, a related decision or an annotation. Explain and
+// challenge both read all of those, so they share this list.
+func aroundDecision(c *corpus.Corpus) []corpus.Diagnostic {
+	return c.Unreadable(decision.KindQuestion, decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation, decision.KindReframing)
 }
