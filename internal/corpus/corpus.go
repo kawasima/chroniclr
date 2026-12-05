@@ -1,0 +1,151 @@
+// Package corpus loads and stores the decision corpus kept under .chroniclr/.
+package corpus
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/kawasima/chroniclr/internal/decision"
+)
+
+// DirName is the corpus directory at the repository root.
+const DirName = ".chroniclr"
+
+// ErrNoCorpus is returned when no .chroniclr directory is found.
+var ErrNoCorpus = errors.New("no .chroniclr directory found; run `chroniclr init`")
+
+var kindDirs = map[decision.Kind]string{
+	decision.KindQuestion:   "questions",
+	decision.KindDecision:   "decisions",
+	decision.KindReframing:  "reframings",
+	decision.KindWithdrawal: "withdrawals",
+	decision.KindAnnotation: "annotations",
+}
+
+// KindDir returns the directory (relative to the corpus dir) that holds records of kind k.
+func KindDir(k decision.Kind) string { return kindDirs[k] }
+
+// Corpus is the in-memory view of every record in .chroniclr/.
+type Corpus struct {
+	// Root is the repository root (the directory containing .chroniclr).
+	Root      string
+	Decisions map[string]*decision.Decision
+	// Problems lists files that could not be loaded. Loading continues past them.
+	Problems []Problem
+}
+
+// Problem is a file that failed to load or validate.
+type Problem struct {
+	Path string
+	Err  error
+}
+
+func (p Problem) Error() string { return fmt.Sprintf("%s: %v", p.Path, p.Err) }
+
+// FindRoot walks up from start to the nearest directory containing .chroniclr.
+func FindRoot(start string) (string, error) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", err
+	}
+	for {
+		if fi, err := os.Stat(filepath.Join(dir, DirName)); err == nil && fi.IsDir() {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", ErrNoCorpus
+		}
+		dir = parent
+	}
+}
+
+// Load reads every record under root/.chroniclr. A broken file becomes a
+// Problem and does not stop the rest from loading. The result does not depend
+// on the order the filesystem lists files in.
+func Load(root string) (*Corpus, error) {
+	c := &Corpus{Root: root, Decisions: map[string]*decision.Decision{}}
+	paths, err := recordFiles(filepath.Join(root, DirName, KindDir(decision.KindDecision)))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		var d decision.Decision
+		if err := readRecord(p, &d); err != nil {
+			c.Problems = append(c.Problems, Problem{p, err})
+			continue
+		}
+		if err := checkFileID(p, d.ID); err != nil {
+			c.Problems = append(c.Problems, Problem{p, err})
+			continue
+		}
+		if err := d.Validate(); err != nil {
+			c.Problems = append(c.Problems, Problem{p, err})
+			continue
+		}
+		c.Decisions[d.ID] = &d
+	}
+	sort.Slice(c.Problems, func(i, j int) bool { return c.Problems[i].Path < c.Problems[j].Path })
+	return c, nil
+}
+
+func recordFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		out = append(out, filepath.Join(dir, e.Name()))
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func readRecord(path string, v any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return DecodeYAML(data, v)
+}
+
+func checkFileID(path, id string) error {
+	if want := strings.TrimSuffix(filepath.Base(path), ".yaml"); want != id {
+		return fmt.Errorf("id %q does not match file name %q", id, want)
+	}
+	return nil
+}
+
+// Lookup resolves a full ID or a unique prefix of one.
+func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
+	ref = strings.ToUpper(ref)
+	if d, ok := c.Decisions[ref]; ok {
+		return d, nil
+	}
+	var found []*decision.Decision
+	for id, d := range c.Decisions {
+		if strings.HasPrefix(id, ref) {
+			found = append(found, d)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, fmt.Errorf("decision %s not found", ref)
+	case 1:
+		return found[0], nil
+	default:
+		return nil, fmt.Errorf("decision prefix %s is ambiguous (%d matches)", ref, len(found))
+	}
+}
