@@ -7,8 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/kawasima/chroniclr/internal/decision"
 )
@@ -114,22 +116,48 @@ func loadKind[T any, PT interface {
 	if err != nil {
 		return err
 	}
-	for _, p := range paths {
-		v := PT(new(T))
-		if err := readRecord(p, v); err != nil {
-			c.Problems = append(c.Problems, Problem{p, err})
+	type result struct {
+		path string
+		rec  PT
+		err  error
+	}
+	results := make([]result, len(paths))
+	// Opening files dominates load time on some systems (it is a system
+	// call per file, slowed further by file system security agents), so
+	// files are read in parallel. Results are kept in path order, so the
+	// outcome does not depend on scheduling.
+	workers := min(len(paths), 2*runtime.GOMAXPROCS(0), 32)
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				p := paths[i]
+				v := PT(new(T))
+				err := readRecord(p, v)
+				if err == nil {
+					err = v.Validate()
+				}
+				if err == nil {
+					err = checkFileID(p, idOf(v))
+				}
+				results[i] = result{p, v, err}
+			}
+		}()
+	}
+	for i := range paths {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	for _, r := range results {
+		if r.err != nil {
+			c.Problems = append(c.Problems, Problem{r.path, r.err})
 			continue
 		}
-		if err := v.Validate(); err != nil {
-			c.Problems = append(c.Problems, Problem{p, err})
-			continue
-		}
-		id := idOf(v)
-		if err := checkFileID(p, id); err != nil {
-			c.Problems = append(c.Problems, Problem{p, err})
-			continue
-		}
-		into[id] = v
+		into[idOf(r.rec)] = r.rec
 	}
 	return nil
 }
