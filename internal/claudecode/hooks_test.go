@@ -211,3 +211,65 @@ func TestSupersededDecisionNoLongerApplies(t *testing.T) {
 		t.Fatal("superseded decision still blocks edits")
 	}
 }
+
+type stopOut struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+func stop(t *testing.T, root string) stopOut {
+	_, raw := fire(t, root, map[string]any{"hook_event_name": "Stop", "stop_hook_active": false})
+	var o stopOut
+	if raw != "" {
+		json.Unmarshal([]byte(raw), &o)
+	}
+	return o
+}
+
+func prompt(t *testing.T, root string) {
+	fire(t, root, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"})
+}
+
+func postEdit(t *testing.T, root, rel string) {
+	fire(t, root, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, rel)}, "tool_response": map[string]any{}})
+}
+
+func TestStopAsksOncePerTurnAndOnlyAfterEdits(t *testing.T) {
+	root := fixture(t)
+	prompt(t, root)
+	if o := stop(t, root); o.Decision != "" {
+		t.Fatal("asked to record after a turn without edits")
+	}
+	prompt(t, root)
+	postEdit(t, root, ".chroniclr/decisions/x.yaml")
+	if o := stop(t, root); o.Decision != "" {
+		t.Fatal("editing the corpus itself counted as a code edit")
+	}
+	postEdit(t, root, "src/ast/Node.java")
+	if o := stop(t, root); o.Decision != "block" || !strings.Contains(o.Reason, "Do not invent a decision") {
+		t.Fatalf("first stop after edit: %+v", o)
+	}
+	for range 3 {
+		if o := stop(t, root); o.Decision != "" {
+			t.Fatal("asked more than once in a turn")
+		}
+	}
+	prompt(t, root)
+	postEdit(t, root, "src/ast/Node.java")
+	if o := stop(t, root); o.Decision != "block" {
+		t.Fatal("new turn did not ask again")
+	}
+}
+
+func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
+	root := fixture(t)
+	d := &decision.Decision{ID: "D-0000000000R1", Statement: "Keep Java 8 compatibility", Force: decision.ForceRequired,
+		Scope: decision.Scope{Include: []string{"**"}}, Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}}
+	corpus.Create(root, d.ID, d)
+	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	ctx := o.HookSpecificOutput.AdditionalContext
+	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 Keep Java 8 compatibility") || strings.Contains(ctx, preferredID) {
+		t.Fatalf("unexpected session context: %q", ctx)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -62,12 +63,18 @@ func (h *handler) dispatch() *output {
 	switch in.HookEventName {
 	case "SessionStart":
 		return h.sessionStart()
+	case "UserPromptSubmit":
+		h.state.Turn = session.Turn{}
+	case "Stop":
+		return h.beforeStop()
 	case "PostToolUse":
 		switch {
 		case in.ToolName == "Read":
 			return h.afterRead()
 		case in.ToolName == "Bash":
 			h.afterBash()
+		case editTools[in.ToolName]:
+			h.afterEdit()
 		}
 	case "PreToolUse":
 		if editTools[in.ToolName] {
@@ -81,15 +88,79 @@ func (h *handler) sessionStart() *output {
 	if h.input.Source == "compact" || h.input.Source == "clear" {
 		h.state.NextEpoch()
 	}
-	n := len(h.corpus.Decisions)
-	if n == 0 && len(h.corpus.Problems) == 0 {
-		return nil
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "This repository records design decisions with Chroniclr (%d decisions). ", n)
-	b.WriteString("When a decision covers code you work on, you will be told; run `chroniclr explain <ID>` to read its context before changing that code.")
+	current := 0
+	var repoWide []string
+	for _, id := range sortedDecisionIDs(h.corpus) {
+		d := h.corpus.Decisions[id]
+		if h.corpus.Status(id).Lifecycle != corpus.Current {
+			continue
+		}
+		current++
+		if d.Force == "required" && coversRepository(d.Scope.Include) {
+			repoWide = append(repoWide, fmt.Sprintf("- %s %s", d.ID, render.FirstLine(d.Statement)))
+		}
+	}
+	fmt.Fprintf(&b, "This repository records design decisions with Chroniclr (%d in effect). ", current)
+	b.WriteString("When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. ")
+	b.WriteString("When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
+	if len(repoWide) > 0 {
+		fmt.Fprintf(&b, "\nRequired decisions that apply to the whole repository:\n%s", strings.Join(repoWide, "\n"))
+	}
 	h.appendProblems(&b)
 	return addContext("SessionStart", b.String())
+}
+
+func coversRepository(include []string) bool {
+	for _, p := range include {
+		if p == "**" || p == "**/*" {
+			return true
+		}
+	}
+	return false
+}
+
+func sortedDecisionIDs(c *corpus.Corpus) []string {
+	ids := make([]string, 0, len(c.Decisions))
+	for id := range c.Decisions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// afterEdit notes that this turn changed code in the repository.
+func (h *handler) afterEdit() {
+	path := h.input.filePath()
+	if path == "" {
+		return
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(h.input.Cwd, path)
+	}
+	if rel, ok := corpus.RelPath(h.corpus.Root, path); ok && !strings.HasPrefix(rel, corpus.DirName+"/") {
+		h.state.Turn.Edited = true
+	}
+}
+
+// StopChecklist is returned once per turn in which code was edited.
+const StopChecklist = `Before you finish, check whether this turn produced design knowledge that later sessions will need. Chroniclr keeps it; the code alone will not.
+- Did you settle a question the code will not explain by itself? Record it with ` + "`chroniclr record`" + ` (and ` + "`chroniclr question record`" + ` for a new question).
+- Did you replace or drop a recorded decision? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `.
+- Did you reject an option worth remembering? Put it in the decision's options with rejectedBecause.
+- Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.
+If none applies, say so in one line and stop. Do not invent a decision to satisfy this check.`
+
+// beforeStop asks once per turn, and only after code was edited, whether
+// anything should be recorded. The turn flags, not stop_hook_active, make
+// sure it asks at most once.
+func (h *handler) beforeStop() *output {
+	t := &h.state.Turn
+	if !t.Edited || t.Prompted {
+		return nil
+	}
+	t.Prompted = true
+	return &output{Decision: "block", Reason: StopChecklist}
 }
 
 // pending returns the decisions covering the tool's file, with the content
