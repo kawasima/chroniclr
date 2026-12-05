@@ -54,6 +54,14 @@ func runRecord(env Env, args []string) error {
 	if err := readInput(env, &in); err != nil {
 		return err
 	}
+	if len(in.Supersedes) > 0 {
+		return errors.New("use `chroniclr supersede <id>...` to replace decisions")
+	}
+	return recordDecision(env, c, &in, *asJSON)
+}
+
+// recordDecision completes, checks and publishes a decision read from input.
+func recordDecision(env Env, c *corpus.Corpus, in *decision.Decision, asJSON bool) error {
 	if in.ID != "" || in.Recorded != (decision.Recorded{}) {
 		return errors.New("id and recorded are assigned by chroniclr; leave them out")
 	}
@@ -85,15 +93,26 @@ func runRecord(env Env, args []string) error {
 			return fmt.Errorf("%s target %s does not exist", r.Type, r.Target)
 		}
 	}
+	if in.Question != "" {
+		replaced := map[string]bool{}
+		for _, s := range in.Supersedes {
+			replaced[s] = true
+		}
+		for _, cur := range c.CurrentFor(in.Question) {
+			if !replaced[cur] {
+				return fmt.Errorf("%s already answers question %s; use `chroniclr supersede %s` to replace it", cur, in.Question, cur)
+			}
+		}
+	}
 	id, path, err := corpus.CreateNew(c.Root, decision.KindDecision, func(id string) any {
-		d := in
+		d := *in
 		d.ID = id
 		return &d
 	})
 	if err != nil {
 		return err
 	}
-	return reportCreated(env, *asJSON, id, path)
+	return reportCreated(env, asJSON, id, path)
 }
 
 func runQuestion(env Env, args []string) error {
@@ -220,7 +239,7 @@ func runResolve(env Env, args []string) error {
 
 func runExplain(env Env, args []string) error {
 	fl := newFlags("explain", env.Stderr)
-	if err := fl.Parse(args); err != nil {
+	if err := fl.Parse(reorder(args)); err != nil {
 		return err
 	}
 	if fl.NArg() != 1 {

@@ -56,6 +56,7 @@ type Decision struct {
 	Consequences   *Consequences     `json:"consequences,omitempty" yaml:"consequences,omitempty"`
 	ReconsiderWhen []Reconsideration `json:"reconsiderWhen,omitempty" yaml:"reconsiderWhen,omitempty"`
 	Relations      []Relation        `json:"relations,omitempty" yaml:"relations,omitempty"`
+	Supersedes     []string          `json:"supersedes,omitempty" yaml:"supersedes,omitempty"`
 
 	Recorded Recorded `json:"recorded" yaml:"recorded"`
 }

@@ -33,11 +33,18 @@ func KindDir(k decision.Kind) string { return kindDirs[k] }
 // Corpus is the in-memory view of every record in .chroniclr/.
 type Corpus struct {
 	// Root is the repository root (the directory containing .chroniclr).
-	Root      string
-	Questions map[string]*decision.Question
-	Decisions map[string]*decision.Decision
+	Root        string
+	Questions   map[string]*decision.Question
+	Decisions   map[string]*decision.Decision
+	Withdrawals map[string]*decision.Withdrawal
+	Annotations map[string]*decision.Annotation
+	Reframings  map[string]*decision.Reframing
 	// Problems lists files that could not be loaded. Loading continues past them.
 	Problems []Problem
+
+	supersededBy  map[string][]string
+	withdrawnBy   map[string][]string
+	annotationsOf map[string][]string
 }
 
 // Problem is a file that failed to load or validate.
@@ -70,13 +77,26 @@ func FindRoot(start string) (string, error) {
 // Problem and does not stop the rest from loading. The result does not depend
 // on the order the filesystem lists files in.
 func Load(root string) (*Corpus, error) {
-	c := &Corpus{Root: root, Questions: map[string]*decision.Question{}, Decisions: map[string]*decision.Decision{}}
-	if err := loadKind(c, decision.KindQuestion, c.Questions); err != nil {
-		return nil, err
+	c := &Corpus{
+		Root:        root,
+		Questions:   map[string]*decision.Question{},
+		Decisions:   map[string]*decision.Decision{},
+		Withdrawals: map[string]*decision.Withdrawal{},
+		Annotations: map[string]*decision.Annotation{},
+		Reframings:  map[string]*decision.Reframing{},
 	}
-	if err := loadKind(c, decision.KindDecision, c.Decisions); err != nil {
-		return nil, err
+	for _, err := range []error{
+		loadKind(c, decision.KindQuestion, c.Questions),
+		loadKind(c, decision.KindDecision, c.Decisions),
+		loadKind(c, decision.KindWithdrawal, c.Withdrawals),
+		loadKind(c, decision.KindAnnotation, c.Annotations),
+		loadKind(c, decision.KindReframing, c.Reframings),
+	} {
+		if err != nil {
+			return nil, err
+		}
 	}
+	c.index()
 	sort.Slice(c.Problems, func(i, j int) bool { return c.Problems[i].Path < c.Problems[j].Path })
 	return c, nil
 }
@@ -119,6 +139,12 @@ func idOf(v any) string {
 	case *decision.Decision:
 		return r.ID
 	case *decision.Question:
+		return r.ID
+	case *decision.Withdrawal:
+		return r.ID
+	case *decision.Annotation:
+		return r.ID
+	case *decision.Reframing:
 		return r.ID
 	}
 	panic(fmt.Sprintf("unknown record type %T", v))

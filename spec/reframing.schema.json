@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/reframing.schema.json",
+  "title": "Chroniclr reframing",
+  "description": "Relates two questions, typically recording that a question taken as given is one answer to a broader question. Stored as .chroniclr/reframings/<id>.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "from",
+    "to",
+    "relation",
+    "reason",
+    "recorded"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^R-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "from": {
+      "$ref": "#/$defs/questionId"
+    },
+    "to": {
+      "$ref": "#/$defs/questionId"
+    },
+    "relation": {
+      "enum": [
+        "broader",
+        "narrower",
+        "related"
+      ],
+      "description": "broader: `to` is broader than `from`."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recorded": {
+      "$ref": "decision.schema.json#/$defs/recorded"
+    }
+  },
+  "$defs": {
+    "questionId": {
+      "type": "string",
+      "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$"
+    }
+  }
+}

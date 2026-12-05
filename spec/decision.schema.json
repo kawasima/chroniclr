@@ -5,32 +5,83 @@
   "description": "An immutable snapshot of an answer to a question and the deliberation behind it. Stored as .chroniclr/decisions/<id>.yaml.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "statement", "force", "scope", "recorded"],
+  "required": [
+    "id",
+    "statement",
+    "force",
+    "scope",
+    "recorded"
+  ],
   "properties": {
-    "id": { "$ref": "#/$defs/decisionId" },
-    "question": { "type": "string", "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$" },
-    "statement": { "type": "string", "minLength": 1 },
-    "force": { "enum": ["required", "preferred", "precedent"] },
+    "id": {
+      "$ref": "#/$defs/decisionId"
+    },
+    "question": {
+      "type": "string",
+      "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "statement": {
+      "type": "string",
+      "minLength": 1
+    },
+    "force": {
+      "enum": [
+        "required",
+        "preferred",
+        "precedent"
+      ]
+    },
     "scope": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["include"],
+      "required": [
+        "include"
+      ],
       "properties": {
-        "include": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/glob" } },
-        "exclude": { "type": "array", "items": { "$ref": "#/$defs/glob" } }
+        "include": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/glob"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/glob"
+          }
+        }
       }
     },
-    "context": { "type": "string" },
+    "context": {
+      "type": "string"
+    },
     "criteria": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "text"],
+        "required": [
+          "id",
+          "text"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^K[0-9]+$" },
-          "text": { "type": "string", "minLength": 1 },
-          "priority": { "enum": ["must", "high", "medium", "low"] }
+          "id": {
+            "type": "string",
+            "pattern": "^K[0-9]+$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "priority": {
+            "enum": [
+              "must",
+              "high",
+              "medium",
+              "low"
+            ]
+          }
         }
       }
     },
@@ -39,12 +90,26 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "text", "chosen"],
+        "required": [
+          "id",
+          "text",
+          "chosen"
+        ],
         "properties": {
-          "id": { "type": "string", "pattern": "^O[0-9]+$" },
-          "text": { "type": "string", "minLength": 1 },
-          "chosen": { "type": "boolean" },
-          "rejectedBecause": { "type": "string" }
+          "id": {
+            "type": "string",
+            "pattern": "^O[0-9]+$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "chosen": {
+            "type": "boolean"
+          },
+          "rejectedBecause": {
+            "type": "string"
+          }
         }
       }
     },
@@ -53,23 +118,62 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["option", "stance", "text"],
+        "required": [
+          "option",
+          "stance",
+          "text"
+        ],
         "properties": {
-          "option": { "type": "string", "pattern": "^O[0-9]+$" },
-          "criterion": { "type": "string", "pattern": "^K[0-9]+$" },
-          "stance": { "enum": ["pro", "con"] },
-          "text": { "type": "string", "minLength": 1 },
-          "claims": { "type": "array", "items": { "type": "string", "pattern": "^C[0-9]+$" } }
+          "option": {
+            "type": "string",
+            "pattern": "^O[0-9]+$"
+          },
+          "criterion": {
+            "type": "string",
+            "pattern": "^K[0-9]+$"
+          },
+          "stance": {
+            "enum": [
+              "pro",
+              "con"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^C[0-9]+$"
+            }
+          }
         }
       }
     },
-    "claims": { "type": "array", "items": { "$ref": "#/$defs/claim" } },
+    "claims": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/claim"
+      }
+    },
     "consequences": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "expected": { "type": "array", "items": { "type": "string" } },
-        "acceptedTradeoffs": { "type": "array", "items": { "type": "string" } }
+        "expected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "acceptedTradeoffs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     },
     "reconsiderWhen": {
@@ -77,10 +181,21 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["text"],
+        "required": [
+          "text"
+        ],
         "properties": {
-          "text": { "type": "string", "minLength": 1 },
-          "claims": { "type": "array", "items": { "type": "string", "pattern": "^C[0-9]+$" } }
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^C[0-9]+$"
+            }
+          }
         }
       }
     },
@@ -89,52 +204,147 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["type", "target"],
+        "required": [
+          "type",
+          "target"
+        ],
         "properties": {
-          "type": { "enum": ["based_on", "refines", "requires", "conflicts_with"] },
-          "target": { "$ref": "#/$defs/decisionId" }
+          "type": {
+            "enum": [
+              "based_on",
+              "refines",
+              "requires",
+              "conflicts_with"
+            ]
+          },
+          "target": {
+            "$ref": "#/$defs/decisionId"
+          }
         }
       }
     },
-    "recorded": { "$ref": "#/$defs/recorded" }
+    "supersedes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/decisionId"
+      }
+    },
+    "recorded": {
+      "$ref": "#/$defs/recorded"
+    }
   },
   "$defs": {
-    "decisionId": { "type": "string", "pattern": "^D-[0-9A-HJKMNP-TV-Z]{12}$" },
-    "glob": { "type": "string", "minLength": 1, "not": { "pattern": "^/" } },
-    "actor": { "type": "string", "pattern": "^(human|agent)(:.+)?$" },
+    "decisionId": {
+      "type": "string",
+      "pattern": "^D-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "glob": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "^/"
+      }
+    },
+    "actor": {
+      "type": "string",
+      "pattern": "^(human|agent)(:.+)?$"
+    },
     "recorded": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["at", "by"],
+      "required": [
+        "at",
+        "by"
+      ],
       "properties": {
-        "at": { "type": "string", "format": "date-time" },
-        "by": { "$ref": "#/$defs/actor" },
-        "session": { "type": "string" },
-        "baseCommit": { "type": "string" }
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "by": {
+          "$ref": "#/$defs/actor"
+        },
+        "session": {
+          "type": "string"
+        },
+        "baseCommit": {
+          "type": "string"
+        }
       }
     },
     "claim": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "text", "kind", "status", "provenance"],
+      "required": [
+        "id",
+        "text",
+        "kind",
+        "status",
+        "provenance"
+      ],
       "properties": {
-        "id": { "type": "string", "pattern": "^C[0-9]+$" },
-        "text": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["fact", "assumption", "requirement", "preference", "decision"] },
-        "status": { "enum": ["unverified", "confirmed", "refuted"] },
-        "assumed": { "type": "boolean" },
-        "provenance": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["assertedBy", "recordedBy", "extraction"],
-          "properties": {
-            "source": { "type": "string" },
-            "assertedBy": { "$ref": "#/$defs/actor" },
-            "recordedBy": { "$ref": "#/$defs/actor" },
-            "extraction": { "enum": ["quote", "summary", "inference", "observation"] }
-          }
+        "id": {
+          "type": "string",
+          "pattern": "^C[0-9]+$"
         },
-        "verifyBy": { "type": "string" }
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "assumption",
+            "requirement",
+            "preference",
+            "decision"
+          ]
+        },
+        "status": {
+          "enum": [
+            "unverified",
+            "confirmed",
+            "refuted"
+          ]
+        },
+        "assumed": {
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "verifyBy": {
+          "type": "string"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assertedBy",
+        "recordedBy",
+        "extraction"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "assertedBy": {
+          "$ref": "#/$defs/actor"
+        },
+        "recordedBy": {
+          "$ref": "#/$defs/actor"
+        },
+        "extraction": {
+          "enum": [
+            "quote",
+            "summary",
+            "inference",
+            "observation"
+          ]
+        }
       }
     }
   }

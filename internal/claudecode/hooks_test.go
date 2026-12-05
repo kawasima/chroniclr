@@ -178,3 +178,36 @@ func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
 		t.Fatal("broken record disabled enforcement")
 	}
 }
+
+func TestNewAnnotationRequiresExplainAgain(t *testing.T) {
+	root := fixture(t)
+	bash(t, root, explainOutput(t, root, preferredID))
+	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "" {
+		t.Fatal("blocked after explain")
+	}
+	a := &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Found later.",
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"},
+		Recorded:   decision.Recorded{At: "2026-12-06T00:00:00Z", By: "human"}}
+	if _, err := corpus.Create(root, a.ID, a); err != nil {
+		t.Fatal(err)
+	}
+	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
+		t.Fatal("explanation changed but the old receipt still counted")
+	}
+}
+
+func TestSupersededDecisionNoLongerApplies(t *testing.T) {
+	root := fixture(t)
+	next := &decision.Decision{ID: "D-0000000000P2", Statement: "successor", Force: decision.ForcePrecedent,
+		Scope: decision.Scope{Include: []string{"src/ast/**"}}, Supersedes: []string{preferredID},
+		Recorded: decision.Recorded{At: "2026-12-06T00:00:00Z", By: "human"}}
+	corpus.Create(root, next.ID, next)
+	o, _ := read(t, root, "src/ast/Node.java")
+	ctx := o.HookSpecificOutput.AdditionalContext
+	if strings.Contains(ctx, preferredID) || !strings.Contains(ctx, next.ID) {
+		t.Fatalf("notice lists the wrong decisions: %q", ctx)
+	}
+	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "" {
+		t.Fatal("superseded decision still blocks edits")
+	}
+}

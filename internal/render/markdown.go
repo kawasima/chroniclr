@@ -21,11 +21,27 @@ func Explain(w io.Writer, e *query.Explanation) error {
 	}
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "Recorded: %s by %s\n", d.Recorded.At, d.Recorded.By)
+	fmt.Fprintf(&b, "Status: %s\n", e.Status.Lifecycle)
+	for _, s := range e.Successors {
+		fmt.Fprintf(&b, "Superseded by: %s [%s] %s\n", s.ID, s.Force, FirstLine(s.Statement))
+	}
+	if len(e.Status.WithdrawnBy) > 0 {
+		fmt.Fprintf(&b, "Withdrawn by: %s\n", strings.Join(e.Status.WithdrawnBy, ", "))
+	}
+	if len(d.Supersedes) > 0 {
+		fmt.Fprintf(&b, "Supersedes: %s\n", strings.Join(d.Supersedes, ", "))
+	}
+	for _, w := range e.Status.Warnings {
+		fmt.Fprintf(&b, "Warning: %s\n", w)
+	}
 
 	if q := e.Question; q != nil {
 		fmt.Fprintf(&b, "\n## Question %s\n\n%s\n", q.ID, block(q.Text))
 		if q.Background != "" {
 			fmt.Fprintf(&b, "\n%s\n", block(q.Background))
+		}
+		for _, r := range e.Reframings {
+			fmt.Fprintf(&b, "\nReframed (%s): %s is %s: %s\n  Reason: %s\n", r.Reframing.ID, r.Other.ID, reframeWord(r, q.ID), FirstLine(r.Other.Text), indent(r.Reframing.Reason, "  "))
 		}
 	}
 	fmt.Fprintf(&b, "\n## Decision\n\n%s\n", block(d.Statement))
@@ -94,6 +110,27 @@ func Explain(w io.Writer, e *query.Explanation) error {
 			b.WriteString("\n")
 		}
 	}
+	if len(e.Annotations) > 0 {
+		b.WriteString("\n## Added after the decision\n\n")
+		b.WriteString("These were not reasons the decision had when it was made.\n\n")
+		for _, a := range e.Annotations {
+			target := "the decision"
+			if a.Target.Claim != "" {
+				target = "claim " + a.Target.Claim
+			}
+			verdict := ""
+			if a.Status != "" {
+				verdict = " marks it " + a.Status
+			}
+			fmt.Fprintf(&b, "- %s on %s%s: %s\n", a.ID, target, verdict, indent(a.Text, "  "))
+			p := a.Provenance
+			fmt.Fprintf(&b, "  Asserted by %s, recorded by %s at %s (%s", p.AssertedBy, p.RecordedBy, a.Recorded.At, p.Extraction)
+			if p.Source != "" {
+				fmt.Fprintf(&b, " of %s", p.Source)
+			}
+			b.WriteString(")\n")
+		}
+	}
 	if len(e.Related) > 0 {
 		b.WriteString("\n## Related decisions\n\n")
 		for _, r := range e.Related {
@@ -105,6 +142,23 @@ func Explain(w io.Writer, e *query.Explanation) error {
 	b.WriteString("\n")
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// reframeWord says how the other question relates to the decision's question q.
+func reframeWord(r query.ReframedQuestion, q string) string {
+	rel := r.Reframing.Relation
+	if r.Reframing.From != q { // q is the "to" side: invert
+		switch rel {
+		case "broader":
+			rel = "narrower"
+		case "narrower":
+			rel = "broader"
+		}
+	}
+	if rel == "related" {
+		return "related"
+	}
+	return rel + " than this question"
 }
 
 // ClaimLine renders one claim with its status and provenance.

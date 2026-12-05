@@ -248,6 +248,17 @@ func (d *Decision) validateDeliberation() []error {
 			add("decision relates to itself")
 		}
 	}
+	seen := map[string]bool{}
+	for _, id := range d.Supersedes {
+		if err := checkID(id, KindDecision, "supersedes"); err != nil {
+			errs = append(errs, err)
+		} else if id == d.ID {
+			add("decision supersedes itself")
+		} else if seen[id] {
+			add("supersedes lists %s twice", id)
+		}
+		seen[id] = true
+	}
 	return errs
 }
 

@@ -40,13 +40,17 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
-		"init":     {"create .chroniclr/ in the current directory", runInit},
-		"record":   {"record a decision read as JSON from stdin", runRecord},
-		"resolve":  {"list decisions whose scope covers a path", runResolve},
-		"explain":  {"show a decision with its context", runExplain},
-		"hook":     {"handle a Claude Code hook event read from stdin", runHook},
-		"question": {"record a question read as JSON from stdin (question record)", runQuestion},
-		"validate": {"check every record and the links between them", runValidate},
+		"init":      {"create .chroniclr/ in the current directory", runInit},
+		"record":    {"record a decision read as JSON from stdin", runRecord},
+		"resolve":   {"list decisions whose scope covers a path", runResolve},
+		"explain":   {"show a decision with its context", runExplain},
+		"hook":      {"handle a Claude Code hook event read from stdin", runHook},
+		"question":  {"record a question read as JSON from stdin (question record)", runQuestion},
+		"validate":  {"check every record and the links between them", runValidate},
+		"supersede": {"record a decision (JSON on stdin) that replaces the given decisions", runSupersede},
+		"withdraw":  {"take a decision out of effect without replacing it", runWithdraw},
+		"annotate":  {"add later-found context or a verdict on a claim (JSON on stdin)", runAnnotate},
+		"reframe":   {"relate two questions, e.g. a broader question found later (JSON on stdin)", runReframe},
 	}
 }
 

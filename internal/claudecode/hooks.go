@@ -112,18 +112,23 @@ func (h *handler) pending() (string, []pendingDecision) {
 		if err != nil {
 			continue
 		}
-		out = append(out, pendingDecision{m, e.ContentHash()})
+		out = append(out, pendingDecision{m, e.ContentHash(), len(e.Status.Warnings) > 0})
 	}
 	return rel, out
 }
 
 type pendingDecision struct {
 	query.Match
-	hash string
+	hash     string
+	warnings bool
 }
 
 func (p pendingDecision) line() string {
-	return fmt.Sprintf("- %s [%s] %s", p.Decision.ID, p.Decision.Force, render.FirstLine(p.Decision.Statement))
+	note := ""
+	if p.warnings {
+		note = " (has warnings; explain shows them)"
+	}
+	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.FirstLine(p.Decision.Statement), note)
 }
 
 func (h *handler) afterRead() *output {

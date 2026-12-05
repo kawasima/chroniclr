@@ -19,7 +19,14 @@ func compile(t *testing.T) map[decision.Kind]*jsonschema.Schema {
 	t.Helper()
 	c := jsonschema.NewCompiler()
 	c.AssertFormat()
-	for _, name := range []string{"decision.schema.json", "question.schema.json"} {
+	names := map[decision.Kind]string{
+		decision.KindDecision:   "decision.schema.json",
+		decision.KindQuestion:   "question.schema.json",
+		decision.KindWithdrawal: "withdrawal.schema.json",
+		decision.KindAnnotation: "annotation.schema.json",
+		decision.KindReframing:  "reframing.schema.json",
+	}
+	for _, name := range names {
 		f, err := os.Open(name)
 		if err != nil {
 			t.Fatal(err)
@@ -33,10 +40,11 @@ func compile(t *testing.T) map[decision.Kind]*jsonschema.Schema {
 			t.Fatal(err)
 		}
 	}
-	return map[decision.Kind]*jsonschema.Schema{
-		decision.KindDecision: c.MustCompile("https://github.com/kawasima/chroniclr/spec/decision.schema.json"),
-		decision.KindQuestion: c.MustCompile("https://github.com/kawasima/chroniclr/spec/question.schema.json"),
+	out := map[decision.Kind]*jsonschema.Schema{}
+	for k, name := range names {
+		out[k] = c.MustCompile("https://github.com/kawasima/chroniclr/spec/" + name)
 	}
+	return out
 }
 
 // both reports whether the schema and the Go loader accept data.
@@ -47,15 +55,34 @@ func both(t *testing.T, schemas map[decision.Kind]*jsonschema.Schema, k decision
 		t.Fatal(err)
 	}
 	schemaOK = schemas[k].Validate(generic) == nil
+	var rec interface{ Validate() error }
 	switch k {
 	case decision.KindDecision:
-		var d decision.Decision
-		goOK = corpus.DecodeYAML(data, &d) == nil && d.Validate() == nil
+		rec = &decision.Decision{}
 	case decision.KindQuestion:
-		var q decision.Question
-		goOK = corpus.DecodeYAML(data, &q) == nil && q.Validate() == nil
+		rec = &decision.Question{}
+	case decision.KindWithdrawal:
+		rec = &decision.Withdrawal{}
+	case decision.KindAnnotation:
+		rec = &decision.Annotation{}
+	case decision.KindReframing:
+		rec = &decision.Reframing{}
 	}
+	goOK = corpus.DecodeYAML(data, rec) == nil && rec.Validate() == nil
 	return
+}
+
+func TestWithdrawalAndAnnotationRules(t *testing.T) {
+	schemas := compile(t)
+	withdrawal := "id: W-0000000000W1\ndecision: D-7K3F9Q2M8X4C\nreason: Reverted.\nrecorded:\n  at: '2026-12-05T00:00:00Z'\n  by: human\n"
+	if s, g := both(t, schemas, decision.KindWithdrawal, []byte(withdrawal)); !s || !g {
+		t.Errorf("valid withdrawal: schema=%v loader=%v", s, g)
+	}
+	ann := string(examples(t)["A-3M6V0X9H2J5K.yaml"])
+	statusWithoutClaim := strings.Replace(ann, "  claim: C2\n", "", 1)
+	if s, g := both(t, schemas, decision.KindAnnotation, []byte(statusWithoutClaim)); s || g {
+		t.Errorf("status without claim: schema=%v loader=%v; both must reject", s, g)
+	}
 }
 
 func examples(t *testing.T) map[string][]byte {

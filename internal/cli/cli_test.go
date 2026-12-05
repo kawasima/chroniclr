@@ -138,3 +138,76 @@ func TestRecordFillsClaimRecorderFromEnvironment(t *testing.T) {
 		t.Fatal("caller-supplied recordedBy accepted")
 	}
 }
+
+func recordJSON(t *testing.T, dir, in string, args ...string) string {
+	t.Helper()
+	r := run(t, dir, in, nil, append(args, "--json")...)
+	if r.code != 0 {
+		t.Fatalf("%v: %s", args, r.stderr)
+	}
+	var created struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &created)
+	return created.ID
+}
+
+func TestSupersedeKeepsHistoryAndResolvesToSuccessor(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	q := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
+	old := recordJSON(t, dir, `{"question":"`+q+`","statement":"Two types","force":"preferred","scope":{"include":["src/**"]}}`, "record")
+	if r := run(t, dir, `{"question":"`+q+`","statement":"Rival","scope":{"include":["src/**"]}}`, nil, "record"); r.code == 0 {
+		t.Fatal("second current decision for the same question accepted")
+	}
+	next := recordJSON(t, dir, `{"statement":"One generic type with a phase parameter","force":"preferred","scope":{"include":["src/**"]}}`, "supersede", old)
+
+	r := run(t, dir, "", nil, "resolve", "--path", "src/A.java", "--json")
+	if !strings.Contains(r.stdout, next) || strings.Contains(r.stdout, old) {
+		t.Fatalf("resolve after supersede: %s", r.stdout)
+	}
+	out := run(t, dir, "", nil, "explain", old).stdout
+	if !strings.Contains(out, "Status: superseded") || !strings.Contains(out, "Superseded by: "+next) {
+		t.Fatalf("explain of old decision:\n%s", out)
+	}
+	if out := run(t, dir, "", nil, "explain", next).stdout; !strings.Contains(out, "Question "+q) || !strings.Contains(out, "Supersedes: "+old) {
+		t.Fatalf("successor did not inherit the question or record supersedes:\n%s", out)
+	}
+	if r := run(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, nil, "supersede", old); r.code == 0 {
+		t.Fatal("superseding a superseded decision accepted")
+	}
+	if r := run(t, dir, "", nil, "withdraw", next, "--reason", "Reverted"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if out := run(t, dir, "", nil, "explain", old).stdout; !strings.Contains(out, "Status: superseded") {
+		t.Fatal("withdrawing the successor revived the predecessor")
+	}
+	if r := run(t, dir, "", nil, "validate"); r.code != 0 {
+		t.Fatalf("validate: %s %s", r.stdout, r.stderr)
+	}
+}
+
+func TestReframeAndAnnotateShowInExplain(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	q1 := recordJSON(t, dir, `{"text":"How do we send updated data to system B?"}`, "question", "record")
+	q2 := recordJSON(t, dir, `{"text":"How does system B learn about changes?"}`, "question", "record")
+	d := recordJSON(t, dir, `{"question":"`+q1+`","statement":"Send IDs over SQS and let B read the shared database","scope":{"include":["sync/**"]},
+		"claims":[{"text":"Payloads exceed the SQS message size limit","kind":"fact","provenance":{"assertedBy":"human","extraction":"summary"}}]}`, "record")
+	recordJSON(t, dir, `{"from":"`+q1+`","to":"`+q2+`","relation":"broader","reason":"Sending updated data was one possible answer, not the goal."}`, "reframe")
+	recordJSON(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"refuted","text":"Only 2% of payloads exceed the limit.","provenance":{"assertedBy":"agent","source":"metrics:sync-sizes","extraction":"observation"}}`, "annotate")
+	out := run(t, dir, "", nil, "explain", d).stdout
+	for _, want := range []string{
+		q2 + " is broader than this question",
+		"Sending updated data was one possible answer",
+		"## Added after the decision",
+		"on claim C1 marks it refuted",
+		"Warning: claim C1 has been refuted",
+		"Status: current",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if r := run(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"confirmed","text":"x","provenance":{"assertedBy":"agent","recordedBy":"human","extraction":"observation"}}`, nil, "annotate"); r.code == 0 {
+		t.Fatal("caller-supplied recordedBy accepted on annotate")
+	}
+}
