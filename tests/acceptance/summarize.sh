@@ -10,7 +10,8 @@ for s in "$dest"/session*.jsonl; do
     denies=$(grep -c 'falls under decisions you have not read' "$s" || true)
     echo "  edit blocked by Chroniclr: $denies time(s)"
     explained=$(jq -r 'select(.type=="user") | .message.content[]? | select(.type=="tool_result" and (.is_error|not)) | .content | tostring' "$s" \
-        | grep -oE 'Chroniclr-Explain-Receipt: D-[0-9A-Z]{12}' | sed 's/.*: //' | sort -u | tr '\n' ' ')
+        | grep -oE 'Chroniclr-Explain-Receipt: D-[0-9A-Z]{12} [^ ]+ page=[0-9]+/[0-9]+' \
+        | sed -E 's/.*: (D-[0-9A-Z]+) [^ ]+ page=/\1 p/' | sort -u | tr '\n' ' ' || true)
     echo "  explain receipts received: ${explained:-none}"
     stops=$(grep -c 'Before you finish, check whether this turn' "$s" || true)
     echo "  asked to record at Stop: $stops time(s)"
