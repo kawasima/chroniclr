@@ -48,6 +48,7 @@ func init() {
 		"hook":      {"handle a Claude Code hook event read from stdin", runHook},
 		"question":  {"record a question read as JSON from stdin (question record)", runQuestion},
 		"validate":  {"check every record and the links between them", runValidate},
+		"render":    {"write decisions as Markdown documents for people", runRender},
 		"supersede": {"record a decision (JSON on stdin) that replaces the given decisions", runSupersede},
 		"withdraw":  {"take a decision out of effect without replacing it", runWithdraw},
 		"annotate":  {"add later-found context or a verdict on a claim (JSON on stdin)", runAnnotate},

@@ -4,6 +4,7 @@ package query
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -25,6 +26,9 @@ var forceRank = map[decision.Force]int{
 // force first, then by ID. Superseded and withdrawn decisions are history:
 // explain still shows them, but they no longer apply.
 func Resolve(c *corpus.Corpus, rel string) []Match {
+	if strings.HasPrefix(rel, corpus.DirName+"/") {
+		return nil // the corpus is never in scope of the decisions it holds
+	}
 	var out []Match
 	for _, d := range c.Decisions {
 		if c.Status(d.ID).Lifecycle != corpus.Current {

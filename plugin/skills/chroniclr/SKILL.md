@@ -1,30 +1,102 @@
 ---
 name: chroniclr
-description: Use when Chroniclr tells you a recorded design decision covers code you are reading or editing, when an edit is blocked until you run `chroniclr explain`, or when you make a design choice worth recording for later sessions.
+description: Use when Chroniclr reports that recorded design decisions cover code you are reading or editing, when an edit is refused until you run `chroniclr explain`, when you are about to change or remove a design that looks odd or redundant, when you are asked at the end of a turn whether to record a decision, or when you make a design choice that the code alone will not explain later.
 ---
 
 # Working with Chroniclr decisions
 
-This repository keeps design decisions in `.chroniclr/`. Each decision records what was chosen and the context that led to it.
+This repository keeps design decisions in `.chroniclr/`. A decision records what was chosen together with the question it answered, the options and criteria considered, the claims the reasoning rests on, and what would justify revisiting it. The `chroniclr` command reads and writes them.
 
-## Reading a decision
+## Reading decisions
 
-Run `chroniclr explain <ID>` and read the whole output. Do not pipe it through `head` or redirect it: the last line is a receipt, and the hook only counts a decision as read when that line reaches you.
+Run `chroniclr explain <ID>` and read the whole output. Do not pipe it through `head`, redirect it, or combine it with other commands in a way that cuts its output: the last line is a receipt, and an edit stays blocked until the receipt for the decision's current content reaches you.
 
-You are asked to know a decision, not to obey it. A `required` or `preferred` decision must be read before you edit code it covers. After reading it, either:
+Then read the decision for what it rests on, not only for what it says:
 
-- keep to it,
-- solve your problem in another way that respects it, or
-- conclude that it no longer holds, and say which part of its context changed.
+- Separate the statement (what was chosen) from its grounds (the claims and arguments).
+- For each claim that matters, look at its kind, status and provenance. A `fact` observed in code is not the same as an `assumption` an agent inferred. A human's statement of fact may still be wrong; a human's requirement binds even if you disagree with it.
+- Check the warnings. A refuted claim does not cancel a decision, but it is a reason to look again.
+- Read the rejected options and why they were rejected before proposing one of them.
 
-## Recording a decision
+## Deciding what to do
 
-When you choose between real alternatives in a way the code alone will not explain later, record it:
+You are asked to know a decision, not to obey it blindly. After reading it, do one of these:
+
+- Keep to it.
+- Solve the problem in a way that respects it. Rejecting the obvious change is often not the end: there may be another way to get what you want without breaking what the decision protects.
+- Conclude that it no longer holds. Name what changed: a claim that turned out false, a criterion whose weight changed, a condition from `reconsiderWhen` that is now met, or a broader question that makes the original framing wrong. Run `chroniclr challenge <ID>` to see the unverified claims, broader questions, rejected options and criteria in one place.
+
+For a `required` decision, departing from it means revisiting the decision itself, with the person you are working for. For `preferred`, state your reason. A `precedent` binds nothing.
+
+Do not fill gaps with guesses. If a decision does not say why, do not invent a reason and treat it as the original one. Check the code, history or the person you are working for, and record what you learn as an annotation.
+
+## Recording decisions
+
+Record a decision when you chose between real alternatives in a way that a later reader of the code could not reconstruct. Do not record mechanical edits, fixes of your own typos, or steps that follow directly from an existing decision.
 
 ```sh
+chroniclr question record <<'JSON'
+{"text": "How should X handle Y?", "background": "optional"}
+JSON
+
 chroniclr record <<'JSON'
-{"statement": "...", "force": "precedent", "scope": {"include": ["src/module/**"]}}
+{
+  "question": "Q-...",
+  "statement": "What was chosen, in one sentence.",
+  "force": "precedent",
+  "scope": {"include": ["src/module/**"]},
+  "context": "How the decision came about, in prose.",
+  "criteria": [{"id": "K1", "text": "...", "priority": "must"}],
+  "options": [
+    {"id": "O1", "text": "...", "chosen": true},
+    {"id": "O2", "text": "...", "chosen": false, "rejectedBecause": "..."}
+  ],
+  "arguments": [{"option": "O2", "criterion": "K1", "stance": "con", "text": "...", "claims": ["C1"]}],
+  "claims": [{"id": "C1", "text": "...", "kind": "fact", "status": "confirmed",
+              "provenance": {"source": "code:path/File.java", "assertedBy": "agent", "extraction": "observation"}}],
+  "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."]},
+  "reconsiderWhen": [{"text": "...", "claims": ["C1"]}]
+}
 JSON
 ```
 
-Leave `force` as `precedent` unless a human asked for a stronger one.
+Only `statement` and `scope` are required. Fill in what you actually know.
+
+Rules for recording:
+
+- Leave `force` as `precedent` unless the person you are working for asked for a stronger one.
+- Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
+- Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`.
+- If you went ahead without verifying a claim, set `"assumed": true` and say in `verifyBy` what would settle it.
+- Always write `reconsiderWhen`: what would have to change for this decision to be wrong.
+- Choose the narrowest scope the decision really applies to.
+- Do not set `id`, `recorded` or `recordedBy`; Chroniclr fills them in.
+
+## Changing recorded decisions
+
+Records are never edited. Add a record instead:
+
+- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel.
+- Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
+- Record that a claim was confirmed or refuted, or add context found later:
+
+  ```sh
+  chroniclr annotate <<'JSON'
+  {"target": {"decision": "D-...", "claim": "C1"}, "status": "refuted",
+   "text": "What you found.", "provenance": {"source": "...", "assertedBy": "agent", "extraction": "observation"}}
+  JSON
+  ```
+
+- Record that a question is part of a broader one:
+
+  ```sh
+  chroniclr reframe <<'JSON'
+  {"from": "Q-narrow", "to": "Q-broad", "relation": "broader", "reason": "..."}
+  JSON
+  ```
+
+Run `chroniclr validate` after changing records.
+
+## When asked at the end of a turn
+
+If the turn produced none of the decisions described above, say so in one line and stop. Recording a decision that was not made is worse than recording nothing.

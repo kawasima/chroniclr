@@ -211,3 +211,13 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 		t.Fatal("caller-supplied recordedBy accepted on annotate")
 	}
 }
+
+func TestRenderHasNoReceipt(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	id := recordJSON(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, "record")
+	r := run(t, dir, "", nil, "render")
+	if r.code != 0 || !strings.Contains(r.stdout, "# "+id) || strings.Contains(r.stdout, "Chroniclr-Explain-Receipt") {
+		t.Fatalf("render output: %+v", r)
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/kawasima/chroniclr/internal/claudecode"
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -285,4 +287,70 @@ func runChallenge(env Env, args []string) error {
 		return writeJSON(env.Stdout, ch)
 	}
 	return render.Challenge(env.Stdout, ch)
+}
+
+// runRender writes decisions as Markdown documents for people: one file per
+// decision under --out, or all of them to stdout, oldest first.
+func runRender(env Env, args []string) error {
+	fl := newFlags("render", env.Stderr)
+	out := fl.String("out", "", "directory to write one Markdown file per decision (default: stdout)")
+	currentOnly := fl.Bool("current", false, "only decisions in effect")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	c, err := loadCorpus(env)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(c.Decisions))
+	for id := range c.Decisions {
+		if *currentOnly && c.Status(id).Lifecycle != corpus.Current {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := c.Decisions[ids[i]].Recorded.At, c.Decisions[ids[j]].Recorded.At
+		if a != b {
+			return a < b
+		}
+		return ids[i] < ids[j]
+	})
+	if *out != "" {
+		dir := *out
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(env.Dir, dir)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	for i, id := range ids {
+		e, err := query.Explain(c, id)
+		if err != nil {
+			return err
+		}
+		if *out == "" {
+			if i > 0 {
+				fmt.Fprint(env.Stdout, "\n")
+			}
+			if err := render.Document(env.Stdout, e); err != nil {
+				return err
+			}
+			continue
+		}
+		var b strings.Builder
+		render.Document(&b, e)
+		dir := *out
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(env.Dir, dir)
+		}
+		if err := os.WriteFile(filepath.Join(dir, id+".md"), []byte(b.String()), 0o644); err != nil {
+			return err
+		}
+	}
+	if *out != "" {
+		fmt.Fprintf(env.Stdout, "Wrote %d decision(s) to %s\n", len(ids), *out)
+	}
+	return nil
 }

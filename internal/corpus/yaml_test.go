@@ -2,6 +2,7 @@ package corpus
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -81,5 +82,21 @@ func TestEncodeYAMLIsDeterministicAndRoundTrips(t *testing.T) {
 	c, _ := EncodeYAML(&back)
 	if !bytes.Equal(a, c) {
 		t.Fatalf("round trip changed output:\n%s\n---\n%s", a, c)
+	}
+}
+
+func TestDecodeYAMLScalarsFollowYAML12(t *testing.T) {
+	var v map[string]any
+	if err := DecodeYAML([]byte("a: yes\nb: 0o17\nc: 0x1F\nd: 017\ne: 1.5\nf: true\n"), &v); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"a": "yes", "b": "15", "c": "31", "d": "17", "e": "1.5", "f": "true"}
+	for k, w := range want {
+		if got := fmt.Sprint(v[k]); got != w {
+			t.Errorf("%s = %v, want %s", k, got, w)
+		}
+	}
+	if err := DecodeYAML([]byte("a: .inf\n"), &v); err == nil {
+		t.Error("infinity accepted")
 	}
 }

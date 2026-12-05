@@ -11,6 +11,17 @@ import (
 
 // Explain writes the explanation as Markdown and ends with the receipt line.
 func Explain(w io.Writer, e *query.Explanation) error {
+	return explain(w, e, true)
+}
+
+// Document writes the explanation as a stand-alone Markdown document for
+// people, in the spirit of an architecture decision record. It carries no
+// receipt.
+func Document(w io.Writer, e *query.Explanation) error {
+	return explain(w, e, false)
+}
+
+func explain(w io.Writer, e *query.Explanation, receipt bool) error {
 	d := e.Decision
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n\n", d.ID, FirstLine(d.Statement))
@@ -137,9 +148,11 @@ func Explain(w io.Writer, e *query.Explanation) error {
 			fmt.Fprintf(&b, "- %s %s [%s] %s\n", r.Type, r.Decision.ID, r.Decision.Force, FirstLine(r.Decision.Statement))
 		}
 	}
-	b.WriteString("\n")
-	b.WriteString(FormatReceipt(Receipt{DecisionID: d.ID, ContentHash: e.ContentHash()}))
-	b.WriteString("\n")
+	if receipt {
+		b.WriteString("\n")
+		b.WriteString(FormatReceipt(Receipt{DecisionID: d.ID, ContentHash: e.ContentHash()}))
+		b.WriteString("\n")
+	}
 	_, err := io.WriteString(w, b.String())
 	return err
 }

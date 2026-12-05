@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
+	"strings"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -107,14 +109,42 @@ func toJSONValue(n *yaml.Node) (any, error) {
 			return nil, nil
 		case "!!bool":
 			return strconv.ParseBool(n.Value)
-		case "!!int", "!!float":
-			return json.Number(n.Value), nil
+		case "!!int":
+			return yamlInt(n)
+		case "!!float":
+			f, err := strconv.ParseFloat(strings.ReplaceAll(n.Value, "_", ""), 64)
+			if err != nil || math.IsInf(f, 0) || math.IsNaN(f) {
+				return nil, fmt.Errorf("line %d: %q is not a finite number", n.Line, n.Value)
+			}
+			return json.Number(strconv.FormatFloat(f, 'g', -1, 64)), nil
 		default: // !!str, !!timestamp and anything else stays text
 			return n.Value, nil
 		}
 	default:
 		return nil, fmt.Errorf("line %d: unsupported YAML node", n.Line)
 	}
+}
+
+// yamlInt converts a YAML 1.2 integer (decimal, 0o octal or 0x hex) to a JSON number.
+func yamlInt(n *yaml.Node) (any, error) {
+	v := strings.ReplaceAll(n.Value, "_", "")
+	neg := strings.HasPrefix(v, "-")
+	v = strings.TrimLeft(v, "+-")
+	base := 10
+	switch {
+	case strings.HasPrefix(v, "0o"):
+		base, v = 8, v[2:]
+	case strings.HasPrefix(v, "0x"):
+		base, v = 16, v[2:]
+	}
+	i, err := strconv.ParseInt(v, base, 64)
+	if err != nil {
+		return nil, fmt.Errorf("line %d: %q is not a 64-bit integer", n.Line, n.Value)
+	}
+	if neg {
+		i = -i
+	}
+	return json.Number(strconv.FormatInt(i, 10)), nil
 }
 
 // EncodeYAML serializes v deterministically: struct field order, 2-space
