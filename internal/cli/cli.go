@@ -43,6 +43,7 @@ func init() {
 		"init":    {"create .chroniclr/ in the current directory", runInit},
 		"record":  {"record a decision read as JSON from stdin", runRecord},
 		"resolve": {"list decisions whose scope covers a path", runResolve},
+		"explain": {"show a decision with its context", runExplain},
 	}
 }
 

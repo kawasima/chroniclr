@@ -72,3 +72,24 @@ func TestRecordDefaultsToPrecedent(t *testing.T) {
 		t.Fatalf("force did not default to precedent: %s", r.stdout)
 	}
 }
+
+func TestExplainEndsWithReceiptAndFailsWithout(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	r := run(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, nil, "record", "--json")
+	var created struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &created)
+
+	r = run(t, dir, "", nil, "explain", created.ID[:6])
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	lines := strings.Split(strings.TrimRight(r.stdout, "\n"), "\n")
+	if !strings.HasPrefix(lines[len(lines)-1], "Chroniclr-Explain-Receipt: "+created.ID+" sha256:") {
+		t.Fatalf("last line is not the receipt:\n%s", r.stdout)
+	}
+	r = run(t, dir, "", nil, "explain", "D-ZZZZZZZZZZZZ")
+	if r.code == 0 || strings.Contains(r.stdout+r.stderr, "Chroniclr-Explain-Receipt") {
+		t.Fatalf("failed explain produced a receipt: %+v", r)
+	}
+}

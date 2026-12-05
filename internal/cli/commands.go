@@ -10,6 +10,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
+	"github.com/kawasima/chroniclr/internal/render"
 )
 
 const defaultConfig = "schemaVersion: 1\n"
@@ -124,4 +125,23 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(env.Stdout, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, firstLine(m.Decision.Statement), m.MatchedBy)
 	}
 	return nil
+}
+
+func runExplain(env Env, args []string) error {
+	fl := newFlags("explain", env.Stderr)
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if fl.NArg() != 1 {
+		return errors.New("usage: chroniclr explain <decision-id>")
+	}
+	c, err := loadCorpus(env)
+	if err != nil {
+		return err
+	}
+	e, err := query.Explain(c, fl.Arg(0))
+	if err != nil {
+		return err
+	}
+	return render.Explain(env.Stdout, e)
 }
