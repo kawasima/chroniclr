@@ -1,0 +1,9 @@
+id: Q-2H8M1C0Q4V7A
+text: How should syntax tree nodes represent whether their references are resolved?
+background: |-
+  The parser produces nodes whose type references are plain names. Analysis
+  resolves every name to a type. Code downstream of analysis assumes that
+  every reference is resolved.
+recorded:
+  at: '2026-11-20T09:00:00Z'
+  by: human:maintainer

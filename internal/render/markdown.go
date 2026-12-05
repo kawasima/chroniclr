@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -12,20 +13,131 @@ import (
 func Explain(w io.Writer, e *query.Explanation) error {
 	d := e.Decision
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", d.ID)
+	fmt.Fprintf(&b, "# %s: %s\n\n", d.ID, FirstLine(d.Statement))
 	fmt.Fprintf(&b, "Force: %s\n", d.Force)
-	if d.Question != "" {
-		fmt.Fprintf(&b, "Question: %s\n", d.Question)
-	}
 	fmt.Fprintf(&b, "Scope: %s", strings.Join(d.Scope.Include, ", "))
 	if len(d.Scope.Exclude) > 0 {
 		fmt.Fprintf(&b, " (excluding %s)", strings.Join(d.Scope.Exclude, ", "))
 	}
 	b.WriteString("\n")
-	fmt.Fprintf(&b, "Recorded: %s by %s\n\n", d.Recorded.At, d.Recorded.By)
-	fmt.Fprintf(&b, "## Decision\n\n%s\n\n", strings.TrimRight(d.Statement, "\n"))
+	fmt.Fprintf(&b, "Recorded: %s by %s\n", d.Recorded.At, d.Recorded.By)
+
+	if q := e.Question; q != nil {
+		fmt.Fprintf(&b, "\n## Question %s\n\n%s\n", q.ID, block(q.Text))
+		if q.Background != "" {
+			fmt.Fprintf(&b, "\n%s\n", block(q.Background))
+		}
+	}
+	fmt.Fprintf(&b, "\n## Decision\n\n%s\n", block(d.Statement))
+	if d.Context != "" {
+		fmt.Fprintf(&b, "\n## Context\n\n%s\n", block(d.Context))
+	}
+	if len(d.Criteria) > 0 {
+		b.WriteString("\n## Criteria\n\n")
+		for _, c := range d.Criteria {
+			prio := ""
+			if c.Priority != "" {
+				prio = " [" + c.Priority + "]"
+			}
+			fmt.Fprintf(&b, "- %s%s %s\n", c.ID, prio, indent(c.Text, "  "))
+		}
+	}
+	if len(d.Options) > 0 {
+		b.WriteString("\n## Options\n\n")
+		for _, o := range d.Options {
+			state := "rejected"
+			if o.Chosen {
+				state = "chosen"
+			}
+			fmt.Fprintf(&b, "- %s (%s) %s\n", o.ID, state, indent(o.Text, "  "))
+			if o.RejectedBecause != "" {
+				fmt.Fprintf(&b, "  Rejected because: %s\n", indent(o.RejectedBecause, "  "))
+			}
+			for _, a := range d.Arguments {
+				if a.Option != o.ID {
+					continue
+				}
+				fmt.Fprintf(&b, "  - %s", a.Stance)
+				if a.Criterion != "" {
+					fmt.Fprintf(&b, " on %s", a.Criterion)
+				}
+				fmt.Fprintf(&b, ": %s", indent(a.Text, "    "))
+				if len(a.Claims) > 0 {
+					fmt.Fprintf(&b, " (rests on %s)", strings.Join(a.Claims, ", "))
+				}
+				b.WriteString("\n")
+			}
+		}
+	}
+	if len(d.Claims) > 0 {
+		b.WriteString("\n## Claims\n\n")
+		for _, c := range d.Claims {
+			b.WriteString(ClaimLine(c))
+		}
+	}
+	if cq := d.Consequences; cq != nil && (len(cq.Expected) > 0 || len(cq.AcceptedTradeoffs) > 0) {
+		b.WriteString("\n## Expected consequences\n\n")
+		for _, x := range cq.Expected {
+			fmt.Fprintf(&b, "- %s\n", indent(x, "  "))
+		}
+		for _, x := range cq.AcceptedTradeoffs {
+			fmt.Fprintf(&b, "- Accepted trade-off: %s\n", indent(x, "  "))
+		}
+	}
+	if len(d.ReconsiderWhen) > 0 {
+		b.WriteString("\n## Reconsider when\n\n")
+		for _, r := range d.ReconsiderWhen {
+			fmt.Fprintf(&b, "- %s", indent(r.Text, "  "))
+			if len(r.Claims) > 0 {
+				fmt.Fprintf(&b, " (concerns %s)", strings.Join(r.Claims, ", "))
+			}
+			b.WriteString("\n")
+		}
+	}
+	if len(e.Related) > 0 {
+		b.WriteString("\n## Related decisions\n\n")
+		for _, r := range e.Related {
+			fmt.Fprintf(&b, "- %s %s [%s] %s\n", r.Type, r.Decision.ID, r.Decision.Force, FirstLine(r.Decision.Statement))
+		}
+	}
+	b.WriteString("\n")
 	b.WriteString(FormatReceipt(Receipt{DecisionID: d.ID, ContentHash: e.ContentHash()}))
 	b.WriteString("\n")
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// ClaimLine renders one claim with its status and provenance.
+func ClaimLine(c decision.Claim) string {
+	var b strings.Builder
+	tags := []string{c.Kind, c.Status}
+	if c.Assumed {
+		tags = append(tags, "assumed")
+	}
+	fmt.Fprintf(&b, "- %s [%s] %s\n", c.ID, strings.Join(tags, ", "), indent(c.Text, "  "))
+	p := c.Provenance
+	fmt.Fprintf(&b, "  Asserted by %s, recorded by %s (%s", p.AssertedBy, p.RecordedBy, p.Extraction)
+	if p.Source != "" {
+		fmt.Fprintf(&b, " of %s", p.Source)
+	}
+	b.WriteString(")\n")
+	if c.VerifyBy != "" {
+		fmt.Fprintf(&b, "  Verify by: %s\n", indent(c.VerifyBy, "  "))
+	}
+	return b.String()
+}
+
+// FirstLine returns the first line of s, marking that more follows.
+func FirstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i] + " …"
+	}
+	return s
+}
+
+func block(s string) string { return strings.TrimRight(s, "\n") }
+
+func indent(s, prefix string) string {
+	return strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n"+prefix)
 }

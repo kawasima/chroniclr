@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -137,5 +138,27 @@ func TestFindRoot(t *testing.T) {
 	}
 	if _, err := FindRoot(t.TempDir()); !errors.Is(err, ErrNoCorpus) {
 		t.Fatalf("expected ErrNoCorpus, got %v", err)
+	}
+}
+
+func TestValidateFindsDanglingReferencesAndCycles(t *testing.T) {
+	root := newRoot(t)
+	a := sampleDecision("D-0000000000A1", "src/**")
+	b := sampleDecision("D-0000000000B2", "src/**")
+	a.Relations = []decision.Relation{{Type: "based_on", Target: b.ID}}
+	b.Relations = []decision.Relation{{Type: "refines", Target: a.ID}}
+	b.Question = "Q-0000000000Q1"
+	Create(root, a.ID, a)
+	Create(root, b.ID, b)
+	c, _ := Load(root)
+	var msgs []string
+	for _, p := range c.Validate() {
+		msgs = append(msgs, p.Err.Error())
+	}
+	joined := strings.Join(msgs, "\n")
+	for _, want := range []string{"question Q-0000000000Q1 does not exist", "cycle"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
 	}
 }

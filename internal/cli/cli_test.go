@@ -93,3 +93,48 @@ func TestExplainEndsWithReceiptAndFailsWithout(t *testing.T) {
 		t.Fatalf("failed explain produced a receipt: %+v", r)
 	}
 }
+
+func TestQuestionWithoutDecisionIsValid(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	r := run(t, dir, `{"text":"How should nodes represent resolution?"}`, nil, "question", "record", "--json")
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	var q struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &q)
+	// A failed decision write leaves the question as an open question.
+	if r := run(t, dir, `{"question":"`+q.ID+`","statement":"","scope":{"include":["**"]}}`, nil, "record"); r.code == 0 {
+		t.Fatal("invalid decision accepted")
+	}
+	if r := run(t, dir, "", nil, "validate"); r.code != 0 || !strings.Contains(r.stdout, "1 questions, 0 decisions") {
+		t.Fatalf("validate: %+v", r)
+	}
+	if r := run(t, dir, `{"question":"Q-ZZZZZZZZZZZZ","statement":"x","scope":{"include":["**"]}}`, nil, "record"); r.code == 0 {
+		t.Fatal("decision referencing a missing question accepted")
+	}
+	if r := run(t, dir, `{"question":"`+q.ID+`","statement":"x","scope":{"include":["**"]}}`, nil, "record"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+}
+
+func TestRecordFillsClaimRecorderFromEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	agent := map[string]string{"CLAUDECODE": "1"}
+	in := `{"statement":"x","scope":{"include":["**"]},"claims":[{"text":"t","kind":"fact","provenance":{"assertedBy":"human:maintainer","extraction":"summary"}}]}`
+	r := run(t, dir, in, agent, "record", "--json")
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	var created struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &created)
+	out := run(t, dir, "", nil, "explain", created.ID).stdout
+	if !strings.Contains(out, "C1 [fact, unverified]") || !strings.Contains(out, "Asserted by human:maintainer, recorded by agent:claude-code (summary)") {
+		t.Fatalf("unexpected explain output:\n%s", out)
+	}
+	forged := strings.Replace(in, `"extraction":"summary"`, `"extraction":"summary","recordedBy":"human:maintainer"`, 1)
+	if r := run(t, dir, forged, agent, "record"); r.code == 0 {
+		t.Fatal("caller-supplied recordedBy accepted")
+	}
+}

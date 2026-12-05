@@ -34,6 +34,7 @@ func KindDir(k decision.Kind) string { return kindDirs[k] }
 type Corpus struct {
 	// Root is the repository root (the directory containing .chroniclr).
 	Root      string
+	Questions map[string]*decision.Question
 	Decisions map[string]*decision.Decision
 	// Problems lists files that could not be loaded. Loading continues past them.
 	Problems []Problem
@@ -69,29 +70,58 @@ func FindRoot(start string) (string, error) {
 // Problem and does not stop the rest from loading. The result does not depend
 // on the order the filesystem lists files in.
 func Load(root string) (*Corpus, error) {
-	c := &Corpus{Root: root, Decisions: map[string]*decision.Decision{}}
-	paths, err := recordFiles(filepath.Join(root, DirName, KindDir(decision.KindDecision)))
-	if err != nil {
+	c := &Corpus{Root: root, Questions: map[string]*decision.Question{}, Decisions: map[string]*decision.Decision{}}
+	if err := loadKind(c, decision.KindQuestion, c.Questions); err != nil {
 		return nil, err
 	}
-	for _, p := range paths {
-		var d decision.Decision
-		if err := readRecord(p, &d); err != nil {
-			c.Problems = append(c.Problems, Problem{p, err})
-			continue
-		}
-		if err := checkFileID(p, d.ID); err != nil {
-			c.Problems = append(c.Problems, Problem{p, err})
-			continue
-		}
-		if err := d.Validate(); err != nil {
-			c.Problems = append(c.Problems, Problem{p, err})
-			continue
-		}
-		c.Decisions[d.ID] = &d
+	if err := loadKind(c, decision.KindDecision, c.Decisions); err != nil {
+		return nil, err
 	}
 	sort.Slice(c.Problems, func(i, j int) bool { return c.Problems[i].Path < c.Problems[j].Path })
 	return c, nil
+}
+
+type record interface {
+	Validate() error
+}
+
+// loadKind reads every file of kind k into into, keyed by ID.
+func loadKind[T any, PT interface {
+	*T
+	record
+}](c *Corpus, k decision.Kind, into map[string]PT) error {
+	paths, err := recordFiles(filepath.Join(c.Root, DirName, KindDir(k)))
+	if err != nil {
+		return err
+	}
+	for _, p := range paths {
+		v := PT(new(T))
+		if err := readRecord(p, v); err != nil {
+			c.Problems = append(c.Problems, Problem{p, err})
+			continue
+		}
+		if err := v.Validate(); err != nil {
+			c.Problems = append(c.Problems, Problem{p, err})
+			continue
+		}
+		id := idOf(v)
+		if err := checkFileID(p, id); err != nil {
+			c.Problems = append(c.Problems, Problem{p, err})
+			continue
+		}
+		into[id] = v
+	}
+	return nil
+}
+
+func idOf(v any) string {
+	switch r := v.(type) {
+	case *decision.Decision:
+		return r.ID
+	case *decision.Question:
+		return r.ID
+	}
+	panic(fmt.Sprintf("unknown record type %T", v))
 }
 
 func recordFiles(dir string) ([]string, error) {

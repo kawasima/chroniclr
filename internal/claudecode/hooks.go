@@ -123,7 +123,7 @@ type pendingDecision struct {
 }
 
 func (p pendingDecision) line() string {
-	return fmt.Sprintf("- %s [%s] %s", p.Decision.ID, p.Decision.Force, firstLine(p.Decision.Statement))
+	return fmt.Sprintf("- %s [%s] %s", p.Decision.ID, p.Decision.Force, render.FirstLine(p.Decision.Statement))
 }
 
 func (h *handler) afterRead() *output {
@@ -186,11 +186,4 @@ func (h *handler) appendProblems(b *strings.Builder) {
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(b, "Chroniclr: %d record file(s) could not be loaded and are ignored; run `chroniclr validate` for details.", len(h.corpus.Problems))
-}
-
-func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i] + " …"
-	}
-	return s
 }

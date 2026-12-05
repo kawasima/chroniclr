@@ -46,7 +46,7 @@ func runRecord(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	root, err := corpus.FindRoot(env.Dir)
+	c, err := loadCorpus(env)
 	if err != nil {
 		return err
 	}
@@ -57,15 +57,35 @@ func runRecord(env Env, args []string) error {
 	if in.ID != "" || in.Recorded != (decision.Recorded{}) {
 		return errors.New("id and recorded are assigned by chroniclr; leave them out")
 	}
+	rec := recorded(env, c.Root)
 	if in.Force == "" {
 		in.Force = decision.ForcePrecedent
 	}
-	in.Recorded = recorded(env, root)
-	in.ID = "D-000000000000" // placeholder so validation can run before an id is allocated
+	for i := range in.Claims {
+		cl := &in.Claims[i]
+		if cl.Provenance.RecordedBy != "" {
+			return errors.New("claims[].provenance.recordedBy is assigned by chroniclr; leave it out")
+		}
+		cl.Provenance.RecordedBy = rec.By
+		if cl.Status == "" {
+			cl.Status = "unverified"
+		}
+	}
+	in.AssignLocalIDs()
+	in.Recorded = rec
+	in.ID = placeholderID(decision.KindDecision)
 	if err := in.Validate(); err != nil {
 		return err
 	}
-	id, path, err := corpus.CreateNew(root, decision.KindDecision, func(id string) any {
+	if in.Question != "" && c.Questions[in.Question] == nil {
+		return fmt.Errorf("question %s does not exist; record it first with `chroniclr question record`", in.Question)
+	}
+	for _, r := range in.Relations {
+		if c.Decisions[r.Target] == nil {
+			return fmt.Errorf("%s target %s does not exist", r.Type, r.Target)
+		}
+	}
+	id, path, err := corpus.CreateNew(c.Root, decision.KindDecision, func(id string) any {
 		d := in
 		d.ID = id
 		return &d
@@ -73,8 +93,78 @@ func runRecord(env Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	rel, _ := filepath.Rel(env.Dir, path)
-	if *asJSON {
+	return reportCreated(env, *asJSON, id, path)
+}
+
+func runQuestion(env Env, args []string) error {
+	if len(args) == 0 || args[0] != "record" {
+		return errors.New("usage: chroniclr question record < question.json")
+	}
+	fl := newFlags("question record", env.Stderr)
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(args[1:]); err != nil {
+		return err
+	}
+	root, err := corpus.FindRoot(env.Dir)
+	if err != nil {
+		return err
+	}
+	var in decision.Question
+	if err := readInput(env, &in); err != nil {
+		return err
+	}
+	if in.ID != "" || in.Recorded != (decision.Recorded{}) {
+		return errors.New("id and recorded are assigned by chroniclr; leave them out")
+	}
+	in.Recorded = recorded(env, root)
+	in.ID = placeholderID(decision.KindQuestion)
+	if err := in.Validate(); err != nil {
+		return err
+	}
+	id, path, err := corpus.CreateNew(root, decision.KindQuestion, func(id string) any {
+		q := in
+		q.ID = id
+		return &q
+	})
+	if err != nil {
+		return err
+	}
+	return reportCreated(env, *asJSON, id, path)
+}
+
+func runValidate(env Env, args []string) error {
+	fl := newFlags("validate", env.Stderr)
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	c, err := loadCorpus(env)
+	if err != nil {
+		return err
+	}
+	problems := c.Validate()
+	for _, p := range problems {
+		rel, err := filepath.Rel(env.Dir, p.Path)
+		if err != nil {
+			rel = p.Path
+		}
+		fmt.Fprintf(env.Stdout, "%s: %v\n", rel, p.Err)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%d problem(s) found", len(problems))
+	}
+	fmt.Fprintf(env.Stdout, "OK: %d questions, %d decisions\n", len(c.Questions), len(c.Decisions))
+	return nil
+}
+
+// placeholderID is a syntactically valid ID used to validate a record before its real ID is allocated.
+func placeholderID(k decision.Kind) string { return string(k) + "-000000000000" }
+
+func reportCreated(env Env, asJSON bool, id, path string) error {
+	rel, err := filepath.Rel(env.Dir, path)
+	if err != nil {
+		rel = path
+	}
+	if asJSON {
 		return writeJSON(env.Stdout, map[string]string{"id": id, "path": rel})
 	}
 	fmt.Fprintf(env.Stdout, "Recorded %s (%s)\n", id, rel)
@@ -123,7 +213,7 @@ func runResolve(env Env, args []string) error {
 	}
 	fmt.Fprintf(env.Stdout, "Decisions covering %s:\n", rel)
 	for _, m := range matches {
-		fmt.Fprintf(env.Stdout, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, firstLine(m.Decision.Statement), m.MatchedBy)
+		fmt.Fprintf(env.Stdout, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.FirstLine(m.Decision.Statement), m.MatchedBy)
 	}
 	return nil
 }

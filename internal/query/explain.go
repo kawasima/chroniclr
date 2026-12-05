@@ -13,6 +13,14 @@ import (
 // hash changes whenever any record that contributes to it changes.
 type Explanation struct {
 	Decision *decision.Decision `json:"decision"`
+	Question *decision.Question `json:"question,omitempty"`
+	Related  []RelatedDecision  `json:"related,omitempty"`
+}
+
+// RelatedDecision is the target of one of the decision's relations.
+type RelatedDecision struct {
+	Type     string             `json:"type"`
+	Decision *decision.Decision `json:"decision"`
 }
 
 // Explain gathers the explanation for the decision named by ref (a full ID or unique prefix).
@@ -21,7 +29,13 @@ func Explain(c *corpus.Corpus, ref string) (*Explanation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Explanation{Decision: d}, nil
+	e := &Explanation{Decision: d, Question: c.Questions[d.Question]}
+	for _, r := range d.Relations {
+		if t := c.Decisions[r.Target]; t != nil {
+			e.Related = append(e.Related, RelatedDecision{Type: r.Type, Decision: t})
+		}
+	}
+	return e, nil
 }
 
 // ContentHash returns "sha256:<hex>" over the canonical JSON form of the explanation.

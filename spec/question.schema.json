@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/question.schema.json",
+  "title": "Chroniclr question",
+  "description": "A problem that is decided, possibly more than once. Stored as .chroniclr/questions/<id>.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "text", "recorded"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$" },
+    "text": { "type": "string", "minLength": 1 },
+    "background": { "type": "string" },
+    "recorded": { "$ref": "decision.schema.json#/$defs/recorded" }
+  }
+}

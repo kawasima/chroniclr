@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 )
@@ -41,12 +42,22 @@ type Recorded struct {
 
 // Decision is an immutable snapshot of an answer to a question and of the deliberation behind it.
 type Decision struct {
-	ID        string   `json:"id" yaml:"id"`
-	Question  string   `json:"question,omitempty" yaml:"question,omitempty"`
-	Statement string   `json:"statement" yaml:"statement"`
-	Force     Force    `json:"force" yaml:"force"`
-	Scope     Scope    `json:"scope" yaml:"scope"`
-	Recorded  Recorded `json:"recorded" yaml:"recorded"`
+	ID        string `json:"id" yaml:"id"`
+	Question  string `json:"question,omitempty" yaml:"question,omitempty"`
+	Statement string `json:"statement" yaml:"statement"`
+	Force     Force  `json:"force" yaml:"force"`
+	Scope     Scope  `json:"scope" yaml:"scope"`
+	Context   string `json:"context,omitempty" yaml:"context,omitempty"`
+
+	Criteria       []Criterion       `json:"criteria,omitempty" yaml:"criteria,omitempty"`
+	Options        []Option          `json:"options,omitempty" yaml:"options,omitempty"`
+	Arguments      []Argument        `json:"arguments,omitempty" yaml:"arguments,omitempty"`
+	Claims         []Claim           `json:"claims,omitempty" yaml:"claims,omitempty"`
+	Consequences   *Consequences     `json:"consequences,omitempty" yaml:"consequences,omitempty"`
+	ReconsiderWhen []Reconsideration `json:"reconsiderWhen,omitempty" yaml:"reconsiderWhen,omitempty"`
+	Relations      []Relation        `json:"relations,omitempty" yaml:"relations,omitempty"`
+
+	Recorded Recorded `json:"recorded" yaml:"recorded"`
 }
 
 // Validate checks the rules a single decision must satisfy on its own.
@@ -61,16 +72,26 @@ func (d *Decision) Validate() error {
 		}
 	}
 	if strings.TrimSpace(d.Statement) == "" {
-		errs = append(errs, errors.New("statement is empty"))
+		errs = append(errs, ErrNoStatement)
 	}
 	if !d.Force.Valid() {
 		errs = append(errs, fmt.Errorf("force %q is not one of required, preferred, precedent", d.Force))
 	}
 	errs = append(errs, d.Scope.validate()...)
-	if d.Recorded.At == "" || d.Recorded.By == "" {
-		errs = append(errs, errors.New("recorded.at and recorded.by are required"))
-	}
+	errs = append(errs, d.validateDeliberation()...)
+	errs = append(errs, d.Recorded.validate()...)
 	return errors.Join(errs...)
+}
+
+func (r Recorded) validate() []error {
+	var errs []error
+	if _, err := time.Parse(time.RFC3339, r.At); err != nil {
+		errs = append(errs, fmt.Errorf("recorded.at %q is not an RFC 3339 time", r.At))
+	}
+	if !actorRE.MatchString(r.By) {
+		errs = append(errs, fmt.Errorf("recorded.by %q must be human[:name] or agent[:name]", r.By))
+	}
+	return errs
 }
 
 func (s Scope) validate() []error {

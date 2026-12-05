@@ -4,7 +4,6 @@ import (
 	"flag"
 	"io"
 	"sort"
-	"strings"
 )
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -20,11 +19,4 @@ func newFlags(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet("chroniclr "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	return fs
-}
-
-func firstLine(s string) string {
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return s[:i] + " …"
-	}
-	return s
 }
