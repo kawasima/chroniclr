@@ -1,6 +1,9 @@
 id: D-0ACCEPT00042
 question: Q-0ACCEPT00001
 statement: Keep separate types for pre-analysis and post-analysis nodes.
+rationale: |-
+  Code after analysis must never see an unresolved type reference. With two
+  types the compiler enforces that; the single type with a flag violated it.
 force: preferred
 scope:
   include:

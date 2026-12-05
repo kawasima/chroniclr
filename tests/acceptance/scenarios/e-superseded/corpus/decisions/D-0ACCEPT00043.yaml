@@ -1,6 +1,9 @@
 id: D-0ACCEPT00043
 question: Q-0ACCEPT00001
 statement: Represent declarations as one generic record Decl<T>, with T = String before analysis and T = Type after.
+rationale: |-
+  The type parameter keeps the guarantee that two types gave, without
+  declaring shared fields twice.
 force: preferred
 scope:
   include:

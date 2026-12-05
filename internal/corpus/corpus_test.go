@@ -5,11 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/decision"
 )
+
+var rec = decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}
 
 func newRoot(t *testing.T) string {
 	t.Helper()
@@ -22,10 +25,39 @@ func newRoot(t *testing.T) string {
 
 func sampleDecision(id string, include ...string) *decision.Decision {
 	return &decision.Decision{
-		ID: id, Statement: "statement of " + id, Force: decision.ForcePrecedent,
-		Scope:    decision.Scope{Include: include},
-		Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"},
+		ID: id, Statement: "statement of " + id, Rationale: "because", Force: decision.ForcePrecedent,
+		Scope:          decision.Scope{Include: include},
+		ReconsiderWhen: []decision.Reconsideration{{Text: "when it no longer helps"}},
+		Recorded:       rec,
 	}
+}
+
+func mustCreate(t *testing.T, root string, r Record) {
+	t.Helper()
+	g, err := ToGeneric(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(root, g.(map[string]any)["id"].(string), r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustLoad(t *testing.T, root string) *Corpus {
+	t.Helper()
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func codes(ds []Diagnostic) []string {
+	var out []string
+	for _, d := range ds {
+		out = append(out, d.Code)
+	}
+	return out
 }
 
 func TestCreateNeverOverwrites(t *testing.T) {
@@ -50,20 +82,44 @@ func TestCreateNeverOverwrites(t *testing.T) {
 	}
 }
 
+func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
+	root := newRoot(t)
+	noReason := sampleDecision("D-0000000000A1", "src/**")
+	noReason.ReconsiderWhen = nil
+	binding := sampleDecision("D-0000000000B2", "src/**")
+	binding.Force = decision.ForceRequired // without a question
+	for _, d := range []*decision.Decision{noReason, binding} {
+		if _, err := Create(root, d.ID, d); err == nil {
+			t.Errorf("%s written", d.ID)
+		}
+	}
+	if c := mustLoad(t, root); len(c.Decisions)+len(c.Diagnostics) != 0 {
+		t.Fatalf("files were left: %v %v", c.Decisions, c.Diagnostics)
+	}
+}
+
 func TestLoadIsIndependentOfCreationOrder(t *testing.T) {
 	ids := []string{"D-0000000000A1", "D-0000000000B2", "D-0000000000C3"}
 	load := func(order []int) *Corpus {
 		root := newRoot(t)
 		for _, i := range order {
-			if _, err := Create(root, ids[i], sampleDecision(ids[i], "src/**")); err != nil {
-				t.Fatal(err)
+			d := sampleDecision(ids[i], "src/**")
+			if i == 0 {
+				d.Relations = []decision.Relation{{Type: "conflicts_with", Target: ids[1]}}
 			}
+			mustCreate(t, root, d)
 		}
-		c, err := Load(root)
-		if err != nil {
-			t.Fatal(err)
-		}
+		c := mustLoad(t, root)
 		c.Root = ""
+		for i := range c.Diagnostics {
+			c.Diagnostics[i].Path = filepath.Base(c.Diagnostics[i].Path)
+		}
+		for k, ds := range c.diagnosticsOf {
+			for i := range ds {
+				ds[i].Path = filepath.Base(ds[i].Path)
+			}
+			c.diagnosticsOf[k] = ds
+		}
 		return c
 	}
 	a, b := load([]int{0, 1, 2}), load([]int{2, 0, 1})
@@ -75,21 +131,16 @@ func TestLoadIsIndependentOfCreationOrder(t *testing.T) {
 func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
 	root := newRoot(t)
 	good := sampleDecision("D-0000000000A1", "src/**")
-	if _, err := Create(root, good.ID, good); err != nil {
-		t.Fatal(err)
-	}
+	mustCreate(t, root, good)
 	dir := filepath.Join(root, DirName, "decisions")
 	os.WriteFile(filepath.Join(dir, "D-0000000000B2.yaml"), []byte("id: [unclosed\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "D-0000000000C3.yaml"), []byte("id: D-0000000000A1\nstatement: x\n"), 0o644)
-	c, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := mustLoad(t, root)
 	if _, ok := c.Decisions[good.ID]; !ok || len(c.Decisions) != 1 {
 		t.Fatalf("good decision not loaded alone: %v", c.Decisions)
 	}
-	if len(c.Problems) != 2 {
-		t.Fatalf("expected 2 problems, got %v", c.Problems)
+	if got := codes(c.Errors()); !slices.Equal(got, []string{"unreadable", "unreadable"}) {
+		t.Fatalf("expected 2 unreadable files, got %v", c.Diagnostics)
 	}
 }
 
@@ -105,21 +156,29 @@ func TestMatchScope(t *testing.T) {
 	}
 }
 
-func TestRelPath(t *testing.T) {
+func TestRelPathsKeepsWrittenAndResolvedForms(t *testing.T) {
 	root := newRoot(t)
 	os.MkdirAll(filepath.Join(root, "src"), 0o755)
-	if rel, ok := RelPath(root, filepath.Join(root, "src", "new.go")); !ok || rel != "src/new.go" {
-		t.Fatalf("got %q %v", rel, ok)
+	if got := RelPaths(root, filepath.Join(root, "src", "new.go")); !slices.Contains(got, "src/new.go") {
+		t.Fatalf("got %v", got)
 	}
-	if _, ok := RelPath(root, filepath.Join(filepath.Dir(root), "elsewhere.go")); ok {
-		t.Fatal("path outside root accepted")
+	if got := RelPaths(root, filepath.Join(filepath.Dir(root), "elsewhere.go")); len(got) != 0 {
+		t.Fatalf("path outside root accepted: %v", got)
 	}
-	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(filepath.Join(root, "src"), link); err != nil {
+	outside := t.TempDir()
+	// A path outside the repository that resolves into it.
+	in := filepath.Join(outside, "in")
+	if err := os.Symlink(filepath.Join(root, "src"), in); err != nil {
 		t.Skip(err)
 	}
-	if rel, ok := RelPath(root, filepath.Join(link, "a.go")); !ok || rel != "src/a.go" {
-		t.Fatalf("symlinked path: got %q %v", rel, ok)
+	if got := RelPaths(root, filepath.Join(in, "a.go")); !slices.Contains(got, "src/a.go") {
+		t.Fatalf("symlink into the repository: got %v", got)
+	}
+	// A repository path that is a symlink to a file outside it.
+	os.WriteFile(filepath.Join(outside, "real.go"), nil, 0o644)
+	os.Symlink(filepath.Join(outside, "real.go"), filepath.Join(root, "src", "link.go"))
+	if got := RelPaths(root, filepath.Join(root, "src", "link.go")); !slices.Contains(got, "src/link.go") {
+		t.Fatalf("symlink out of the repository: got %v", got)
 	}
 }
 
@@ -141,24 +200,25 @@ func TestFindRoot(t *testing.T) {
 	}
 }
 
-func TestValidateFindsDanglingReferencesAndCycles(t *testing.T) {
+func TestLookupRejectsEmptyAndBarePrefixes(t *testing.T) {
 	root := newRoot(t)
-	a := sampleDecision("D-0000000000A1", "src/**")
-	b := sampleDecision("D-0000000000B2", "src/**")
-	a.Relations = []decision.Relation{{Type: "based_on", Target: b.ID}}
-	b.Relations = []decision.Relation{{Type: "refines", Target: a.ID}}
-	b.Question = "Q-0000000000Q1"
-	Create(root, a.ID, a)
-	Create(root, b.ID, b)
-	c, _ := Load(root)
-	var msgs []string
-	for _, p := range c.Validate() {
-		msgs = append(msgs, p.Err.Error())
-	}
-	joined := strings.Join(msgs, "\n")
-	for _, want := range []string{"question Q-0000000000Q1 does not exist", "cycle"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("missing %q in:\n%s", want, joined)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
+	c := mustLoad(t, root)
+	for _, ref := range []string{"", " ", "D-", "D", "d-0"} {
+		if _, err := c.Lookup(ref); err == nil {
+			t.Errorf("Lookup(%q) resolved", ref)
 		}
 	}
+	if d, err := c.Lookup("d-00"); err != nil || d.ID != "D-0000000000A1" {
+		t.Errorf("Lookup(d-00) = %v, %v", d, err)
+	}
+}
+
+func hasDiagnostic(ds []Diagnostic, code, text string) bool {
+	for _, d := range ds {
+		if d.Code == code && strings.Contains(d.Message, text) {
+			return true
+		}
+	}
+	return false
 }

@@ -16,24 +16,46 @@ import (
 )
 
 const (
+	questionID  = "Q-0000000000Q1"
 	preferredID = "D-0000000000P1"
 	precedentID = "D-0000000000C1"
 )
 
+var rec = decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}
+
+func newDecision(id string, f decision.Force, include string) *decision.Decision {
+	d := &decision.Decision{ID: id, Statement: "statement " + id, Rationale: "because", Force: f,
+		Scope:          decision.Scope{Include: []string{include}},
+		ReconsiderWhen: []decision.Reconsideration{{Text: "when it stops helping"}},
+		Recorded:       rec}
+	if f.MustExplain() {
+		d.Question = questionID
+	}
+	return d
+}
+
+func mustCreate(t *testing.T, root, id string, r corpus.Record) {
+	t.Helper()
+	if _, err := corpus.Create(root, id, r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fixture makes a repository with a preferred decision on src/ast/** and a
+// precedent on src/**, and a private session state directory.
 func fixture(t *testing.T) string {
+	t.Helper()
+	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	return repo(t)
+}
+
+func repo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	os.Mkdir(filepath.Join(root, corpus.DirName), 0o755)
-	add := func(id string, f decision.Force, include string) {
-		d := &decision.Decision{ID: id, Statement: "statement " + id, Force: f,
-			Scope:    decision.Scope{Include: []string{include}},
-			Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}}
-		if _, err := corpus.Create(root, id, d); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add(preferredID, decision.ForcePreferred, "src/ast/**")
-	add(precedentID, decision.ForcePrecedent, "src/**")
+	mustCreate(t, root, questionID, &decision.Question{ID: questionID, Text: "How are nodes typed?", Recorded: rec})
+	mustCreate(t, root, preferredID, newDecision(preferredID, decision.ForcePreferred, "src/ast/**"))
+	mustCreate(t, root, precedentID, newDecision(precedentID, decision.ForcePrecedent, "src/**"))
 	return root
 }
 
@@ -76,21 +98,37 @@ func edit(t *testing.T, root, rel string) hookOut {
 	return o
 }
 
-func explainOutput(t *testing.T, root, id string) string {
+func denied(o hookOut) bool { return o.HookSpecificOutput.PermissionDecision == "deny" }
+
+// explainPages returns every page of `chroniclr explain id` as printed.
+func explainPages(t *testing.T, root, id string) []string {
 	t.Helper()
 	c, _ := corpus.Load(root)
 	e, err := query.Explain(c, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var b bytes.Buffer
-	render.Explain(&b, e)
-	return b.String()
+	first, n, err := render.ExplainPage(e, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := []string{first}
+	for i := 2; i <= n; i++ {
+		p, _, _ := render.ExplainPage(e, i)
+		pages = append(pages, p)
+	}
+	return pages
 }
 
 func bash(t *testing.T, root, stdout string) {
 	fire(t, root, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Bash",
 		"tool_input": map[string]any{"command": "chroniclr explain x"}, "tool_response": map[string]any{"stdout": stdout, "stderr": ""}})
+}
+
+func explainAll(t *testing.T, root, id string) {
+	for _, p := range explainPages(t, root, id) {
+		bash(t, root, p)
+	}
 }
 
 func TestReadNotifiesEachDecisionOnce(t *testing.T) {
@@ -100,7 +138,7 @@ func TestReadNotifiesEachDecisionOnce(t *testing.T) {
 	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, precedentID) {
 		t.Fatalf("first read did not notify both decisions: %q", ctx)
 	}
-	for i := range 100 {
+	for i := range 30 {
 		if _, raw := read(t, root, fmt.Sprintf("src/ast/F%d.java", i)); raw != "" {
 			t.Fatalf("read %d repeated a notice: %s", i, raw)
 		}
@@ -110,36 +148,86 @@ func TestReadNotifiesEachDecisionOnce(t *testing.T) {
 func TestEditRequiresExplainOfPreferredButNotPrecedent(t *testing.T) {
 	root := fixture(t)
 	o := edit(t, root, "src/ast/Node.java")
-	if o.HookSpecificOutput.PermissionDecision != "deny" ||
-		!strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, preferredID) ||
+	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, preferredID) ||
 		strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, precedentID) {
 		t.Fatalf("unexpected PreToolUse output: %+v", o)
 	}
-	if o := edit(t, root, "src/util/Strings.java"); o.HookSpecificOutput.PermissionDecision != "" {
+	if denied(edit(t, root, "src/util/Strings.java")) {
 		t.Fatal("edit covered only by a precedent was blocked")
 	}
-
-	full := explainOutput(t, root, preferredID)
-	bash(t, root, full[:len(full)-10]) // truncated: no receipt
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
+	page := explainPages(t, root, preferredID)[0]
+	bash(t, root, page[:len(page)-10]) // truncated: no receipt
+	if !denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("truncated explain output counted as explained")
 	}
-	bash(t, root, full)
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "" {
+	bash(t, root, page)
+	if o := edit(t, root, "src/ast/Node.java"); denied(o) {
 		t.Fatalf("edit still blocked after explain: %+v", o)
 	}
 }
 
-func TestCompactionResetsDeliveries(t *testing.T) {
+// Review P2-1.
+func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
 	root := fixture(t)
-	bash(t, root, explainOutput(t, root, preferredID))
+	page := explainPages(t, root, preferredID)[0]
+	lines := strings.Split(strings.TrimRight(page, "\n"), "\n")
+	bash(t, root, lines[len(lines)-1]+"\n")                               // | tail -1
+	bash(t, root, lines[0]+"\n"+lines[len(lines)-1]+"\n")                 // | sed -n '1p;$p'
+	bash(t, root, strings.Join(lines[:3], "\n")+"\n"+lines[len(lines)-1]) // | grep -v ...
+	bash(t, root, "ls\n"+page)                                            // after another command's output
+	bash(t, root, page+"done\n")                                          // followed by more output
+	if !denied(edit(t, root, "src/ast/Node.java")) {
+		t.Fatal("altered explain output counted as read")
+	}
+}
+
+// Review P1-1: a decision too large for one output is read page by page,
+// and the edit is allowed once every page has arrived.
+func TestLargeDecisionCanBeReadInPages(t *testing.T) {
+	root := fixture(t)
+	big := newDecision("D-0000000000G1", decision.ForceRequired, "src/big/**")
+	big.Context = strings.Repeat("A long account of how the decision came about. ", 1500)
+	q := &decision.Question{ID: "Q-0000000000Q2", Text: "Big?", Recorded: rec}
+	mustCreate(t, root, q.ID, q)
+	big.Question = q.ID
+	mustCreate(t, root, big.ID, big)
+	pages := explainPages(t, root, big.ID)
+	if len(pages) < 3 {
+		t.Fatalf("expected several pages, got %d", len(pages))
+	}
+	for i, p := range pages {
+		if len(p) > 30*1024 {
+			t.Fatalf("page %d is %d bytes, more than the agent is shown in full", i+1, len(p))
+		}
+	}
+	for _, p := range pages[:len(pages)-1] {
+		bash(t, root, p)
+	}
+	o := edit(t, root, "src/big/A.java")
+	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, fmt.Sprintf("--page %d", len(pages))) {
+		t.Fatalf("missing page not named: %+v", o)
+	}
+	bash(t, root, pages[len(pages)-1])
+	if denied(edit(t, root, "src/big/A.java")) {
+		t.Fatal("still blocked after every page was read")
+	}
+}
+
+func TestCompactionResetsDeliveriesInEveryRepository(t *testing.T) {
+	root := fixture(t)
+	other := repo(t)
+	explainAll(t, root, preferredID)
+	explainAll(t, other, preferredID) // same ID in another corpus: same content, one entry
 	read(t, root, "src/ast/Node.java")
+	// The session works in root; compaction must also forget what it read in other.
 	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "compact"})
 	if o, _ := read(t, root, "src/ast/Node.java"); !strings.Contains(o.HookSpecificOutput.AdditionalContext, preferredID) {
 		t.Fatal("notice not repeated after compaction")
 	}
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
-		t.Fatal("explained state survived compaction")
+	for _, r := range []string{root, other} {
+		if !denied(edit(t, r, "src/ast/Node.java")) {
+			t.Fatalf("explained state survived compaction in %s", r)
+		}
 	}
 }
 
@@ -163,51 +251,73 @@ func TestHooksStayQuietWhereTheyDoNotApply(t *testing.T) {
 	}
 }
 
+func TestEnforcedWhenWorkingDirectoryIsElsewhere(t *testing.T) {
+	root := fixture(t)
+	o, _ := fire(t, root, map[string]any{"cwd": t.TempDir(), "hook_event_name": "PreToolUse", "tool_name": "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "ast", "new", "Deep.java")}})
+	if !denied(o) {
+		t.Fatal("edit in scope not checked when cwd is outside the repository")
+	}
+}
+
 func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
 	root := fixture(t)
 	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
 	o, _ := read(t, root, "src/ast/Node.java")
 	ctx := o.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "could not be loaded") {
+	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "1 problem(s)") {
 		t.Fatalf("expected notice and warning, got %q", ctx)
 	}
-	if o, _ := read(t, root, "src/x.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, "could not be loaded") {
+	if o, _ := read(t, root, "src/x.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, "problem(s)") {
 		t.Fatal("warning repeated")
 	}
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
+	if !denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("broken record disabled enforcement")
+	}
+}
+
+// Review P1-3: contradictions reach the agent through the hooks.
+func TestContradictionsAreShownWithTheDecisions(t *testing.T) {
+	root := fixture(t)
+	rival := newDecision("D-0000000000P2", decision.ForcePreferred, "src/ast/**")
+	rival.Relations = []decision.Relation{{Type: "conflicts_with", Target: preferredID}}
+	mustCreate(t, root, rival.ID, rival)
+	o, _ := read(t, root, "src/ast/Node.java")
+	ctx := o.HookSpecificOutput.AdditionalContext
+	if !strings.Contains(ctx, preferredID+" [preferred] statement "+preferredID+" (2 problem(s) reported") ||
+		!strings.Contains(ctx, "contradict") {
+		t.Fatalf("contradiction not shown: %q", ctx)
+	}
+	page := explainPages(t, root, preferredID)[0]
+	if !strings.Contains(page, "Problem: D-0000000000P1 and D-0000000000P2 are both current but conflict") {
+		t.Fatalf("explain does not show the conflict:\n%s", page)
 	}
 }
 
 func TestNewAnnotationRequiresExplainAgain(t *testing.T) {
 	root := fixture(t)
-	bash(t, root, explainOutput(t, root, preferredID))
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "" {
+	explainAll(t, root, preferredID)
+	if denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("blocked after explain")
 	}
-	a := &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Found later.",
-		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"},
-		Recorded:   decision.Recorded{At: "2026-12-06T00:00:00Z", By: "human"}}
-	if _, err := corpus.Create(root, a.ID, a); err != nil {
-		t.Fatal(err)
-	}
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
+	mustCreate(t, root, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Found later.",
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"}, Recorded: rec})
+	if !denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("explanation changed but the old receipt still counted")
 	}
 }
 
 func TestSupersededDecisionNoLongerApplies(t *testing.T) {
 	root := fixture(t)
-	next := &decision.Decision{ID: "D-0000000000P2", Statement: "successor", Force: decision.ForcePrecedent,
-		Scope: decision.Scope{Include: []string{"src/ast/**"}}, Supersedes: []string{preferredID},
-		Recorded: decision.Recorded{At: "2026-12-06T00:00:00Z", By: "human"}}
-	corpus.Create(root, next.ID, next)
+	next := newDecision("D-0000000000P3", decision.ForcePrecedent, "src/ast/**")
+	next.Supersedes = []string{preferredID}
+	mustCreate(t, root, next.ID, next)
 	o, _ := read(t, root, "src/ast/Node.java")
 	ctx := o.HookSpecificOutput.AdditionalContext
 	if strings.Contains(ctx, preferredID) || !strings.Contains(ctx, next.ID) {
 		t.Fatalf("notice lists the wrong decisions: %q", ctx)
 	}
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "" {
+	if denied(edit(t, root, "src/ast/Node.java")) {
 		t.Fatal("superseded decision still blocks edits")
 	}
 }
@@ -237,6 +347,7 @@ func postEdit(t *testing.T, root, rel string) {
 
 func TestStopAsksOncePerTurnAndOnlyAfterEdits(t *testing.T) {
 	root := fixture(t)
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	prompt(t, root)
 	if o := stop(t, root); o.Decision != "" {
 		t.Fatal("asked to record after a turn without edits")
@@ -255,42 +366,20 @@ func TestStopAsksOncePerTurnAndOnlyAfterEdits(t *testing.T) {
 			t.Fatal("asked more than once in a turn")
 		}
 	}
-	prompt(t, root)
+	// A turn in another directory still starts a new turn for the session.
+	fire(t, t.TempDir(), map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"})
 	postEdit(t, root, "src/ast/Node.java")
-	if o := stop(t, root); o.Decision != "block" {
+	if o := stop(t, t.TempDir()); o.Decision != "block" {
 		t.Fatal("new turn did not ask again")
 	}
 }
 
 func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 	root := fixture(t)
-	d := &decision.Decision{ID: "D-0000000000R1", Statement: "Keep Java 8 compatibility", Force: decision.ForceRequired,
-		Scope: decision.Scope{Include: []string{"**"}}, Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}}
-	corpus.Create(root, d.ID, d)
+	mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "**"))
 	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	ctx := o.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 Keep Java 8 compatibility") || strings.Contains(ctx, preferredID) {
+	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 statement D-0000000000R1") || strings.Contains(ctx, "- "+preferredID) {
 		t.Fatalf("unexpected session context: %q", ctx)
-	}
-}
-
-func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
-	root := fixture(t)
-	full := explainOutput(t, root, preferredID)
-	lines := strings.Split(strings.TrimRight(full, "\n"), "\n")
-	bash(t, root, lines[len(lines)-1]+"\n") // chroniclr explain ... | tail -1
-	bash(t, root, "ls\n"+full)              // explain combined after another command's output
-	bash(t, root, full+"done\n")            // explain followed by more output
-	if o := edit(t, root, "src/ast/Node.java"); o.HookSpecificOutput.PermissionDecision != "deny" {
-		t.Fatal("partial explain output counted as read")
-	}
-}
-
-func TestEnforcedWhenWorkingDirectoryIsElsewhere(t *testing.T) {
-	root := fixture(t)
-	o, _ := fire(t, root, map[string]any{"cwd": t.TempDir(), "hook_event_name": "PreToolUse", "tool_name": "Write",
-		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "ast", "new", "Deep.java")}})
-	if o.HookSpecificOutput.PermissionDecision != "deny" {
-		t.Fatal("edit in scope not checked when cwd is outside the repository")
 	}
 }

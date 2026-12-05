@@ -6,58 +6,75 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-
-	"github.com/kawasima/chroniclr/internal/corpus"
 )
 
-func root(t *testing.T) string {
+func stateDir(t *testing.T) string {
 	t.Helper()
-	r := t.TempDir()
-	os.Mkdir(filepath.Join(r, corpus.DirName), 0o755)
-	return r
+	d := t.TempDir()
+	t.Setenv("CHRONICLR_STATE_DIR", d)
+	return d
 }
 
-func load(t *testing.T, r, sid string) *State {
+func load(t *testing.T, sid string) *State {
 	t.Helper()
 	var got *State
-	if err := Update(r, sid, func(s *State) error { got = s; return nil }); err != nil {
+	if err := Update(sid, true, func(s *State) error { got = s; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got
 }
 
-func TestMarkAndEpoch(t *testing.T) {
-	r := root(t)
-	Update(r, "s1", func(s *State) error {
-		s.Mark("D-1", "h1", Explained)
-		s.Mark("D-1", "h1", Notified) // must not downgrade
+func TestExplainedNeedsEveryPageOfTheSameContent(t *testing.T) {
+	stateDir(t)
+	Update("s1", true, func(s *State) error {
+		s.Receive("D-1", "h1", 1, 2)
+		s.Notify("D-1", "h1") // must not lower what was received
 		return nil
 	})
-	s := load(t, r, "s1")
-	if !s.Explained("D-1", "h1") {
-		t.Fatal("explained was lost or downgraded")
+	s := load(t, "s1")
+	if s.Explained("D-1", "h1") {
+		t.Fatal("explained after one of two pages")
 	}
-	if s.Explained("D-1", "h2") {
-		t.Fatal("explained carried over to new content")
+	if got := s.MissingPages("D-1", "h1"); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("missing pages %v", got)
 	}
-	Update(r, "s1", func(s *State) error { s.NextEpoch(); return nil })
-	if s := load(t, r, "s1"); s.Notified("D-1", "h1") || s.Epoch != 1 {
+	Update("s1", true, func(s *State) error { s.Receive("D-1", "h2", 2, 2); return nil })
+	if load(t, "s1").Explained("D-1", "h2") {
+		t.Fatal("pages of different content were combined")
+	}
+	Update("s1", true, func(s *State) error { s.Receive("D-1", "h2", 1, 2); return nil })
+	if !load(t, "s1").Explained("D-1", "h2") {
+		t.Fatal("not explained after both pages")
+	}
+	Update("s1", true, func(s *State) error { s.NextEpoch(); return nil })
+	if s := load(t, "s1"); s.Notified("D-1", "h2") || s.Epoch != 1 {
 		t.Fatal("epoch reset did not forget deliveries")
 	}
-	if s := load(t, r, "s2"); len(s.Decisions) != 0 {
+	if s := load(t, "s2"); len(s.Decisions) != 0 {
 		t.Fatal("sessions share state")
 	}
 }
 
+func TestUpdateWithoutCreateLeavesUnknownSessionsAlone(t *testing.T) {
+	dir := stateDir(t)
+	called := false
+	if err := Update("s1", false, func(*State) error { called = true; return nil }); err != nil || called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("files created: %v", entries)
+	}
+}
+
 func TestConcurrentUpdatesAreNotLost(t *testing.T) {
-	r := root(t)
+	stateDir(t)
 	var wg sync.WaitGroup
 	for i := range 40 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := Update(r, "s1", func(s *State) error {
-				s.Mark(fmt.Sprintf("D-%d", i), "h", Notified)
+			if err := Update("s1", true, func(s *State) error {
+				s.Notify(fmt.Sprintf("D-%d", i), "h")
 				return nil
 			}); err != nil {
 				t.Error(err)
@@ -65,43 +82,17 @@ func TestConcurrentUpdatesAreNotLost(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n := len(load(t, r, "s1").Decisions); n != 40 {
+	if n := len(load(t, "s1").Decisions); n != 40 {
 		t.Fatalf("lost updates: %d of 40", n)
 	}
 }
 
 func TestRejectsUnsafeSessionID(t *testing.T) {
-	if err := Update(root(t), "../evil", func(*State) error { return nil }); err == nil {
+	dir := stateDir(t)
+	if err := Update("../evil", true, func(*State) error { return nil }); err == nil {
 		t.Fatal("accepted path traversal in session id")
 	}
-}
-
-func TestExclusiveLockSerializes(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "x.lock")
-	var mu sync.Mutex
-	inside, maxInside := 0, 0
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			unlock, err := lockExclusive(path)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			mu.Lock()
-			inside++
-			maxInside = max(maxInside, inside)
-			mu.Unlock()
-			mu.Lock()
-			inside--
-			mu.Unlock()
-			unlock()
-		}()
-	}
-	wg.Wait()
-	if maxInside != 1 {
-		t.Fatalf("%d holders at once", maxInside)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil.json")); err == nil {
+		t.Fatal("wrote outside the state directory")
 	}
 }

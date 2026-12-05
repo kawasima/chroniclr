@@ -56,16 +56,3 @@ func TestDeliberationRules(t *testing.T) {
 		}
 	}
 }
-
-func TestAssignLocalIDsKeepsExistingNumbers(t *testing.T) {
-	d := base()
-	d.Options = []Option{{Text: "a", Chosen: true}, {ID: "O1", Text: "b"}}
-	d.Claims = []Claim{claim(""), claim("C2")}
-	d.AssignLocalIDs()
-	if d.Options[0].ID != "O2" || d.Claims[0].ID != "C1" {
-		t.Fatalf("got options %v claims %s,%s", d.Options, d.Claims[0].ID, d.Claims[1].ID)
-	}
-	if err := d.Validate(); err != nil {
-		t.Fatal(err)
-	}
-}

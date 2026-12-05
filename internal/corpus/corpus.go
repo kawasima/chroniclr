@@ -41,21 +41,18 @@ type Corpus struct {
 	Withdrawals map[string]*decision.Withdrawal
 	Annotations map[string]*decision.Annotation
 	Reframings  map[string]*decision.Reframing
-	// Problems lists files that could not be loaded. Loading continues past them.
-	Problems []Problem
+	// Diagnostics lists every problem found while loading and checking the
+	// corpus, including files that could not be read. Loading continues past
+	// unreadable files; they are left out of the corpus.
+	Diagnostics []Diagnostic
 
+	loadProblems  []Diagnostic
+	lifecycle     map[string]string
 	supersededBy  map[string][]string
 	withdrawnBy   map[string][]string
 	annotationsOf map[string][]string
+	diagnosticsOf map[string][]Diagnostic
 }
-
-// Problem is a file that failed to load or validate.
-type Problem struct {
-	Path string
-	Err  error
-}
-
-func (p Problem) Error() string { return fmt.Sprintf("%s: %v", p.Path, p.Err) }
 
 // FindRoot walks up from start to the nearest directory containing .chroniclr.
 func FindRoot(start string) (string, error) {
@@ -98,19 +95,14 @@ func Load(root string) (*Corpus, error) {
 			return nil, err
 		}
 	}
-	c.index()
-	sort.Slice(c.Problems, func(i, j int) bool { return c.Problems[i].Path < c.Problems[j].Path })
+	c.project()
 	return c, nil
-}
-
-type record interface {
-	Validate() error
 }
 
 // loadKind reads every file of kind k into into, keyed by ID.
 func loadKind[T any, PT interface {
 	*T
-	record
+	Record
 }](c *Corpus, k decision.Kind, into map[string]PT) error {
 	paths, err := recordFiles(filepath.Join(c.Root, DirName, KindDir(k)))
 	if err != nil {
@@ -136,10 +128,7 @@ func loadKind[T any, PT interface {
 			for i := range next {
 				p := paths[i]
 				v := PT(new(T))
-				err := readRecord(p, v)
-				if err == nil {
-					err = v.Validate()
-				}
+				err := readRecord(p, k, v)
 				if err == nil {
 					err = checkFileID(p, idOf(v))
 				}
@@ -154,7 +143,11 @@ func loadKind[T any, PT interface {
 	wg.Wait()
 	for _, r := range results {
 		if r.err != nil {
-			c.Problems = append(c.Problems, Problem{r.path, r.err})
+			var subjects []string
+			if id := strings.TrimSuffix(filepath.Base(r.path), ".yaml"); id != "" {
+				subjects = []string{id}
+			}
+			c.loadProblems = append(c.loadProblems, Diagnostic{Severity: SeverityError, Code: "unreadable", Path: r.path, Subjects: subjects, Message: r.err.Error()})
 			continue
 		}
 		into[idOf(r.rec)] = r.rec
@@ -197,12 +190,16 @@ func recordFiles(dir string) ([]string, error) {
 	return out, nil
 }
 
-func readRecord(path string, v any) error {
+func readRecord(path string, k decision.Kind, v Record) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	return DecodeYAML(data, v)
+	g, err := ParseYAML(data)
+	if err != nil {
+		return err
+	}
+	return DecodeRecord(k, g, v)
 }
 
 func checkFileID(path, id string) error {

@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -26,11 +28,13 @@ func run(t *testing.T, dir, stdin string, env map[string]string, args ...string)
 }
 
 func TestRecordThenResolve(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if r := run(t, dir, "", nil, "init"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
-	in := `{"statement":"Keep separate types","force":"preferred","scope":{"include":["src/ast/**"]}}`
+	q := recordJSON(t, dir, `{"text":"How are nodes typed?"}`, "question", "record")
+	in := `{"question":"` + q + `","rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"Keep separate types","force":"preferred","scope":{"include":["src/ast/**"]}}`
 	r := run(t, dir, in, map[string]string{"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s1"}, "record", "--json")
 	if r.code != 0 {
 		t.Fatal(r.stderr)
@@ -55,18 +59,20 @@ func TestRecordThenResolve(t *testing.T) {
 }
 
 func TestRecordRejectsCallerSuppliedProvenance(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
-	in := `{"statement":"x","scope":{"include":["**"]},"recorded":{"at":"2020-01-01T00:00:00Z","by":"human:maintainer"}}`
+	in := `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]},"recorded":{"at":"2020-01-01T00:00:00Z","by":"human:maintainer"}}`
 	if r := run(t, dir, in, map[string]string{"CLAUDECODE": "1"}, "record"); r.code == 0 {
 		t.Fatal("record accepted caller-supplied recorded")
 	}
 }
 
 func TestRecordDefaultsToPrecedent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
-	run(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, nil, "record")
+	run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]}}`, nil, "record")
 	r := run(t, dir, "", nil, "resolve", "--path", "a.go")
 	if !strings.Contains(r.stdout, "[precedent]") {
 		t.Fatalf("force did not default to precedent: %s", r.stdout)
@@ -74,9 +80,10 @@ func TestRecordDefaultsToPrecedent(t *testing.T) {
 }
 
 func TestExplainEndsWithReceiptAndFailsWithout(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
-	r := run(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, nil, "record", "--json")
+	r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]}}`, nil, "record", "--json")
 	var created struct{ ID string }
 	json.Unmarshal([]byte(r.stdout), &created)
 
@@ -95,6 +102,7 @@ func TestExplainEndsWithReceiptAndFailsWithout(t *testing.T) {
 }
 
 func TestQuestionWithoutDecisionIsValid(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	r := run(t, dir, `{"text":"How should nodes represent resolution?"}`, nil, "question", "record", "--json")
@@ -104,32 +112,33 @@ func TestQuestionWithoutDecisionIsValid(t *testing.T) {
 	var q struct{ ID string }
 	json.Unmarshal([]byte(r.stdout), &q)
 	// A failed decision write leaves the question as an open question.
-	if r := run(t, dir, `{"question":"`+q.ID+`","statement":"","scope":{"include":["**"]}}`, nil, "record"); r.code == 0 {
+	if r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q.ID+`","statement":"","scope":{"include":["**"]}}`, nil, "record"); r.code == 0 {
 		t.Fatal("invalid decision accepted")
 	}
 	if r := run(t, dir, "", nil, "validate"); r.code != 0 || !strings.Contains(r.stdout, "1 questions, 0 decisions") {
 		t.Fatalf("validate: %+v", r)
 	}
-	if r := run(t, dir, `{"question":"Q-ZZZZZZZZZZZZ","statement":"x","scope":{"include":["**"]}}`, nil, "record"); r.code == 0 {
+	if r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"Q-ZZZZZZZZZZZZ","statement":"x","scope":{"include":["**"]}}`, nil, "record"); r.code == 0 {
 		t.Fatal("decision referencing a missing question accepted")
 	}
-	if r := run(t, dir, `{"question":"`+q.ID+`","statement":"x","scope":{"include":["**"]}}`, nil, "record"); r.code != 0 {
+	if r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q.ID+`","statement":"x","scope":{"include":["**"]}}`, nil, "record"); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 }
 
 func TestRecordFillsClaimRecorderFromEnvironment(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	agent := map[string]string{"CLAUDECODE": "1"}
-	in := `{"statement":"x","scope":{"include":["**"]},"claims":[{"text":"t","kind":"fact","provenance":{"assertedBy":"human:maintainer","extraction":"summary"}}]}`
+	in := `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]},"claims":[{"text":"t","kind":"fact","provenance":{"assertedBy":"human:maintainer","extraction":"summary"}}]}`
 	r := run(t, dir, in, agent, "record", "--json")
 	if r.code != 0 {
 		t.Fatal(r.stderr)
 	}
 	var created struct{ ID string }
 	json.Unmarshal([]byte(r.stdout), &created)
-	out := run(t, dir, "", nil, "explain", created.ID).stdout
+	out := run(t, dir, "", nil, "explain", created.ID, "--section", "claims").stdout
 	if !strings.Contains(out, "C1 [fact, unverified]") || !strings.Contains(out, "Asserted by human:maintainer, recorded by agent:claude-code (summary)") {
 		t.Fatalf("unexpected explain output:\n%s", out)
 	}
@@ -151,14 +160,15 @@ func recordJSON(t *testing.T, dir, in string, args ...string) string {
 }
 
 func TestSupersedeKeepsHistoryAndResolvesToSuccessor(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	q := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
-	old := recordJSON(t, dir, `{"question":"`+q+`","statement":"Two types","force":"preferred","scope":{"include":["src/**"]}}`, "record")
-	if r := run(t, dir, `{"question":"`+q+`","statement":"Rival","scope":{"include":["src/**"]}}`, nil, "record"); r.code == 0 {
+	old := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q+`","statement":"Two types","force":"preferred","scope":{"include":["src/**"]}}`, "record")
+	if r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q+`","statement":"Rival","scope":{"include":["src/**"]}}`, nil, "record"); r.code == 0 {
 		t.Fatal("second current decision for the same question accepted")
 	}
-	next := recordJSON(t, dir, `{"statement":"One generic type with a phase parameter","force":"preferred","scope":{"include":["src/**"]}}`, "supersede", old)
+	next := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"One generic type with a phase parameter","force":"preferred","scope":{"include":["src/**"]}}`, "supersede", old)
 
 	r := run(t, dir, "", nil, "resolve", "--path", "src/A.java", "--json")
 	if !strings.Contains(r.stdout, next) || strings.Contains(r.stdout, old) {
@@ -171,7 +181,7 @@ func TestSupersedeKeepsHistoryAndResolvesToSuccessor(t *testing.T) {
 	if out := run(t, dir, "", nil, "explain", next).stdout; !strings.Contains(out, "Question "+q) || !strings.Contains(out, "Supersedes: "+old) {
 		t.Fatalf("successor did not inherit the question or record supersedes:\n%s", out)
 	}
-	if r := run(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, nil, "supersede", old); r.code == 0 {
+	if r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]}}`, nil, "supersede", old); r.code == 0 {
 		t.Fatal("superseding a superseded decision accepted")
 	}
 	if r := run(t, dir, "", nil, "withdraw", next, "--reason", "Reverted"); r.code != 0 {
@@ -186,11 +196,12 @@ func TestSupersedeKeepsHistoryAndResolvesToSuccessor(t *testing.T) {
 }
 
 func TestReframeAndAnnotateShowInExplain(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	q1 := recordJSON(t, dir, `{"text":"How do we send updated data to system B?"}`, "question", "record")
 	q2 := recordJSON(t, dir, `{"text":"How does system B learn about changes?"}`, "question", "record")
-	d := recordJSON(t, dir, `{"question":"`+q1+`","statement":"Send IDs over SQS and let B read the shared database","scope":{"include":["sync/**"]},
+	d := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q1+`","statement":"Send IDs over SQS and let B read the shared database","scope":{"include":["sync/**"]},
 		"claims":[{"text":"Payloads exceed the SQS message size limit","kind":"fact","provenance":{"assertedBy":"human","extraction":"summary"}}]}`, "record")
 	recordJSON(t, dir, `{"from":"`+q1+`","to":"`+q2+`","relation":"broader","reason":"Sending updated data was one possible answer, not the goal."}`, "reframe")
 	recordJSON(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"refuted","text":"Only 2% of payloads exceed the limit.","provenance":{"assertedBy":"agent","source":"metrics:sync-sizes","extraction":"observation"}}`, "annotate")
@@ -199,8 +210,8 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 		q2 + " is broader than this question",
 		"Sending updated data was one possible answer",
 		"## Added after the decision",
-		"on claim C1 marks it refuted",
-		"Warning: claim C1 has been refuted",
+		"on claim C1, marking it refuted",
+		"Warning: claim C1 of " + d + " has been refuted",
 		"Status: current",
 	} {
 		if !strings.Contains(out, want) {
@@ -213,9 +224,10 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 }
 
 func TestRenderHasNoReceipt(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
-	id := recordJSON(t, dir, `{"statement":"x","scope":{"include":["**"]}}`, "record")
+	id := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"x","scope":{"include":["**"]}}`, "record")
 	r := run(t, dir, "", nil, "render")
 	if r.code != 0 || !strings.Contains(r.stdout, "# "+id) || strings.Contains(r.stdout, "Chroniclr-Explain-Receipt") {
 		t.Fatalf("render output: %+v", r)
@@ -223,9 +235,10 @@ func TestRenderHasNoReceipt(t *testing.T) {
 }
 
 func TestCommandsRefuseEmptyDecisionReferences(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
-	recordJSON(t, dir, `{"statement":"only one","scope":{"include":["**"]}}`, "record")
+	recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"only one","scope":{"include":["**"]}}`, "record")
 	if r := run(t, dir, "", nil, "withdraw", "", "--reason", "x"); r.code == 0 {
 		t.Fatal("withdraw with an empty id succeeded")
 	}
@@ -234,5 +247,128 @@ func TestCommandsRefuseEmptyDecisionReferences(t *testing.T) {
 	}
 	if r := run(t, dir, "", nil, "explain", ""); r.code == 0 {
 		t.Fatal("explain with an empty id succeeded")
+	}
+}
+
+const grounds = `"rationale":"r","reconsiderWhen":[{"text":"x"}],`
+
+// Review P1-2: every decision says why and when to revisit it, and a
+// binding decision names its question.
+func TestRecordRequiresGrounds(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	cases := map[string]string{
+		"no rationale":           `{"reconsiderWhen":[{"text":"x"}],"statement":"Use Redis","scope":{"include":["src/**"]}}`,
+		"no reconsider":          `{"rationale":"r","statement":"Use Redis","scope":{"include":["src/**"]}}`,
+		"required, no question":  `{` + grounds + `"statement":"Use Redis","force":"required","scope":{"include":["src/**"]}}`,
+		"preferred, no question": `{` + grounds + `"statement":"Use Redis","force":"preferred","scope":{"include":["src/**"]}}`,
+		"option without chosen":  `{` + grounds + `"statement":"Use Redis","scope":{"include":["src/**"]},"options":[{"text":"Redis","chosen":true},{"text":"Caffeine"}]}`,
+	}
+	for name, in := range cases {
+		if r := run(t, dir, in, nil, "record"); r.code == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if r := run(t, dir, "", nil, "validate"); !strings.Contains(r.stdout, "0 decisions") {
+		t.Fatalf("a rejected record was written: %s", r.stdout)
+	}
+}
+
+// Review P2-5.
+func TestRecordInputFollowsRecordRules(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	for name, in := range map[string]string{
+		"duplicate key":   `{` + grounds + `"statement":"Use Redis","statement":"Use Caffeine","scope":{"include":["src/**"]}}`,
+		"null":            `{` + grounds + `"statement":"Use Redis","question":null,"scope":{"include":["src/**"]}}`,
+		"capitalized key": `{` + grounds + `"Statement":"Use Redis","scope":{"include":["src/**"]}}`,
+		"unknown field":   `{` + grounds + `"statement":"Use Redis","severity":"high","scope":{"include":["src/**"]}}`,
+	} {
+		if r := run(t, dir, in, nil, "record"); r.code == 0 {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestRecordNumbersLocalIDsAfterGivenOnes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","scope":{"include":["**"]},
+		"options":[{"text":"a","chosen":true},{"id":"O1","text":"b","chosen":false}]}`, "record")
+	out := run(t, dir, "", nil, "explain", id).stdout
+	if !strings.Contains(out, "- O1 (rejected) b") || !strings.Contains(out, "- O2 (chosen) a") {
+		t.Fatalf("local ids:\n%s", out)
+	}
+}
+
+func TestExplainPagesAndSections(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	long := strings.Repeat("A long context sentence. ", 3000)
+	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
+	first := run(t, dir, "", nil, "explain", id)
+	if first.code != 0 || !strings.Contains(first.stdout, "Continued: run `chroniclr explain "+id+" --page 2`") || !strings.Contains(first.stdout, "page=1/") {
+		t.Fatalf("first page:\n%.400s", first.stdout)
+	}
+	if r := run(t, dir, "", nil, "explain", id, "--page", "2"); r.code != 0 || !strings.Contains(r.stdout, "page=2/") {
+		t.Fatalf("page 2: %s", r.stderr)
+	}
+	if r := run(t, dir, "", nil, "explain", id, "--page", "99"); r.code == 0 {
+		t.Fatal("page past the end accepted")
+	}
+	if r := run(t, dir, "", nil, "explain", id, "--section", "arguments"); r.code != 0 || strings.Contains(r.stdout, "Chroniclr-Explain-Receipt") {
+		t.Fatalf("section: %+v", r)
+	}
+}
+
+// Review P1-3: validate and resolve report the same inconsistencies.
+func TestConflictsAreReportedByValidateAndResolve(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	a := recordJSON(t, dir, `{`+grounds+`"statement":"Use Redis","scope":{"include":["src/**"]}}`, "record")
+	if r := run(t, dir, `{`+grounds+`"statement":"Do not use Redis","scope":{"include":["src/**"]},"relations":[{"type":"conflicts_with","target":"`+a+`"}]}`, nil, "record"); r.code == 0 {
+		t.Fatal("a decision in conflict with a current one was recorded")
+	}
+	// Records from another branch arrive by merge, not through chroniclr.
+	b := "D-0000000000B2"
+	os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", b+".yaml"), []byte(`id: `+b+`
+statement: Do not use Redis
+rationale: r
+force: precedent
+scope:
+  include:
+  - src/**
+reconsiderWhen:
+- text: x
+relations:
+- type: conflicts_with
+  target: `+a+`
+recorded:
+  at: '2026-12-05T00:00:00Z'
+  by: human
+`), 0o644)
+	if r := run(t, dir, "", nil, "validate"); r.code == 0 || !strings.Contains(r.stdout, "error: "+a+" and "+b+" are both current but conflict") && !strings.Contains(r.stdout, "error: "+b+" and "+a) {
+		t.Fatalf("validate: %+v", r)
+	}
+	r := run(t, dir, "", nil, "resolve", "--path", "src/x.go")
+	if !strings.Contains(r.stdout, "error:") || !strings.Contains(r.stdout, "conflict") {
+		t.Fatalf("resolve does not show the conflict:\n%s", r.stdout)
+	}
+}
+
+func TestAnnotateStoresTheFullDecisionID(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	d := recordJSON(t, dir, `{`+grounds+`"statement":"s","scope":{"include":["**"]}}`, "record")
+	a := recordJSON(t, dir, `{"target":{"decision":"`+d[:6]+`"},"text":"later","provenance":{"assertedBy":"agent","extraction":"observation"}}`, "annotate")
+	raw, _ := os.ReadFile(filepath.Join(dir, ".chroniclr", "annotations", a+".yaml"))
+	if !strings.Contains(string(raw), "decision: "+d) {
+		t.Fatalf("annotation stored:\n%s", raw)
 	}
 }

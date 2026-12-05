@@ -3,7 +3,6 @@ package cli
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,21 +88,6 @@ func loadCorpus(env Env) (*corpus.Corpus, error) {
 		return nil, err
 	}
 	return corpus.Load(root)
-}
-
-// readInput decodes one JSON value from stdin, rejecting unknown fields.
-func readInput(env Env, v any) error {
-	data, err := io.ReadAll(env.Stdin)
-	if err != nil {
-		return err
-	}
-	if len(strings.TrimSpace(string(data))) == 0 {
-		return errors.New("expected a JSON object on stdin")
-	}
-	if err := corpus.DecodeJSON(data, v); err != nil {
-		return fmt.Errorf("invalid input: %w", err)
-	}
-	return nil
 }
 
 // recorded fills provenance of the write from the environment, never from input,

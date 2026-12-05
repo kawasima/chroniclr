@@ -1,6 +1,9 @@
 id: D-0ACCEPT00042
 question: Q-0ACCEPT00001
 statement: Keep separate types for pre-analysis and post-analysis nodes.
+rationale: |-
+  Separate types probably keep the analysis phases apart. Nobody has
+  confirmed why they were split.
 force: preferred
 scope:
   include:

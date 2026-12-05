@@ -1,6 +1,10 @@
 id: D-7K3F9Q2M8X4C
 question: Q-2H8M1C0Q4V7A
 statement: Keep separate types for pre-analysis and post-analysis nodes.
+rationale: |-
+  Post-analysis code must never see an unresolved reference. With two types
+  the compiler enforces that; with one type and a flag it was violated in
+  practice.
 force: preferred
 scope:
   include:

@@ -1,20 +1,25 @@
 package query
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 )
 
-// Challenge collects what an agent needs to question a decision: claims that
-// are not settled, the questions above the one it answers, the options it
-// turned down, the criteria and their weight, the conditions it named for
-// revisiting it, and the decisions it rests on. It generates no arguments of
-// its own and ranks nothing; judging is left to the reader.
+// Challenge collects what an agent needs to question a decision: every
+// claim it rests on with what to watch for in each, the questions around
+// the one it answers, the options it turned down, the criteria and their
+// weight, the conditions it named for revisiting it, the decisions it rests
+// on, and what was learned later. Chroniclr does not judge the grounds; it
+// makes sure the reader has everything needed to judge them.
 type Challenge struct {
 	Decision       *decision.Decision         `json:"decision"`
 	Status         corpus.Status              `json:"status"`
-	OpenClaims     []OpenClaim                `json:"openClaims"`
-	Questions      []QuestionLink             `json:"questions"`
+	Diagnostics    []corpus.Diagnostic        `json:"diagnostics,omitempty"`
+	Claims         []ClaimReview              `json:"claims"`
+	Questions      *QuestionContext           `json:"questions,omitempty"`
 	Rejected       []RejectedOption           `json:"rejected"`
 	Criteria       []decision.Criterion       `json:"criteria"`
 	ReconsiderWhen []decision.Reconsideration `json:"reconsiderWhen"`
@@ -22,23 +27,30 @@ type Challenge struct {
 	Annotations    []*decision.Annotation     `json:"annotations"`
 }
 
-// OpenClaim is a claim whose truth is not settled, with what depends on it.
-type OpenClaim struct {
-	Claim       decision.Claim             `json:"claim"`
-	Why         []string                   `json:"why"`
-	Assessments []corpus.ClaimAssessment   `json:"assessments,omitempty"`
-	Supports    []decision.Argument        `json:"supports,omitempty"`
-	Reconsider  []decision.Reconsideration `json:"reconsider,omitempty"`
+// ClaimReview is one claim with its verdicts, what depends on it, and the
+// properties of its status and provenance a reader should weigh.
+type ClaimReview struct {
+	Claim      decision.Claim             `json:"claim"`
+	Verdicts   corpus.Verdicts            `json:"verdicts"`
+	Notes      []string                   `json:"notes"`
+	Supports   []decision.Argument        `json:"supports,omitempty"`
+	Reconsider []decision.Reconsideration `json:"reconsider,omitempty"`
 }
 
-// QuestionLink is the decision's own question or one reached by following reframings.
-type QuestionLink struct {
-	Question *decision.Question `json:"question"`
-	// Via is the chain of reframing IDs from the decision's question; empty for the question itself.
-	Via []string `json:"via,omitempty"`
-	// Relation of this question to the decision's question: self, broader, narrower or related.
-	Relation string   `json:"relation"`
-	Current  []string `json:"current,omitempty"` // current decisions answering it
+// QuestionContext places the decision's question among the others.
+type QuestionContext struct {
+	Self     *decision.Question `json:"self"`
+	Current  []string           `json:"current"`
+	Broader  []LinkedQuestion   `json:"broader"`
+	Narrower []LinkedQuestion   `json:"narrower"`
+	Related  []LinkedQuestion   `json:"related"`
+}
+
+// LinkedQuestion is a question reached through reframings, with the current
+// decisions answering it.
+type LinkedQuestion struct {
+	corpus.QuestionLink
+	Current []string `json:"current"`
 }
 
 // RejectedOption is an option the decision turned down, with its arguments.
@@ -49,10 +61,10 @@ type RejectedOption struct {
 
 // Foundation is a decision this one is based on, refines or requires.
 type Foundation struct {
-	Type      string             `json:"type"`
-	Decision  *decision.Decision `json:"decision"`
-	Lifecycle string             `json:"lifecycle"`
-	Warnings  []string           `json:"warnings,omitempty"`
+	Type        string              `json:"type"`
+	Decision    *decision.Decision  `json:"decision"`
+	Lifecycle   string              `json:"lifecycle"`
+	Diagnostics []corpus.Diagnostic `json:"diagnostics,omitempty"`
 }
 
 // ChallengeDecision gathers the challenge for the decision named by ref.
@@ -61,28 +73,38 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 	if err != nil {
 		return nil, err
 	}
-	ch := &Challenge{Decision: d, Status: c.Status(d.ID), Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID)}
+	ch := &Challenge{
+		Decision: d, Status: c.Status(d.ID), Diagnostics: c.DiagnosticsOf(d.ID),
+		Claims: []ClaimReview{}, Rejected: []RejectedOption{}, Foundations: []Foundation{},
+		Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID),
+	}
 	for _, cl := range d.Claims {
 		v := c.Verdicts(d.ID, cl)
-		why := doubts(cl, v)
-		if len(why) == 0 {
-			continue
-		}
-		oc := OpenClaim{Claim: cl, Why: why, Assessments: v.Assessments}
+		r := ClaimReview{Claim: cl, Verdicts: v, Notes: ClaimNotes(cl, v)}
 		for _, a := range d.Arguments {
-			if contains(a.Claims, cl.ID) {
-				oc.Supports = append(oc.Supports, a)
+			if slices.Contains(a.Claims, cl.ID) {
+				r.Supports = append(r.Supports, a)
 			}
 		}
-		for _, r := range d.ReconsiderWhen {
-			if contains(r.Claims, cl.ID) {
-				oc.Reconsider = append(oc.Reconsider, r)
+		for _, rc := range d.ReconsiderWhen {
+			if slices.Contains(rc.Claims, cl.ID) {
+				r.Reconsider = append(r.Reconsider, rc)
 			}
 		}
-		ch.OpenClaims = append(ch.OpenClaims, oc)
+		ch.Claims = append(ch.Claims, r)
 	}
 	if q := c.Questions[d.Question]; q != nil {
-		ch.Questions = questionGraph(c, q)
+		link := func(ls []corpus.QuestionLink) []LinkedQuestion {
+			out := []LinkedQuestion{}
+			for _, l := range ls {
+				out = append(out, LinkedQuestion{QuestionLink: l, Current: c.CurrentFor(l.Question.ID)})
+			}
+			return out
+		}
+		ch.Questions = &QuestionContext{
+			Self: q, Current: c.CurrentFor(q.ID),
+			Broader: link(c.Ancestors(q.ID)), Narrower: link(c.Descendants(q.ID)), Related: link(c.Related(q.ID)),
+		}
 	}
 	for _, o := range d.Options {
 		if o.Chosen {
@@ -101,90 +123,55 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 			continue
 		}
 		if t := c.Decisions[r.Target]; t != nil {
-			st := c.Status(t.ID)
-			ch.Foundations = append(ch.Foundations, Foundation{Type: r.Type, Decision: t, Lifecycle: st.Lifecycle, Warnings: st.Warnings})
+			ch.Foundations = append(ch.Foundations, Foundation{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle, Diagnostics: c.DiagnosticsOf(t.ID)})
 		}
 	}
 	return ch, nil
 }
 
-// doubts lists why a claim is open to question. A confirmed fact asserted
-// and observed directly has none.
-func doubts(cl decision.Claim, v corpus.Verdicts) []string {
-	var why []string
+// ClaimNotes lists what a reader should weigh before relying on a claim:
+// facts about its verdicts and provenance, never a judgment of its truth.
+func ClaimNotes(cl decision.Claim, v corpus.Verdicts) []string {
+	var notes []string
+	p := cl.Provenance
 	switch {
 	case v.Conflicting():
-		why = append(why, "verdicts disagree: both confirmed and refuted")
+		notes = append(notes, "verdicts disagree: it has been both confirmed and refuted")
 	case v.Has("refuted"):
-		why = append(why, "refuted")
+		notes = append(notes, "refuted")
 	case v.Has("unverified"):
-		why = append(why, "unverified")
+		notes = append(notes, "not verified")
 	}
 	if cl.Assumed {
-		why = append(why, "the decision went ahead assuming it")
+		notes = append(notes, "the decision went ahead assuming it")
 	}
 	if cl.Kind == "assumption" {
-		why = append(why, "recorded as an assumption")
+		notes = append(notes, "recorded as an assumption")
 	}
-	if cl.Provenance.Extraction == "inference" {
-		why = append(why, "inferred by "+cl.Provenance.AssertedBy+", not stated by a source")
+	if strings.HasPrefix(p.AssertedBy, "human") && cl.Kind == "fact" && v.Has("confirmed") && p.Extraction != "observation" {
+		notes = append(notes, "a person's statement of fact; being confirmed here does not mean it was checked independently")
 	}
-	if cl.Provenance.Source == "" && cl.Provenance.Extraction != "observation" {
-		why = append(why, "no source given")
-	}
-	return why
-}
-
-// questionGraph walks reframings out from q, breadth first, in ID order.
-func questionGraph(c *corpus.Corpus, q *decision.Question) []QuestionLink {
-	out := []QuestionLink{{Question: q, Relation: "self", Current: c.CurrentFor(q.ID)}}
-	seen := map[string]bool{q.ID: true}
-	type item struct {
-		id       string
-		via      []string
-		relation string
-	}
-	queue := []item{{id: q.ID, relation: "self"}}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, r := range c.ReframingsOf(cur.id) {
-			other, rel := r.To, r.Relation
-			if r.To == cur.id {
-				other, rel = r.From, invert(r.Relation)
-			}
-			if seen[other] || c.Questions[other] == nil {
-				continue
-			}
-			seen[other] = true
-			// Direction relative to the decision's question: keep the first
-			// hop's direction unless the walk turns around.
-			if cur.relation != "self" && cur.relation != rel {
-				rel = "related"
-			}
-			via := append(append([]string{}, cur.via...), r.ID)
-			out = append(out, QuestionLink{Question: c.Questions[other], Via: via, Relation: rel, Current: c.CurrentFor(other)})
-			queue = append(queue, item{id: other, via: via, relation: rel})
+	if p.AssertedBy != p.RecordedBy {
+		switch p.Extraction {
+		case "summary":
+			notes = append(notes, p.RecordedBy+" summarized what "+p.AssertedBy+" said; compare with the source")
+		case "inference":
+			notes = append(notes, p.RecordedBy+" inferred it; "+p.AssertedBy+" did not state it")
 		}
+	} else if p.Extraction == "inference" {
+		notes = append(notes, "inferred by "+p.AssertedBy+"; no source states it")
 	}
-	return out
+	if p.Source == "" && p.Extraction != "observation" {
+		notes = append(notes, "no source given")
+	}
+	if p.Source != "" && p.Revision == "" && mutableSource(p.Source) {
+		notes = append(notes, "the source can change and no revision was recorded; it may no longer read as it did")
+	}
+	return notes
 }
 
-func invert(rel string) string {
-	switch rel {
-	case "broader":
-		return "narrower"
-	case "narrower":
-		return "broader"
-	}
-	return rel
-}
-
-func contains(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
+// mutableSource reports whether a source refers to something that changes
+// in place, such as a file in the working tree.
+func mutableSource(src string) bool {
+	return strings.HasPrefix(src, "code:") || strings.HasPrefix(src, "config:") || strings.HasPrefix(src, "doc:")
 }

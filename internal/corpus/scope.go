@@ -2,6 +2,7 @@ package corpus
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -25,20 +26,40 @@ func MatchScope(s decision.Scope, rel string) (string, bool) {
 	return "", false
 }
 
-// RelPath turns path (absolute, or relative to the working directory) into a
-// slash-separated path relative to root. Symlinks are resolved on both sides.
-// It reports false when the path is outside root.
-func RelPath(root, path string) (string, bool) {
+// RelPaths returns the slash-separated paths of path relative to root: the
+// path as written and the path with symlinks resolved, without duplicates.
+// A symlink in the repository that points outside it is still the
+// repository path it was written as, and a path outside the repository that
+// resolves into it is the repository path it resolves to. It returns nothing
+// when neither form is inside root.
+func RelPaths(root, path string) []string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", false
+		return nil
 	}
+	roots := []string{filepath.Clean(root)}
 	if r, err := filepath.EvalSymlinks(root); err == nil {
-		root = r
+		roots = append(roots, r)
 	}
+	candidates := []string{abs}
 	if r, err := evalExisting(abs); err == nil {
-		abs = r
+		candidates = append(candidates, r)
 	}
+	var out []string
+	for _, p := range candidates {
+		for _, r := range roots {
+			if rel, ok := within(r, p); ok && !slices.Contains(out, rel) {
+				out = append(out, rel)
+			}
+		}
+	}
+	return out
+}
+
+// InCorpusDir reports whether a repository-relative path is inside .chroniclr/.
+func InCorpusDir(rel string) bool { return rel == DirName || strings.HasPrefix(rel, DirName+"/") }
+
+func within(root, abs string) (string, bool) {
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false

@@ -20,7 +20,7 @@ Criteria (`K1`), options (`O1`) and claims (`C1`) inside a decision have IDs tha
 
 ## File format
 
-Records are YAML restricted to the JSON data model:
+Records are YAML restricted to the JSON data model. The same rules apply to JSON given to the CLI as input:
 
 - one document per file
 - mapping keys are strings, and a key appears once per mapping
@@ -43,18 +43,20 @@ Deterministic projection. The derived state depends only on the contents of the 
 
 Explicit conflict. Contradictions are reported, never resolved implicitly. In particular, no rule prefers a record because it is newer.
 
+Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if the corpus with it has an error the corpus without it does not have. Errors that are already there do not block records that do not add to them.
+
 The CLI upholds immutability and atomic creation. Nothing stops a person or an agent from editing the files directly; `validate`, review and CI are the safeguards there.
 
 ## Decisions
 
-`statement` is what was chosen. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
+`statement` is what was chosen and `rationale` why, in a few sentences. Both are required, as are `scope` and `reconsiderWhen`. A `required` or `preferred` decision must name its `question`. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
 
 - `criteria` are the axes the options were judged on, with the `priority` each had at the time. A change in priorities can change the right answer even when facts and options are unchanged, which is why the weights are part of the record.
-- `options` are the answers considered. Exactly one is `chosen` when options are recorded. A rejected option may say why in `rejectedBecause`.
+- `options` are the answers considered. Every option states `chosen`, and exactly one is `true`. A rejected option may say why in `rejectedBecause`.
 - `arguments` are reasons for (`pro`) or against (`con`) an option, optionally with respect to a criterion, resting on claims.
 - `claims` are the statements the arguments rest on. See below.
 - `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly.
-- `reconsiderWhen` states what would justify revisiting the decision. It is what keeps a recorded decision revisable rather than fixed.
+- `reconsiderWhen` states what would justify revisiting the decision, with at least one condition. It is what keeps a recorded decision revisable rather than fixed.
 - `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual.
 
 A decision answers at most one question. A decision without a question is allowed; it answers a question that was never written down.
@@ -84,6 +86,8 @@ A claim is one statement that can be checked, confirmed or refuted on its own. A
 - `assumed`: the decision went ahead treating the claim as true without having verified it. Not knowing (status `unverified`) and choosing to proceed anyway (`assumed: true`) are recorded separately.
 - `verifyBy`: what would settle the claim.
 - `provenance.source`: where the claim comes from, such as `code:path`, `git:<commit>`, `github:issue:123#comment-456` or a URL.
+- `provenance.revision`: the version of the source that was read, such as `git:<commit>`. Code, configuration and documents change, so a claim about them without a revision cannot be checked later against what the recorder saw.
+- `provenance.excerpt`: the words of the source that the claim rests on.
 - `provenance.assertedBy`: who made the claim. `provenance.recordedBy`: who wrote it into the corpus. The recorder is filled in by the tool from the environment and cannot be supplied as input.
 - `provenance.extraction`: `quote` (verbatim), `summary` (the recorder's paraphrase), `inference` (the recorder's conclusion, not stated by the source) or `observation` (read directly from code, configuration or measurement). An observation and an interpretation of it are separate claims: that `pom.xml` sets release 8 is an observation; that Java 8 compatibility is required is an inference from it.
 
@@ -108,9 +112,11 @@ A decision's lifecycle is derived:
 2. otherwise `superseded` if any decision lists it in `supersedes`;
 3. otherwise `current`.
 
+Only a supersession between decisions outside a common cycle counts. If decisions supersede each other in a cycle, none of them is superseded by another member of the cycle: they stay current and the cycle is reported as an error, so no decision disappears from what applies to the code because of it.
+
 A superseded decision stays superseded when its successor is withdrawn. Returning to an earlier answer is a new decision that says so.
 
-A decision may supersede several decisions. That is how a fork is merged: when parallel branches each supersede the same decision, the predecessor has two current successors, which `validate` reports until one decision supersedes both.
+A decision may supersede several decisions. That is how a fork is merged: when parallel branches each supersede the same decision, the predecessor has two current successors (the current decisions reached by following supersession forward, past superseded and withdrawn ones), which `validate` reports until one decision supersedes both.
 
 Only current decisions apply to code. Superseded and withdrawn decisions remain readable as history.
 
@@ -122,33 +128,41 @@ A question holds only the problem's identity and background. The options and cri
 
 A question with no current decision is an open question. That is a normal state, not an error.
 
-A reframing relates `from` to `to` with `relation`: `broader` means `to` is broader than `from`, `narrower` the opposite, `related` neither. Reframing adds structure; it changes no question and no decision, and it does not withdraw decisions on the narrower question. Recording when and why a problem was seen differently is part of the context later readers need.
+A reframing relates `from` to `to` with `relation`: `broader` means `to` is broader than `from`, `narrower` the opposite, `related` neither. The `broader` and `narrower` reframings together form a hierarchy: the parent of a question is the broader one, whichever way the reframing was written. Ancestors and descendants follow the hierarchy transitively. `related` is never followed further: a question related to a related question is not related, and a question that is both related and an ancestor is listed as an ancestor. A cycle in the hierarchy is an error. Reframing adds structure; it changes no question and no decision, and it does not withdraw decisions on the narrower question. Recording when and why a problem was seen differently is part of the context later readers need.
 
 ## Validation
 
-`validate` reports, in this order:
+Loading a corpus computes the lifecycle of every decision together with a list of diagnostics. Each diagnostic has a severity, a code, the records it concerns and a message. `validate` prints them all and fails if any is an error; `resolve`, `explain`, `challenge` and the hooks show the ones that concern the decisions they show.
 
-1. Files that cannot be read: YAML outside the allowed subset, unknown fields, wrong types.
-2. Rules within one record: ID format, enumerations, exactly one chosen option, arguments and reconsider conditions that refer to criteria, options or claims the decision does not have, a decision that relates to or supersedes itself.
-3. Rules across records:
-   - references to missing questions, decisions or claims;
-   - `based_on`/`refines` cycles and `supersedes` cycles;
-   - a decision with more than one current successor (a fork);
-   - more than one current decision answering the same question;
-   - two current decisions that `conflicts_with` each other.
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `unreadable` | error | The file is outside the YAML subset, fails the schema, or breaks a rule within the record, such as exactly one chosen option or an argument naming a claim the decision does not have. |
+| `missing-reference` | error | A record names a question, decision or claim that does not exist. |
+| `supersedes-cycle` | error | Decisions supersede each other in a cycle. |
+| `derivation-cycle` | error | `based_on` and `refines` form a cycle. |
+| `question-cycle` | error | The question hierarchy has a cycle. |
+| `fork` | error | A decision has more than one current successor. |
+| `competing-answers` | error | More than one current decision answers the same question. |
+| `conflict` | error | Two current decisions `conflicts_with` each other. |
+| `requirement-lapsed` | warning | A current decision `requires` one that is no longer current. |
+| `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current. |
+| `claim-refuted` | warning | A claim has been refuted. |
+| `claim-conflict` | warning | A claim has both confirming and refuting verdicts. |
 
-Hooks keep working when some files cannot be loaded. They skip those files and tell the agent once per context.
+A file that cannot be read is left out, and everything else is still loaded. The hooks keep working in that case and tell the agent the number of problems once per root per context.
 
 ## Delivery to agents
 
-`explain` prints a decision and everything shown with it: its question and reframings, its lifecycle and warnings, successors, related decisions and annotations. The output ends with a receipt line:
+`explain` prints a decision and everything shown with it: its question and reframings, its lifecycle and diagnostics, why it was withdrawn, successors, related decisions and annotations. Arguments, claims and annotations are listed in short form; `explain --section arguments|claims|annotations` prints them in full.
+
+The explanation is printed in pages of at most 16 KiB. Each page ends with a receipt line:
 
 ```
-Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<hex>
+Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<content> page=1/2 payload=sha256:<page>
 ```
 
-The hash covers the canonical JSON of everything `explain` shows. A new annotation, reframing, withdrawal or successor therefore changes it.
+`sha256:<content>` covers the canonical JSON of everything `explain` shows, so a new annotation, reframing, withdrawal or successor changes it. `payload` covers the text of the page above the receipt line, with trailing whitespace removed. A page counts as received only if the receipt is the last line of the output and the payload hash matches the text before it, so output that was cut short, filtered, combined with other output or redirected carries no receipt. A receipt line inside a record's text is not the last line. A page that is not the last one says how to get the next.
 
-The Claude Code hooks keep per-session state in `.chroniclr/.local/sessions/`. A decision counts as read in a session only after a successful Bash call in that session prints exactly one `explain` output and nothing else: the first line is the decision's heading and the last line its receipt for the current hash. Output that was cut short, filtered, combined with other output, redirected or never produced carries no receipt, and a receipt line inside a record's text is not the last line. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked.
+The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR` or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once every page of its current content has been received. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked. The hooks find the corpus from the path of the file being read or edited, not from the working directory. Session state not used for 30 days is removed.
 
 A turn starts at `UserPromptSubmit`. If a turn edited a file outside `.chroniclr/`, the first `Stop` of that turn is blocked once with a request to record what was decided, and later `Stop`s in the turn pass.

@@ -2,14 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/kawasima/chroniclr/spec/decision.schema.json",
   "title": "Chroniclr decision",
-  "description": "An immutable snapshot of an answer to a question and the deliberation behind it. Stored as .chroniclr/decisions/<id>.yaml.",
+  "description": "An immutable snapshot of an answer to a question and the deliberation behind it. Stored as .chroniclr/decisions/<id>.yaml. Every decision states why it was chosen and what would justify revisiting it; a decision that binds later work (required or preferred) also names the question it answers.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "id",
     "statement",
+    "rationale",
     "force",
     "scope",
+    "reconsiderWhen",
     "recorded"
   ],
   "properties": {
@@ -24,6 +26,12 @@
       "type": "string",
       "minLength": 1,
       "pattern": "\\S"
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Why the chosen answer was chosen, in prose. Arguments and claims may give the reasoning in structure as well."
     },
     "force": {
       "enum": [
@@ -202,7 +210,9 @@
             }
           }
         }
-      }
+      },
+      "minItems": 1,
+      "description": "What would have to change for this decision to be wrong. At least one condition is required: a decision that cannot say when it should be revisited cannot be revised deliberately."
     },
     "relations": {
       "type": "array",
@@ -350,8 +360,42 @@
             "inference",
             "observation"
           ]
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "The version of the source that was read, such as git:<commit>, when the source can change."
+        },
+        "excerpt": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "The part of the source the claim was taken from, as it read at the time."
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "force": {
+            "enum": [
+              "required",
+              "preferred"
+            ]
+          }
+        },
+        "required": [
+          "force"
+        ]
+      },
+      "then": {
+        "required": [
+          "question"
+        ]
+      }
+    }
+  ]
 }

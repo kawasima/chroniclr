@@ -4,7 +4,6 @@ package query
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -14,6 +13,8 @@ import (
 type Match struct {
 	Decision  *decision.Decision
 	MatchedBy string // the include pattern that matched
+	// Diagnostics are the corpus problems that concern the decision.
+	Diagnostics []corpus.Diagnostic
 }
 
 var forceRank = map[decision.Force]int{
@@ -22,20 +23,24 @@ var forceRank = map[decision.Force]int{
 	decision.ForcePrecedent: 2,
 }
 
-// Resolve returns the current decisions whose scope covers rel, strongest
-// force first, then by ID. Superseded and withdrawn decisions are history:
-// explain still shows them, but they no longer apply.
-func Resolve(c *corpus.Corpus, rel string) []Match {
-	if strings.HasPrefix(rel, corpus.DirName+"/") {
-		return nil // the corpus is never in scope of the decisions it holds
-	}
+// Resolve returns the current decisions whose scope covers any of rels (the
+// forms of one path, see corpus.RelPaths), strongest force first, then by
+// ID. Superseded and withdrawn decisions are history: explain still shows
+// them, but they no longer apply. Files under .chroniclr/ are never in scope.
+func Resolve(c *corpus.Corpus, rels ...string) []Match {
 	var out []Match
 	for _, d := range c.Decisions {
 		if c.Status(d.ID).Lifecycle != corpus.Current {
 			continue
 		}
-		if p, ok := corpus.MatchScope(d.Scope, rel); ok {
-			out = append(out, Match{Decision: d, MatchedBy: p})
+		for _, rel := range rels {
+			if corpus.InCorpusDir(rel) {
+				return nil
+			}
+			if p, ok := corpus.MatchScope(d.Scope, rel); ok {
+				out = append(out, Match{Decision: d, MatchedBy: p, Diagnostics: c.DiagnosticsOf(d.ID)})
+				break
+			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

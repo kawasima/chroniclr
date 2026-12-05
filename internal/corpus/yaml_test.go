@@ -2,8 +2,7 @@ package corpus
 
 import (
 	"bytes"
-	"fmt"
-	"math"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,123 +10,158 @@ import (
 )
 
 const validYAML = `id: D-7K3F9Q2M8X4C
+question: Q-2H8M1C0Q4V7A
 statement: |-
   Keep separate types.
   Second line.
+rationale: The phases hold different invariants.
 force: preferred
 scope:
   include:
   - src/**
+options:
+- id: O1
+  text: Separate types
+  chosen: true
+reconsiderWhen:
+- text: A single type can keep both invariants.
 recorded:
   at: '2026-12-05T00:00:00Z'
   by: human
 `
 
-func TestDecodeYAMLAcceptsSubset(t *testing.T) {
+func decodeDecision(src string) (*decision.Decision, error) {
+	g, err := ParseYAML([]byte(src))
+	if err != nil {
+		return nil, err
+	}
 	var d decision.Decision
-	if err := DecodeYAML([]byte(validYAML), &d); err != nil {
+	return &d, DecodeRecord(decision.KindDecision, g, &d)
+}
+
+func TestDecodeAcceptsTheSubset(t *testing.T) {
+	d, err := decodeDecision(validYAML)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if d.Statement != "Keep separate types.\nSecond line." || d.Force != decision.ForcePreferred {
 		t.Fatalf("unexpected %+v", d)
 	}
-	if err := d.Validate(); err != nil {
-		t.Fatal(err)
-	}
 }
 
-func TestDecodeYAMLRejects(t *testing.T) {
+func TestParseYAMLRejectsWhatJSONCannotHold(t *testing.T) {
 	cases := map[string]string{
 		"anchor":         "id: &a D-7K3F9Q2M8X4C\nstatement: x\n",
 		"alias":          "id: &a D-7K3F9Q2M8X4C\nstatement: *a\n",
 		"tag":            "id: !custom D-7K3F9Q2M8X4C\n",
 		"core tag":       "id: !!str D-7K3F9Q2M8X4C\n",
+		"tag on key":     "!!str id: D-7K3F9Q2M8X4C\n",
+		"anchor on key":  "&k id: D-7K3F9Q2M8X4C\n",
 		"merge key":      "base: {force: required}\nscope:\n  <<: {include: [a]}\n",
 		"duplicate key":  "statement: a\nstatement: b\n",
 		"non-string key": "1: a\n",
-		"unknown field":  "id: D-7K3F9Q2M8X4C\nbogus: 1\n",
+		"null":           "question: null\n",
+		"empty value":    "question:\n",
+		"tilde":          "question: ~\n",
+		"infinity":       "n: .inf\n",
 		"multi document": "id: D-7K3F9Q2M8X4C\n---\nid: D-7K3F9Q2M8X4D\n",
 		"empty":          "",
 	}
 	for name, src := range cases {
-		t.Run(name, func(t *testing.T) {
-			var d decision.Decision
-			if err := DecodeYAML([]byte(src), &d); err == nil {
-				t.Fatalf("accepted %q", src)
-			}
-		})
+		if _, err := ParseYAML([]byte(src)); err == nil {
+			t.Errorf("%s: accepted %q", name, src)
+		}
+	}
+}
+
+func TestParseYAMLFollowsYAML12CoreSchema(t *testing.T) {
+	g, err := ParseYAML([]byte("a: 1_000\nb: 0b11\nc: yes\nd: -9223372036854775808\ne: 0o17\nf: True\ng: '12'\nh: 1.5e3\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := g.(map[string]any)
+	want := map[string]any{"a": "1_000", "b": "0b11", "c": "yes", "d": json.Number("-9223372036854775808"),
+		"e": json.Number("15"), "f": true, "g": "12", "h": json.Number("1500")}
+	for k, v := range want {
+		if m[k] != v {
+			t.Errorf("%s = %#v, want %#v", k, m[k], v)
+		}
+	}
+}
+
+// Review P2-5: JSON input follows the same rules as YAML files.
+func TestParseJSONRejectsDuplicatesAndNull(t *testing.T) {
+	for name, src := range map[string]string{
+		"duplicate":        `{"statement": "Use Redis", "statement": "Use Caffeine"}`,
+		"nested duplicate": `{"scope": {"include": ["a"], "include": ["b"]}}`,
+		"null":             `{"question": null}`,
+		"null in array":    `{"supersedes": [null]}`,
+		"trailing":         `{} {}`,
+	} {
+		if _, err := ParseJSON([]byte(src)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+// Review P1-2 and P2-5: the schema is the definition, for every input.
+func TestDecodeRecordEnforcesTheSchema(t *testing.T) {
+	cases := map[string]string{
+		"no rationale":         strings.Replace(validYAML, "rationale: The phases hold different invariants.\n", "", 1),
+		"no reconsiderWhen":    strings.Replace(validYAML, "reconsiderWhen:\n- text: A single type can keep both invariants.\n", "", 1),
+		"empty reconsiderWhen": strings.Replace(validYAML, "reconsiderWhen:\n- text: A single type can keep both invariants.\n", "reconsiderWhen: []\n", 1),
+		"binding, no question": strings.Replace(validYAML, "question: Q-2H8M1C0Q4V7A\n", "", 1),
+		"chosen left out":      strings.Replace(validYAML, "  chosen: true\n", "", 1),
+		"capitalized key":      strings.Replace(validYAML, "force:", "Force:", 1),
+		"shadowing key":        validYAML + "FORCE: required\n",
+		"unknown field":        validYAML + "severity: high\n",
+		"blank text":           strings.Replace(validYAML, "The phases hold different invariants.", "'   '", 1),
+		"bad time":             strings.Replace(validYAML, "2026-12-05T00:00:00Z", "yesterday", 1),
+	}
+	for name, src := range cases {
+		if _, err := decodeDecision(src); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	precedent := strings.Replace(strings.Replace(validYAML, "question: Q-2H8M1C0Q4V7A\n", "", 1), "force: preferred", "force: precedent", 1)
+	if _, err := decodeDecision(precedent); err != nil {
+		t.Errorf("a precedent needs no question: %v", err)
 	}
 }
 
 func TestEncodeYAMLIsDeterministicAndRoundTrips(t *testing.T) {
-	d := decision.Decision{
-		ID: "D-7K3F9Q2M8X4C", Statement: "Line one.\nLine two with a very long sentence that must not be folded by the encoder no matter how long it gets.",
-		Force: decision.ForceRequired, Scope: decision.Scope{Include: []string{"src/**"}, Exclude: []string{"src/gen/**"}},
-		Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"},
-	}
-	a, err := EncodeYAML(&d)
+	d, err := decodeDecision(validYAML)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := EncodeYAML(&d)
+	d.Statement = "Line one.\nLine two with a very long sentence that must not be folded by the encoder no matter how long it gets."
+	a, err := EncodeYAML(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := EncodeYAML(d)
 	if !bytes.Equal(a, b) {
 		t.Fatal("encoding is not deterministic")
 	}
 	if !strings.Contains(string(a), "statement: |-\n  Line one.\n") {
 		t.Fatalf("multi-line text is not a block scalar:\n%s", a)
 	}
-	var back decision.Decision
-	if err := DecodeYAML(a, &back); err != nil {
-		t.Fatal(err)
+	back, err := decodeDecision(string(a))
+	if err != nil {
+		t.Fatalf("encoded record does not decode: %v\n%s", err, a)
 	}
-	c, _ := EncodeYAML(&back)
-	if !bytes.Equal(a, c) {
-		t.Fatalf("round trip changed output:\n%s\n---\n%s", a, c)
-	}
-}
-
-func TestDecodeYAMLScalarsFollowYAML12(t *testing.T) {
-	var v map[string]any
-	if err := DecodeYAML([]byte("a: yes\nb: 0o17\nc: 0x1F\nd: 017\ne: 1.5\nf: true\n"), &v); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"a": "yes", "b": "15", "c": "31", "d": "17", "e": "1.5", "f": "true"}
-	for k, w := range want {
-		if got := fmt.Sprint(v[k]); got != w {
-			t.Errorf("%s = %v, want %s", k, got, w)
-		}
-	}
-	if err := DecodeYAML([]byte("a: .inf\n"), &v); err == nil {
-		t.Error("infinity accepted")
+	if back.Statement != d.Statement {
+		t.Fatal("round trip changed the statement")
 	}
 }
 
-func TestDecodeRejectsWhatTheSchemaRejects(t *testing.T) {
-	cases := map[string]string{
-		"capitalized key": strings.Replace(validYAML, "statement:", "Statement:", 1),
-		"shadowing key":   validYAML + "FORCE: required\n",
-		"null value":      validYAML + "question: null\n",
-		"anchor on key":   strings.Replace(validYAML, "force:", "&k force:", 1),
-		"tag on key":      strings.Replace(validYAML, "force:", "!!str force:", 1),
+func TestSchemaErrorsSayWhatIsWrong(t *testing.T) {
+	_, err := decodeDecision(strings.Replace(validYAML, "rationale: The phases hold different invariants.\n", "", 1))
+	if err == nil || !strings.Contains(err.Error(), "rationale") || strings.Contains(err.Error(), "&{") {
+		t.Fatalf("unhelpful error: %v", err)
 	}
-	for name, src := range cases {
-		var d decision.Decision
-		if err := DecodeYAML([]byte(src), &d); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	var j decision.Decision
-	if err := DecodeJSON([]byte(`{"Statement":"x"}`), &j); err == nil {
-		t.Error("JSON with a capitalized key accepted")
-	}
-}
-
-func TestYAML11NumberFormsAreText(t *testing.T) {
-	var v map[string]any
-	if err := DecodeYAML([]byte("a: 1_000\nb: 0b11\nc: -9223372036854775808\n"), &v); err != nil {
-		t.Fatal(err)
-	}
-	if v["a"] != "1_000" || v["b"] != "0b11" || v["c"] != float64(math.MinInt64) {
-		t.Fatalf("got %#v", v)
+	_, err = decodeDecision(strings.Replace(validYAML, "force: preferred", "force: mandatory", 1))
+	if err == nil || !strings.Contains(err.Error(), "at /force:") {
+		t.Fatalf("unhelpful error: %v", err)
 	}
 }

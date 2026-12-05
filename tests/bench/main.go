@@ -98,7 +98,7 @@ func generate(n int) string {
 		id, _ := decision.NewID(decision.KindDecision)
 		forces := []decision.Force{decision.ForcePrecedent, decision.ForcePrecedent, decision.ForcePreferred, decision.ForceRequired}
 		d := &decision.Decision{
-			ID: id, Statement: fmt.Sprintf("Decision %d. %s", i, text), Force: forces[r.IntN(len(forces))],
+			ID: id, Statement: fmt.Sprintf("Decision %d. %s", i, text), Rationale: text, Force: forces[r.IntN(len(forces))],
 			Scope:    decision.Scope{Include: []string{fmt.Sprintf("src/module%d/**", r.IntN(50))}},
 			Context:  text + "\n" + text,
 			Criteria: []decision.Criterion{{ID: "K1", Text: text, Priority: "must"}, {ID: "K2", Text: text, Priority: "low"}},
@@ -112,6 +112,14 @@ func generate(n int) string {
 			},
 			ReconsiderWhen: []decision.Reconsideration{{Text: text, Claims: []string{"C2"}}},
 			Recorded:       rec,
+		}
+		if d.Force.MustExplain() {
+			// A binding decision answers a question of its own.
+			qid, _ := decision.NewID(decision.KindQuestion)
+			if _, err := corpus.Create(root, qid, &decision.Question{ID: qid, Text: text, Recorded: rec}); err != nil {
+				log.Fatal(err)
+			}
+			d.Question = qid
 		}
 		if _, err := corpus.Create(root, id, d); err != nil {
 			log.Fatal(err)

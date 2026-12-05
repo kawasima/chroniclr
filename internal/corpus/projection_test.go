@@ -1,0 +1,215 @@
+package corpus
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/kawasima/chroniclr/internal/decision"
+)
+
+func successor(id string, olds ...string) *decision.Decision {
+	d := sampleDecision(id, "src/**")
+	d.Supersedes = olds
+	return d
+}
+
+func question(id string) *decision.Question {
+	return &decision.Question{ID: id, Text: "question " + id, Recorded: rec}
+}
+
+func reframing(id, from, to, rel string) *decision.Reframing {
+	return &decision.Reframing{ID: id, From: from, To: to, Relation: rel, Reason: "r", Recorded: rec}
+}
+
+func annotation(id, claim, status string) *decision.Annotation {
+	return &decision.Annotation{ID: id, Target: decision.Target{Decision: "D-0000000000A1", Claim: claim}, Status: status, Text: "t",
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation"}, Recorded: rec}
+}
+
+func claimed(status string) *decision.Decision {
+	d := sampleDecision("D-0000000000A1", "src/**")
+	d.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact", Status: status,
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation", Source: "code:x"}}}
+	return d
+}
+
+func TestForkIsReportedUntilMerged(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
+	// Two branches each replaced A1; Git merges the files without conflict.
+	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
+	mustCreate(t, root, successor("D-0000000000B2", "D-0000000000A1"))
+	c := mustLoad(t, root)
+	if !hasDiagnostic(c.DiagnosticsOf("D-0000000000B1"), "fork", "D-0000000000B1, D-0000000000B2") {
+		t.Fatalf("fork not reported on the competing decisions: %v", c.Diagnostics)
+	}
+	mustCreate(t, root, successor("D-0000000000C1", "D-0000000000B1", "D-0000000000B2"))
+	if c := mustLoad(t, root); len(c.Diagnostics) != 0 {
+		t.Fatalf("merge decision did not resolve the fork: %v", c.Diagnostics)
+	}
+}
+
+// Review P2-2: a fork two generations down is still a fork.
+func TestForkThroughLaterGenerationsIsReported(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
+	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
+	mustCreate(t, root, successor("D-0000000000C1", "D-0000000000B1"))
+	mustCreate(t, root, successor("D-0000000000B2", "D-0000000000A1"))
+	c := mustLoad(t, root)
+	if got := c.CurrentSuccessors("D-0000000000A1"); !slices.Equal(got, []string{"D-0000000000B2", "D-0000000000C1"}) {
+		t.Fatalf("CurrentSuccessors = %v", got)
+	}
+	if !hasDiagnostic(c.DiagnosticsOf("D-0000000000C1"), "fork", "D-0000000000B2, D-0000000000C1") {
+		t.Fatalf("fork not reported: %v", c.Diagnostics)
+	}
+}
+
+func TestWithdrawingSuccessorDoesNotRevivePredecessor(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
+	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
+	mustCreate(t, root, &decision.Withdrawal{ID: "W-0000000000W1", Decision: "D-0000000000B1", Reason: "r", Recorded: rec})
+	c := mustLoad(t, root)
+	if got := c.Status("D-0000000000A1").Lifecycle; got != Superseded {
+		t.Fatalf("predecessor is %s, want superseded", got)
+	}
+	if got := c.Status("D-0000000000B1").Lifecycle; got != Withdrawn {
+		t.Fatalf("successor is %s, want withdrawn", got)
+	}
+}
+
+// Review P1-3: a supersedes cycle is reported and its decisions stay in effect.
+func TestSupersedesCycleKeepsDecisionsVisible(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, successor("D-0000000000A1", "D-0000000000B1"))
+	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
+	c := mustLoad(t, root)
+	for _, id := range []string{"D-0000000000A1", "D-0000000000B1"} {
+		if got := c.Status(id).Lifecycle; got != Current {
+			t.Errorf("%s is %s", id, got)
+		}
+		if !hasDiagnostic(c.DiagnosticsOf(id), "supersedes-cycle", "cycle") {
+			t.Errorf("%s does not carry the cycle: %v", id, c.DiagnosticsOf(id))
+		}
+	}
+}
+
+// Review P1-3: contradictions are part of what every query sees.
+func TestContradictionsConcernTheDecisionsInvolved(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, question("Q-0000000000Q1"))
+	a := sampleDecision("D-0000000000A1", "src/**")
+	a.Relations = []decision.Relation{{Type: "conflicts_with", Target: "D-0000000000B1"}}
+	a.Question = "Q-0000000000Q1"
+	b := sampleDecision("D-0000000000B1", "src/**")
+	b.Question = "Q-0000000000Q1"
+	cc := sampleDecision("D-0000000000C1", "src/**")
+	cc.Relations = []decision.Relation{{Type: "requires", Target: "D-0000000000D1"}}
+	mustCreate(t, root, a)
+	mustCreate(t, root, b)
+	mustCreate(t, root, cc)
+	mustCreate(t, root, sampleDecision("D-0000000000D1", "src/**"))
+	mustCreate(t, root, &decision.Withdrawal{ID: "W-0000000000W1", Decision: "D-0000000000D1", Reason: "r", Recorded: rec})
+	c := mustLoad(t, root)
+	for _, id := range []string{"D-0000000000A1", "D-0000000000B1"} {
+		ds := c.DiagnosticsOf(id)
+		if !hasDiagnostic(ds, "conflict", "conflict") || !hasDiagnostic(ds, "competing-answers", "Q-0000000000Q1") {
+			t.Errorf("%s: %v", id, ds)
+		}
+	}
+	if !hasDiagnostic(c.DiagnosticsOf("D-0000000000C1"), "requirement-lapsed", "withdrawn") {
+		t.Errorf("lapsed requirement not reported: %v", c.DiagnosticsOf("D-0000000000C1"))
+	}
+}
+
+func TestClaimVerdictsAreReportedRegardlessOfOrder(t *testing.T) {
+	for _, ids := range [][2]string{{"A-0000000000A1", "A-0000000000A2"}, {"A-0000000000A2", "A-0000000000A1"}} {
+		root := newRoot(t)
+		mustCreate(t, root, claimed("confirmed"))
+		mustCreate(t, root, annotation(ids[0], "C1", "refuted"))
+		mustCreate(t, root, annotation(ids[1], "C1", "confirmed"))
+		c := mustLoad(t, root)
+		if got := codes(c.DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"claim-conflict"}) {
+			t.Fatalf("order %v: %v", ids, got)
+		}
+		if c.Status("D-0000000000A1").Lifecycle != Current {
+			t.Fatal("a verdict changed the lifecycle")
+		}
+	}
+	root := newRoot(t)
+	mustCreate(t, root, claimed("refuted"))
+	mustCreate(t, root, annotation("A-0000000000A1", "C1", "confirmed"))
+	if got := codes(mustLoad(t, root).DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"claim-conflict"}) {
+		t.Fatalf("recorded refuted, later confirmed: %v", got)
+	}
+}
+
+func TestAnnotationOnMissingClaimIsReported(t *testing.T) {
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
+	mustCreate(t, root, annotation("A-0000000000A1", "C9", "confirmed"))
+	if !hasDiagnostic(mustLoad(t, root).DiagnosticsOf("D-0000000000A1"), "missing-reference", "does not have") {
+		t.Fatal("annotation on a missing claim not reported")
+	}
+}
+
+func TestDanglingReferencesAndDerivationCycles(t *testing.T) {
+	root := newRoot(t)
+	a := sampleDecision("D-0000000000A1", "src/**")
+	b := sampleDecision("D-0000000000B2", "src/**")
+	a.Relations = []decision.Relation{{Type: "based_on", Target: b.ID}}
+	b.Relations = []decision.Relation{{Type: "refines", Target: a.ID}}
+	b.Question = "Q-0000000000Q1"
+	mustCreate(t, root, a)
+	mustCreate(t, root, b)
+	c := mustLoad(t, root)
+	if !hasDiagnostic(c.Errors(), "missing-reference", "Q-0000000000Q1") || !hasDiagnostic(c.Errors(), "derivation-cycle", "cycle") {
+		t.Fatalf("got %v", c.Diagnostics)
+	}
+}
+
+func questionIDs(ls []QuestionLink) []string {
+	var out []string
+	for _, l := range ls {
+		out = append(out, l.Question.ID)
+	}
+	return out
+}
+
+// Review P2-3: Q3 is broader than Q1 through Q2 and also directly related to
+// Q1. It must still be found as broader, related links are not followed
+// further, and a cycle in the hierarchy is an error.
+func TestQuestionHierarchy(t *testing.T) {
+	root := newRoot(t)
+	for _, q := range []string{"Q-000000000001", "Q-000000000002", "Q-000000000003", "Q-000000000004"} {
+		mustCreate(t, root, question(q))
+	}
+	mustCreate(t, root, reframing("R-000000000001", "Q-000000000001", "Q-000000000003", "related"))
+	mustCreate(t, root, reframing("R-000000000002", "Q-000000000001", "Q-000000000002", "broader"))
+	mustCreate(t, root, reframing("R-000000000003", "Q-000000000003", "Q-000000000002", "narrower"))
+	mustCreate(t, root, reframing("R-000000000004", "Q-000000000003", "Q-000000000004", "related"))
+	c := mustLoad(t, root)
+	if got := questionIDs(c.Ancestors("Q-000000000001")); !slices.Equal(got, []string{"Q-000000000002", "Q-000000000003"}) {
+		t.Errorf("ancestors of Q1: %v", got)
+	}
+	if got := c.Ancestors("Q-000000000001"); len(got) == 2 && !slices.Equal(got[1].Via, []string{"R-000000000002", "R-000000000003"}) {
+		t.Errorf("path to Q3: %v", got[1].Via)
+	}
+	if got := questionIDs(c.Descendants("Q-000000000003")); !slices.Equal(got, []string{"Q-000000000002", "Q-000000000001"}) {
+		t.Errorf("descendants of Q3: %v", got)
+	}
+	if got := questionIDs(c.Related("Q-000000000001")); len(got) != 0 {
+		t.Errorf("related of Q1 should exclude the broader Q3 and not reach Q4: %v", got)
+	}
+	if got := questionIDs(c.Related("Q-000000000003")); !slices.Equal(got, []string{"Q-000000000004"}) {
+		t.Errorf("related of Q3: %v", got)
+	}
+	if len(c.Diagnostics) != 0 {
+		t.Fatalf("unexpected %v", c.Diagnostics)
+	}
+	mustCreate(t, root, reframing("R-000000000005", "Q-000000000001", "Q-000000000003", "narrower"))
+	if !hasDiagnostic(mustLoad(t, root).Errors(), "question-cycle", "Q-000000000001") {
+		t.Fatal("hierarchy cycle not reported")
+	}
+}
