@@ -91,14 +91,14 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `withdraw <ID> --reason ...` | Take a decision out of effect without replacing it |
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
-| `resolve --path <file>` | List the decisions in effect for a file |
-| `explain <ID> [--page N] [--section S]` | Show a decision with its full context, in pages; `--section` prints arguments, claims or annotations in full |
+| `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
+| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints context, arguments, claims, annotations or related records in full |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |
 | `validate` | Check every record and the links between them, and report conflicts, forks and cycles |
 | `render [--out dir]` | Write decisions as Markdown for people |
 | `hook` | Handle a Claude Code hook event (used by the plugin) |
 
-IDs can be abbreviated to any unique prefix. Most commands accept `--json`.
+IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory.
 
 A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
 

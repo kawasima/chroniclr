@@ -9,13 +9,13 @@ This repository keeps design decisions in `.chroniclr/`. A decision records what
 
 ## Reading decisions
 
-Run `chroniclr explain <ID>` and read the whole output. Run it as a command of its own: do not pipe it, redirect it, or chain it with other commands (`;`, `&&`). Each output ends with a receipt line that covers exactly the text above it, so output that was filtered, cut short or mixed with other output does not count. An edit stays blocked until every page for the decision's current content has reached you.
+Run `chroniclr explain <ID>` and read the whole output. Run it as a command of its own: do not pipe it, redirect it, or chain it with other commands (`;`, `&&`). The output is a summary of the decision of at most 8 KB, ending with a receipt line that covers exactly the text above it, so output that was filtered, cut short or mixed with other output does not count. An edit stays blocked until the summary for the decision's current content has reached you. One edit never requires more than eight summaries; if more binding decisions cover a file, the refusal says so and you read the ones that bear on your change.
 
-A long decision is split into pages. When the output ends with `Continued: run chroniclr explain <ID> --page N`, run that command too, and so on to the last page. If the edit is refused, the refusal names the pages still missing.
+Use the command exactly as a notice or refusal gives it. When your working directory is outside the repository, it includes `--root <repository>`, and the commands you run for that decision need it too.
 
-The explanation lists the arguments, claims and annotations in short form. For the full text, run `chroniclr explain <ID> --section arguments`, `--section claims` or `--section annotations`. Sections carry no receipt; read them when the short form is not enough to judge the decision.
+The summary abridges long fields and lists. For the full text, run `chroniclr explain <ID> --section <name>` with `context`, `arguments`, `claims`, `annotations` or `related`. Sections carry no receipt. A long section, a long `challenge` and a long `resolve` are split into pages; when the output ends with `Continued: run ...`, run that to read on. Read the sections when the summary is not enough to judge the decision.
 
-Problems in the records, such as two current decisions that conflict or a decision resting on one that was withdrawn, are shown at the top of the explanation and in the notices. Take them into account: a decision marked as conflicting with another does not settle the question on its own.
+Problems in the records, such as two current decisions that conflict, a cycle among the questions or a decision resting on one that was withdrawn, are shown at the top of the summary and in the notices. Take them into account: a decision marked as conflicting with another does not settle the question on its own. If you are told that record files could not be read, the decisions listed for a file may not be all of them; fix the file if you can, or tell the person you are working for.
 
 Then read the decision for what it rests on, not only for what it says:
 
@@ -73,8 +73,8 @@ Rules for recording:
 
 - Leave `force` as `precedent` unless the person you are working for asked for a stronger one.
 - Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
-- Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`.
-- If you went ahead without verifying a claim, set `"assumed": true` and say in `verifyBy` what would settle it.
+- Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.
+- If you went ahead without verifying a claim, set `"assumed": true`, leave its status `unverified`, and say in `verifyBy` what would settle it.
 - Write `reconsiderWhen` as what would have to change for this decision to be wrong.
 - When a claim rests on code, a config file or a document that can change, give the `revision` you read (for example `git:<commit>`). When it rests on something a person said, quote the words that matter in `excerpt`.
 - Choose the narrowest scope the decision really applies to.
@@ -103,7 +103,7 @@ Records are never edited. Add a record instead:
   JSON
   ```
 
-A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records.
+A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records, and a record that makes an existing problem smaller is accepted: withdrawing one of three competing answers, or merging two of three branches, can be done one step at a time.
 
 Run `chroniclr validate` after changing records.
 

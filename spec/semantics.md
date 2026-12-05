@@ -43,7 +43,7 @@ Deterministic projection. The derived state depends only on the contents of the 
 
 Explicit conflict. Contradictions are reported, never resolved implicitly. In particular, no rule prefers a record because it is newer.
 
-Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if the corpus with it has an error the corpus without it does not have. Errors that are already there do not block records that do not add to them.
+Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if it makes an error appear or grow (see Validation). Errors that are already there do not block records that leave them as they are or make them smaller, so an inconsistency left by a merge can be repaired one record at a time.
 
 The CLI upholds immutability and atomic creation. Nothing stops a person or an agent from editing the files directly; `validate`, review and CI are the safeguards there.
 
@@ -83,9 +83,9 @@ A claim is one statement that can be checked, confirmed or refuted on its own. A
 
 - `kind`: `fact`, `assumption`, `requirement`, `preference` or `decision`. Who said something and whether it is true are separate questions: a maintainer's statement of fact is a `fact` that may still be wrong, while a maintainer's ruling is a `requirement` or `decision` whose force does not depend on being true.
 - `status`: `unverified`, `confirmed` or `refuted`, as known when the decision was recorded.
-- `assumed`: the decision went ahead treating the claim as true without having verified it. Not knowing (status `unverified`) and choosing to proceed anyway (`assumed: true`) are recorded separately.
+- `assumed`: the decision went ahead treating the claim as true without having verified it. Not knowing (status `unverified`) and choosing to proceed anyway (`assumed: true`) are recorded separately. An assumed claim has status `unverified` and a `verifyBy`.
 - `verifyBy`: what would settle the claim.
-- `provenance.source`: where the claim comes from, such as `code:path`, `git:<commit>`, `github:issue:123#comment-456` or a URL.
+- `provenance.source`: where the claim comes from, such as `code:path`, `git:<commit>`, `github:issue:123#comment-456` or a URL. It is required unless `extraction` is `inference`: a quote, a summary and an observation are of something, and the record says of what.
 - `provenance.revision`: the version of the source that was read, such as `git:<commit>`. Code, configuration and documents change, so a claim about them without a revision cannot be checked later against what the recorder saw.
 - `provenance.excerpt`: the words of the source that the claim rests on.
 - `provenance.assertedBy`: who made the claim. `provenance.recordedBy`: who wrote it into the corpus. The recorder is filled in by the tool from the environment and cannot be supplied as input.
@@ -149,20 +149,28 @@ Loading a corpus computes the lifecycle of every decision together with a list o
 | `claim-refuted` | warning | A claim has been refuted. |
 | `claim-conflict` | warning | A claim has both confirming and refuting verdicts. |
 
-A file that cannot be read is left out, and everything else is still loaded. The hooks keep working in that case and tell the agent the number of problems once per root per context.
+Each diagnostic also names the violations it consists of: the rule and the records it binds, such as competing answers to one question, a fork below one replaced decision, or one unreadable file with its content. A violation's size is the number of records the diagnostic names. Violations, not messages, decide whether a new record adds a problem, and whether an agent has already been told about one: a violation is new if it was not there before, and it grows if it names more records than before.
+
+A file that cannot be read is left out, and everything else is still loaded. A query that could depend on it says that its answer may be incomplete: `resolve` when a decision or withdrawal file cannot be read, `explain` when any file that could hold a withdrawal, successor, annotation or reframing cannot. "No decision covers this file" is only said when every decision and withdrawal could be read.
+
+A query shows the diagnostics of every record it was built from, not only of the decision asked about: `explain` and `challenge` show a cycle among the questions around the decision's question, or a problem of a related decision.
 
 ## Delivery to agents
 
-`explain` prints a decision and everything shown with it: its question and reframings, its lifecycle and diagnostics, why it was withdrawn, successors, related decisions and annotations. Arguments, claims and annotations are listed in short form; `explain --section arguments|claims|annotations` prints them in full.
+`explain` prints a summary of a decision and of everything shown with it: its lifecycle and diagnostics, why it was withdrawn, its question, statement, rationale and conditions for reconsidering, options, criteria, claims, consequences, later annotations and related decisions. Every field is clipped and every list capped, and the summary is at most 8 KiB, receipt included. What it leaves out is named with the section that has it; `explain --section context|arguments|claims|annotations|related` prints a section in full, in pages of at most 16 KiB. `challenge` and `resolve` are paged the same way. A page that is not the last one says how to get the next.
 
-The explanation is printed in pages of at most 16 KiB. Each page ends with a receipt line:
+The summary ends with a receipt line:
 
 ```
-Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<content> page=1/2 payload=sha256:<page>
+Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<content> payload=sha256:<text>
 ```
 
-`sha256:<content>` covers the canonical JSON of everything `explain` shows, so a new annotation, reframing, withdrawal or successor changes it. `payload` covers the text of the page above the receipt line, with trailing whitespace removed. A page counts as received only if the receipt is the last line of the output and the payload hash matches the text before it, so output that was cut short, filtered, combined with other output or redirected carries no receipt. A receipt line inside a record's text is not the last line. A page that is not the last one says how to get the next.
+`sha256:<content>` covers the canonical JSON of everything `explain` shows, so a new annotation, reframing, withdrawal or successor changes it. `payload` covers the text above the receipt line, with trailing whitespace removed. The summary counts as received only if the receipt is the last line of the output and the payload hash matches the text before it, so output that was cut short, filtered, combined with other output or redirected carries no receipt. A receipt line inside a record's text is not the last line.
 
-The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR` or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once every page of its current content has been received. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked. The hooks find the corpus from the path of the file being read or edited, not from the working directory. Session state not used for 30 days is removed.
+Reading before an edit always ends. An edit requires the summaries of at most eight binding decisions, required ones first and then by ID; further binding decisions covering the file are named but not required. The required reading is therefore at most 64 KiB, however large the corpus or the decisions are, and an agent whose context is reset half-way can read it again and go on.
+
+Every command Chroniclr tells an agent to run names the corpus it is about. The hooks find the corpus from the path of the file being read or edited, not from the working directory; when the working directory is outside that repository, the commands they suggest carry `--root <repository>`, a global option every command accepts.
+
+The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR` or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once its current summary has been received. Problems are told once per violation per context; a new or larger one is told again. When decision or withdrawal files cannot be read, the first edit that could be affected is refused once with that news, and the next attempt goes ahead. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked. State not changed for 30 days is removed, each session under its own lock.
 
 A turn starts at `UserPromptSubmit`. If a turn edited a file outside `.chroniclr/`, the first `Stop` of that turn is blocked once with a request to record what was decided, and later `Stop`s in the turn pass.
