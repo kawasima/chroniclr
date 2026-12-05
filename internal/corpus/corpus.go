@@ -51,6 +51,10 @@ type Corpus struct {
 	supersededBy  map[string][]string
 	withdrawnBy   map[string][]string
 	annotationsOf map[string][]string
+	// answersOf and reframingsOf index decisions and reframings by
+	// question, so per-question lookups do not scan the corpus.
+	answersOf     map[string][]string
+	reframingsOf  map[string][]string
 	diagnosticsOf map[string][]Diagnostic
 }
 

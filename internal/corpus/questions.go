@@ -11,14 +11,27 @@ import (
 // and never followed transitively.
 
 // parentsOf returns the questions directly broader than q, in ID order.
-func (c *Corpus) parentsOf(q string) []string { return c.questionLinks(q, true) }
+func (c *Corpus) parentsOf(q string) []string { return c.neighbours(q, true) }
 
 // childrenOf returns the questions directly narrower than q, in ID order.
-func (c *Corpus) childrenOf(q string) []string { return c.questionLinks(q, false) }
+func (c *Corpus) childrenOf(q string) []string { return c.neighbours(q, false) }
 
-func (c *Corpus) questionLinks(q string, up bool) []string {
+func (c *Corpus) neighbours(q string, up bool) []string {
 	var out []string
-	for _, id := range sortedIDs(c.Reframings) {
+	for _, e := range c.hierarchyEdges(q, up) {
+		out = append(out, e.to)
+	}
+	sort.Strings(out)
+	return out
+}
+
+type hierarchyEdge struct{ to, via string }
+
+// hierarchyEdges returns the broader (up) or narrower questions one
+// reframing away from q, in reframing ID order.
+func (c *Corpus) hierarchyEdges(q string, up bool) []hierarchyEdge {
+	var out []hierarchyEdge
+	for _, id := range c.reframingsOf[q] {
 		r := c.Reframings[id]
 		parent, child := r.To, r.From // broader: To is broader than From
 		switch r.Relation {
@@ -27,14 +40,14 @@ func (c *Corpus) questionLinks(q string, up bool) []string {
 		case "related":
 			continue
 		}
-		if up && child == q && c.Questions[parent] != nil {
-			out = append(out, parent)
+		from, to := child, parent
+		if !up {
+			from, to = parent, child
 		}
-		if !up && parent == q && c.Questions[child] != nil {
-			out = append(out, child)
+		if from == q && c.Questions[to] != nil {
+			out = append(out, hierarchyEdge{to: to, via: id})
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -63,26 +76,14 @@ func (c *Corpus) walkHierarchy(q string, up bool) []QuestionLink {
 	for len(frontier) > 0 {
 		var next []item
 		for _, cur := range frontier {
-			for _, id := range sortedIDs(c.Reframings) {
-				r := c.Reframings[id]
-				parent, child := r.To, r.From
-				switch r.Relation {
-				case "narrower":
-					parent, child = r.From, r.To
-				case "related":
+			for _, e := range c.hierarchyEdges(cur.id, up) {
+				if seen[e.to] {
 					continue
 				}
-				from, to := child, parent
-				if !up {
-					from, to = parent, child
-				}
-				if from != cur.id || seen[to] || c.Questions[to] == nil {
-					continue
-				}
-				seen[to] = true
-				via := append(append([]string{}, cur.via...), r.ID)
-				out = append(out, QuestionLink{Question: c.Questions[to], Via: via})
-				next = append(next, item{id: to, via: via})
+				seen[e.to] = true
+				via := append(append([]string{}, cur.via...), e.via)
+				out = append(out, QuestionLink{Question: c.Questions[e.to], Via: via})
+				next = append(next, item{id: e.to, via: via})
 			}
 		}
 		frontier = next
@@ -99,19 +100,16 @@ func (c *Corpus) Related(q string) []QuestionLink {
 	}
 	var out []QuestionLink
 	seen := map[string]bool{}
-	for _, id := range sortedIDs(c.Reframings) {
+	for _, id := range c.reframingsOf[q] {
 		r := c.Reframings[id]
 		if r.Relation != "related" {
 			continue
 		}
-		other := ""
-		switch q {
-		case r.From:
-			other = r.To
-		case r.To:
+		other := r.To
+		if other == q {
 			other = r.From
 		}
-		if other == "" || hier[other] || seen[other] || c.Questions[other] == nil {
+		if other == q || hier[other] || seen[other] || c.Questions[other] == nil {
 			continue
 		}
 		seen[other] = true
@@ -123,10 +121,8 @@ func (c *Corpus) Related(q string) []QuestionLink {
 // ReframingsOf returns the reframings that involve question q, in ID order.
 func (c *Corpus) ReframingsOf(q string) []*decision.Reframing {
 	var out []*decision.Reframing
-	for _, id := range sortedIDs(c.Reframings) {
-		if r := c.Reframings[id]; r.From == q || r.To == q {
-			out = append(out, r)
-		}
+	for _, id := range c.reframingsOf[q] {
+		out = append(out, c.Reframings[id])
 	}
 	return out
 }

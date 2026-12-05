@@ -68,6 +68,20 @@ func (c *Corpus) project() {
 		a := c.Annotations[id]
 		c.annotationsOf[a.Target.Decision] = append(c.annotationsOf[a.Target.Decision], id)
 	}
+	c.answersOf = map[string][]string{}
+	for _, id := range sortedIDs(c.Decisions) {
+		if q := c.Decisions[id].Question; q != "" {
+			c.answersOf[q] = append(c.answersOf[q], id)
+		}
+	}
+	c.reframingsOf = map[string][]string{}
+	for _, id := range sortedIDs(c.Reframings) {
+		r := c.Reframings[id]
+		c.reframingsOf[r.From] = append(c.reframingsOf[r.From], id)
+		if r.To != r.From {
+			c.reframingsOf[r.To] = append(c.reframingsOf[r.To], id)
+		}
+	}
 	c.projectSupersession()
 	for _, id := range sortedIDs(c.Decisions) {
 		switch {
@@ -464,8 +478,8 @@ func (c *Corpus) WithdrawalsOf(decisionID string) []*decision.Withdrawal {
 // CurrentFor returns the current decisions answering question q, in ID order.
 func (c *Corpus) CurrentFor(q string) []string {
 	var out []string
-	for _, id := range sortedIDs(c.Decisions) {
-		if c.Decisions[id].Question == q && c.lifecycle[id] == Current {
+	for _, id := range c.answersOf[q] {
+		if c.lifecycle[id] == Current {
 			out = append(out, id)
 		}
 	}
