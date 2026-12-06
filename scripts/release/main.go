@@ -100,10 +100,7 @@ func run(before string) error {
 // rule returns the current required decision answering question in the
 // records under root, or nil if there is none.
 func rule(root string) (*decision.Decision, error) {
-	c, err := corpus.Load(root)
-	if err != nil {
-		return nil, err
-	}
+	c := corpus.Load(root)
 	if u := c.Unreadable(decision.KindDecision, decision.KindWithdrawal); len(u) > 0 {
 		return nil, fmt.Errorf("%s: %s", root, u[0].Message)
 	}

@@ -58,10 +58,7 @@ func fixture(t *testing.T) *corpus.Corpus {
 	mustCreate(t, root, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: d.ID, Claim: "C3"},
 		Status: "confirmed", Text: "Issue 123 shows the bug.", Recorded: rec,
 		Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent:claude-code", Extraction: "observation", Source: "github:issue:123"}})
-	c, err := corpus.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := corpus.Load(root)
 	return c
 }
 
@@ -158,10 +155,7 @@ func TestQuestionCycleIsShownWithTheDecision(t *testing.T) {
 	d := newDecision("D-0000000000D1", "x")
 	d.Question = "Q-0000000000Q1"
 	mustCreate(t, root, d.ID, d)
-	c, err := corpus.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := corpus.Load(root)
 	has := func(ds []corpus.Diagnostic) bool {
 		for _, x := range ds {
 			if x.Code == "question-cycle" {

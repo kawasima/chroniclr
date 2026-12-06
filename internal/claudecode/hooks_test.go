@@ -130,7 +130,7 @@ func denied(o hookOut) bool { return o.HookSpecificOutput.PermissionDecision == 
 // summary returns what `chroniclr explain id` prints.
 func summary(t *testing.T, root, id string) string {
 	t.Helper()
-	c, _ := corpus.Load(root)
+	c := corpus.Load(root)
 	e, err := query.Explain(c, id)
 	if err != nil {
 		t.Fatal(err)

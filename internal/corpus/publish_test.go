@@ -46,7 +46,7 @@ func TestConcurrentPublishGivesOneAnswerPerQuestion(t *testing.T) {
 			t.Errorf("unexpected error: %v", err)
 		}
 	}
-	c := mustLoad(t, root)
+	c := Load(root)
 	if ok != 1 || len(c.CurrentFor("Q-0000000000Q1")) != 1 || len(c.Diagnostics) != 0 {
 		t.Fatalf("%d published, corpus %v %v", ok, c.CurrentFor("Q-0000000000Q1"), c.Diagnostics)
 	}
@@ -71,7 +71,7 @@ func TestPublishRefusesNewInconsistencyButNotOldOnes(t *testing.T) {
 	if !errors.As(err, &rej) || !hasDiagnostic(rej.Problems, "missing-reference", "D-0000000000Z8") {
 		t.Fatalf("dangling reference accepted: %v", err)
 	}
-	if n := len(mustLoad(t, root).Decisions); n != 2 {
+	if n := len(Load(root).Decisions); n != 2 {
 		t.Fatalf("%d decisions on disk, want 2", n)
 	}
 }
@@ -117,7 +117,7 @@ func TestPublishAcceptsRepairsThatShrinkAnInconsistency(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("the final merge was refused: %v", err)
 	}
-	if c := mustLoad(t, root); len(c.Errors()) != 0 {
+	if c := Load(root); len(c.Errors()) != 0 {
 		t.Fatalf("not repaired: %v", c.Errors())
 	}
 }
@@ -197,10 +197,7 @@ func TestLookupCountsDecisionsThatCouldNotBeRead(t *testing.T) {
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	os.WriteFile(filepath.Join(root, DirName, "decisions", "D-0000000000A2.yaml"), []byte("id: [\n"), 0o644)
-	c, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := Load(root)
 	if _, err := c.Lookup("D-0000000000A"); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Fatalf("prefix of a readable and an unreadable decision: %v", err)
 	}
@@ -221,7 +218,7 @@ func TestDiagnosticMessagesNameABoundedNumberOfRecords(t *testing.T) {
 	for i := range 40 { // as left by merging many branches
 		mustCreate(t, root, answerTo(fmt.Sprintf("D-00000000%04d", i), "Q-0000000000Q1"))
 	}
-	c := mustLoad(t, root)
+	c := Load(root)
 	for _, d := range c.Errors() {
 		if d.Code != "competing-answers" {
 			continue

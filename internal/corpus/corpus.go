@@ -81,10 +81,11 @@ func FindRoot(start string) (string, error) {
 	}
 }
 
-// Load reads every record under root/.chroniclr. A broken file becomes a
-// Problem and does not stop the rest from loading. The result does not depend
+// Load reads every record under root/.chroniclr. What cannot be read, a
+// file or a directory of records, becomes a problem and does not stop the
+// rest from loading, so loading never fails. The result does not depend
 // on the order the filesystem lists files in.
-func Load(root string) (*Corpus, error) {
+func Load(root string) *Corpus {
 	c := &Corpus{
 		Root:        root,
 		Questions:   map[string]*decision.Question{},
@@ -93,26 +94,20 @@ func Load(root string) (*Corpus, error) {
 		Annotations: map[string]*decision.Annotation{},
 		Reframings:  map[string]*decision.Reframing{},
 	}
-	for _, err := range []error{
-		loadKind(c, decision.KindQuestion, c.Questions),
-		loadKind(c, decision.KindDecision, c.Decisions),
-		loadKind(c, decision.KindWithdrawal, c.Withdrawals),
-		loadKind(c, decision.KindAnnotation, c.Annotations),
-		loadKind(c, decision.KindReframing, c.Reframings),
-	} {
-		if err != nil {
-			return nil, err
-		}
-	}
+	loadKind(c, decision.KindQuestion, c.Questions)
+	loadKind(c, decision.KindDecision, c.Decisions)
+	loadKind(c, decision.KindWithdrawal, c.Withdrawals)
+	loadKind(c, decision.KindAnnotation, c.Annotations)
+	loadKind(c, decision.KindReframing, c.Reframings)
 	c.project()
-	return c, nil
+	return c
 }
 
 // loadKind reads every file of kind k into into, keyed by ID.
 func loadKind[T any, PT interface {
 	*T
 	Record
-}](c *Corpus, k decision.Kind, into map[string]PT) error {
+}](c *Corpus, k decision.Kind, into map[string]PT) {
 	dir := filepath.Join(c.Root, DirName, KindDir(k))
 	paths, err := recordFiles(dir)
 	if err != nil {
@@ -124,7 +119,7 @@ func loadKind[T any, PT interface {
 			Violations: []string{key("unreadable", rel)},
 			Message:    fmt.Sprintf("%s could not be read, so none of its records are known: %v", rel, err),
 			kind:       k, cause: err})
-		return nil
+		return
 	}
 	type result struct {
 		path string
@@ -174,7 +169,6 @@ func loadKind[T any, PT interface {
 		}
 		into[idOf(r.rec)] = r.rec
 	}
-	return nil
 }
 
 func idOf(v any) string {

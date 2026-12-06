@@ -40,12 +40,12 @@ func TestForkIsReportedUntilMerged(t *testing.T) {
 	// Two branches each replaced A1; Git merges the files without conflict.
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
 	mustCreate(t, root, successor("D-0000000000B2", "D-0000000000A1"))
-	c := mustLoad(t, root)
+	c := Load(root)
 	if !hasDiagnostic(c.DiagnosticsOf("D-0000000000B1"), "fork", "D-0000000000B1, D-0000000000B2") {
 		t.Fatalf("fork not reported on the competing decisions: %v", c.Diagnostics)
 	}
 	mustCreate(t, root, successor("D-0000000000C1", "D-0000000000B1", "D-0000000000B2"))
-	if c := mustLoad(t, root); len(c.Diagnostics) != 0 {
+	if c := Load(root); len(c.Diagnostics) != 0 {
 		t.Fatalf("merge decision did not resolve the fork: %v", c.Diagnostics)
 	}
 }
@@ -58,7 +58,7 @@ func TestForkThroughLaterGenerationsIsReported(t *testing.T) {
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
 	mustCreate(t, root, successor("D-0000000000C1", "D-0000000000B1"))
 	mustCreate(t, root, successor("D-0000000000B2", "D-0000000000A1"))
-	c := mustLoad(t, root)
+	c := Load(root)
 	if got := c.CurrentSuccessors("D-0000000000A1"); !slices.Equal(got, []string{"D-0000000000B2", "D-0000000000C1"}) {
 		t.Fatalf("CurrentSuccessors = %v", got)
 	}
@@ -73,7 +73,7 @@ func TestWithdrawingSuccessorDoesNotRevivePredecessor(t *testing.T) {
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
 	mustCreate(t, root, &decision.Withdrawal{ID: "W-0000000000W1", Decision: "D-0000000000B1", Reason: "r", Recorded: rec})
-	c := mustLoad(t, root)
+	c := Load(root)
 	if got := c.Status("D-0000000000A1").Lifecycle; got != Superseded {
 		t.Fatalf("predecessor is %s, want superseded", got)
 	}
@@ -88,7 +88,7 @@ func TestSupersedesCycleKeepsDecisionsVisible(t *testing.T) {
 	root := newRoot(t)
 	mustCreate(t, root, successor("D-0000000000A1", "D-0000000000B1"))
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
-	c := mustLoad(t, root)
+	c := Load(root)
 	for _, id := range []string{"D-0000000000A1", "D-0000000000B1"} {
 		if got := c.Status(id).Lifecycle; got != Current {
 			t.Errorf("%s is %s", id, got)
@@ -116,7 +116,7 @@ func TestContradictionsConcernTheDecisionsInvolved(t *testing.T) {
 	mustCreate(t, root, cc)
 	mustCreate(t, root, sampleDecision("D-0000000000D1", "src/**"))
 	mustCreate(t, root, &decision.Withdrawal{ID: "W-0000000000W1", Decision: "D-0000000000D1", Reason: "r", Recorded: rec})
-	c := mustLoad(t, root)
+	c := Load(root)
 	for _, id := range []string{"D-0000000000A1", "D-0000000000B1"} {
 		ds := c.DiagnosticsOf(id)
 		if !hasDiagnostic(ds, "conflict", "conflict") || !hasDiagnostic(ds, "competing-answers", "Q-0000000000Q1") {
@@ -135,7 +135,7 @@ func TestClaimVerdictsAreReportedRegardlessOfOrder(t *testing.T) {
 		mustCreate(t, root, claimed("confirmed"))
 		mustCreate(t, root, annotation(ids[0], "C1", "refuted"))
 		mustCreate(t, root, annotation(ids[1], "C1", "confirmed"))
-		c := mustLoad(t, root)
+		c := Load(root)
 		if got := codes(c.DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"claim-conflict"}) {
 			t.Fatalf("order %v: %v", ids, got)
 		}
@@ -146,7 +146,7 @@ func TestClaimVerdictsAreReportedRegardlessOfOrder(t *testing.T) {
 	root := newRoot(t)
 	mustCreate(t, root, claimed("refuted"))
 	mustCreate(t, root, annotation("A-0000000000A1", "C1", "confirmed"))
-	if got := codes(mustLoad(t, root).DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"claim-conflict"}) {
+	if got := codes(Load(root).DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"claim-conflict"}) {
 		t.Fatalf("recorded refuted, later confirmed: %v", got)
 	}
 }
@@ -156,7 +156,7 @@ func TestAnnotationOnMissingClaimIsReported(t *testing.T) {
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	mustCreate(t, root, annotation("A-0000000000A1", "C9", "confirmed"))
-	if !hasDiagnostic(mustLoad(t, root).DiagnosticsOf("D-0000000000A1"), "missing-reference", "does not have") {
+	if !hasDiagnostic(Load(root).DiagnosticsOf("D-0000000000A1"), "missing-reference", "does not have") {
 		t.Fatal("annotation on a missing claim not reported")
 	}
 }
@@ -171,7 +171,7 @@ func TestDanglingReferencesAndDerivationCycles(t *testing.T) {
 	b.Question = "Q-0000000000Q1"
 	mustCreate(t, root, a)
 	mustCreate(t, root, b)
-	c := mustLoad(t, root)
+	c := Load(root)
 	if !hasDiagnostic(c.Errors(), "missing-reference", "Q-0000000000Q1") || !hasDiagnostic(c.Errors(), "derivation-cycle", "cycle") {
 		t.Fatalf("got %v", c.Diagnostics)
 	}
@@ -198,7 +198,7 @@ func TestQuestionHierarchy(t *testing.T) {
 	mustCreate(t, root, reframing("R-000000000002", "Q-000000000001", "Q-000000000002", "broader"))
 	mustCreate(t, root, reframing("R-000000000003", "Q-000000000003", "Q-000000000002", "narrower"))
 	mustCreate(t, root, reframing("R-000000000004", "Q-000000000003", "Q-000000000004", "related"))
-	c := mustLoad(t, root)
+	c := Load(root)
 	if got := questionIDs(c.Ancestors("Q-000000000001")); !slices.Equal(got, []string{"Q-000000000002", "Q-000000000003"}) {
 		t.Errorf("ancestors of Q1: %v", got)
 	}
@@ -218,7 +218,7 @@ func TestQuestionHierarchy(t *testing.T) {
 		t.Fatalf("unexpected %v", c.Diagnostics)
 	}
 	mustCreate(t, root, reframing("R-000000000005", "Q-000000000001", "Q-000000000003", "narrower"))
-	if !hasDiagnostic(mustLoad(t, root).Errors(), "question-cycle", "Q-000000000001") {
+	if !hasDiagnostic(Load(root).Errors(), "question-cycle", "Q-000000000001") {
 		t.Fatal("hierarchy cycle not reported")
 	}
 }
@@ -229,13 +229,13 @@ func TestAScopeInTheRecordDirectoryIsAnError(t *testing.T) {
 	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**", ".chroniclr/**"))
-	if !hasDiagnostic(mustLoad(t, root).Errors(), "scope-in-corpus", ".chroniclr/**") {
+	if !hasDiagnostic(Load(root).Errors(), "scope-in-corpus", ".chroniclr/**") {
 		t.Error("a current scope under .chroniclr/ is not reported")
 	}
 	next := sampleDecision("D-0000000000A2", "src/**")
 	next.Supersedes = []string{"D-0000000000A1"}
 	mustCreate(t, root, next)
-	if hasDiagnostic(mustLoad(t, root).Errors(), "scope-in-corpus", "") {
+	if hasDiagnostic(Load(root).Errors(), "scope-in-corpus", "") {
 		t.Error("a replaced decision's scope is reported")
 	}
 }

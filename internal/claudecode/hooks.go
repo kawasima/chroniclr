@@ -207,10 +207,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	if len(corpus.RelPaths(root, path)) == 0 {
 		return nil, nil
 	}
-	c, err := corpus.Load(root)
-	if err != nil {
-		return nil, err
-	}
+	c := corpus.Load(root)
 	t, _ := newTarget(c, h.input.Cwd, path)
 	return h.update(true, func(s *session.State) *output {
 		s.Loaded(c.Root, c.Diagnostics)
@@ -276,9 +273,7 @@ func (h *handler) sessionStart() (*output, error) {
 	root, err := findRoot(h.input.Cwd)
 	var c *corpus.Corpus
 	if err == nil {
-		if c, err = corpus.Load(root); err != nil {
-			return nil, err
-		}
+		c = corpus.Load(root)
 	}
 	return h.update(c != nil, func(s *session.State) *output {
 		if h.input.Source == "compact" || h.input.Source == "clear" {

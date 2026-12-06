@@ -84,10 +84,7 @@ func TestExamplesFormAValidCorpus(t *testing.T) {
 		os.MkdirAll(dir, 0o755)
 		os.WriteFile(filepath.Join(dir, name), data, 0o644)
 	}
-	c, err := corpus.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := corpus.Load(root)
 	if len(c.Diagnostics) != 0 {
 		t.Fatalf("problems: %v", c.Diagnostics)
 	}

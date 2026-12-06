@@ -119,16 +119,14 @@ type model struct {
 func runModel(t *testing.T, r *rand.Rand, steps int) {
 	root := gitFixture(t)
 	hotDecisions(t, root)
-	c, err := corpus.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := corpus.Load(root)
 	m := &model{t: t, root: root,
 		content: map[string]string{"src/ast/Node.java": head["src/ast/Node.java"], "src/util/Strings.java": head["src/util/Strings.java"]},
 		changed: map[string]bool{}, live: map[string]map[string]bool{}, window: map[string]map[string]bool{},
 		toldShell: map[string]map[string]bool{}, namedAtStop: map[string]bool{}, knownMain: map[string]bool{},
 		corpus: c, met: true, toldBroken: map[string]int{},
 	}
+	var err error
 	if m.index, err = os.ReadFile(filepath.Join(root, ".git", "index")); err != nil {
 		t.Fatal(err)
 	}

@@ -67,10 +67,7 @@ func Publish(root string, k decision.Kind, build func(c *Corpus, id string) (Rec
 		return "", "", fmt.Errorf("lock the corpus: %w", err)
 	}
 	defer release()
-	c, err := Load(root)
-	if err != nil {
-		return "", "", err
-	}
+	c := Load(root)
 	if len(c.loadProblems) > 0 {
 		return "", "", &IncompleteError{c.loadProblems}
 	}

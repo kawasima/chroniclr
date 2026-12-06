@@ -125,7 +125,7 @@ func loadCorpus(env Env) (*corpus.Corpus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return corpus.Load(root)
+	return corpus.Load(root), nil
 }
 
 // invocation is how the output should tell the reader to run chroniclr on
