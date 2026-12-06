@@ -1,0 +1,35 @@
+id: D-WRCDVC3FAT37
+question: Q-PDF73XNQHWX0
+statement: 'Record, per decision, three content hashes that are separate facts: counted (among the "and N more" of a list cut short), notified (its line was shown) and explained (its summary was received); problems likewise record whether they were shown or only counted. A hook records only what its output contained.'
+rationale: Marking what was held but not delivered as delivered hid decisions and problems from the agent. Keeping the three apart also lets a refusal say that a decision changed since it was read, even after a newer one-line summary was shown.
+force: preferred
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+claims:
+- id: C1
+  text: Marking decisions as notified before the list was cut short left the ninth and later binding decisions untold.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:b854cb1
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: One hash and level per decision let a newer notice overwrite the fact that an earlier explanation was read.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:3b81b3e
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: 'Subagents are tracked (issue #5), which may need state per context rather than per session.'
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

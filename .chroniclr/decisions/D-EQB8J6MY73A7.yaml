@@ -1,0 +1,51 @@
+id: D-EQB8J6MY73A7
+question: Q-5GHCYXFP5MJ2
+statement: Store each record as its own YAML file under .chroniclr/, named by its random ID, and define its structure in the JSON Schemas under spec/; Go validates only what a schema cannot state.
+rationale: One file per record merges without conflicts because no two writers touch the same file, and plain YAML is readable in a diff. A single schema is the one definition of a record, so the CLI, the docs and other tools cannot drift apart.
+force: preferred
+scope:
+  include:
+  - spec/*.schema.json
+  - internal/corpus/yaml*.go
+  - internal/corpus/schema.go
+  - internal/decision/**
+criteria:
+- id: K1
+  text: Records are reviewable in a pull request diff
+  priority: must
+- id: K2
+  text: Concurrent branches merge without conflicts
+  priority: must
+- id: K3
+  text: One definition of a record's structure
+  priority: high
+options:
+- id: O1
+  text: One YAML file per record, JSON Schema as the definition
+  chosen: true
+- id: O2
+  text: An SQLite database
+  chosen: false
+  rejectedBecause: Binary files cannot be reviewed in a diff and conflict on every concurrent change.
+- id: O3
+  text: One YAML or JSON file holding every record
+  chosen: false
+  rejectedBecause: Every write touches the same file, so branches conflict.
+claims:
+- id: C1
+  text: Checking the same rule in both the schema and Go left the Go check unreachable, and the two copies could drift.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:050eabf
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: Corpora grow large enough that loading one file per record is too slow for a hook (see tests/bench).
+- text: A rule is needed that JSON Schema cannot state and that several tools must share.
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

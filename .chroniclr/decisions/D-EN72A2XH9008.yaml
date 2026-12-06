@@ -1,0 +1,44 @@
+id: D-EN72A2XH9008
+question: Q-PSMS006QY1NK
+statement: Count a decision as read only when a Bash command's output is exactly the summary printed by explain, ending with a receipt that carries the content hash and the hash of the text above it.
+rationale: 'Running the command is not reading it: output that is piped, filtered, cut short or combined with other output may not have reached the agent. The receipt ties the delivery to what was shown, and the content hash makes a change to the decision require reading it again.'
+force: required
+scope:
+  include:
+  - internal/render/receipt*.go
+  - internal/claudecode/**
+  - internal/session/**
+options:
+- id: O1
+  text: Receipt on the exact output
+  chosen: true
+- id: O2
+  text: Count any run of chroniclr explain
+  chosen: false
+  rejectedBecause: '`chroniclr explain X | head -1` would count as reading the whole explanation.'
+claims:
+- id: C1
+  text: Receipts that appeared inside a record's text or in filtered output could be counted before the receipt had to be the last line and match the payload hash.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:78a36cd
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: A receipt shows the summary reached the agent, not that the agent understood it.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'human:reviewer in the fifth review of PR #1'
+    assertedBy: human:reviewer
+    recordedBy: agent:claude-code
+    extraction: summary
+reconsiderWhen:
+- text: Claude Code offers a way to inject a document into the agent's context directly, so delivery no longer depends on a command's output.
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

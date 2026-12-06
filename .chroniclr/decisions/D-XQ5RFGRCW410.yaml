@@ -1,0 +1,28 @@
+id: D-XQ5RFGRCW410
+question: Q-C1FHDDJHR3H6
+statement: Require at most eight summaries (render.MaxRequired) for one edit, required decisions first and then by ID, each summary at most 8 KiB.
+rationale: Without a bound, a file under many decisions could need more reading than fits in the agent's context, and an agent whose context was reset half-way could never finish. Eight summaries of 8 KiB is at most 64 KiB, which makes progress possible though not certain.
+force: preferred
+scope:
+  include:
+  - internal/claudecode/hooks.go
+  - internal/render/markdown.go
+claims:
+- id: C1
+  text: Choosing by force and ID does not pick the decisions most relevant to the task.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://github.com/kawasima/chroniclr/issues/6
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+reconsiderWhen:
+- text: 'Dogfooding shows that the eight required decisions are often not the ones that matter for the edit (issue #6).'
+  claims:
+  - C1
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

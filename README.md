@@ -78,7 +78,7 @@ chroniclr record <<'JSON'
 JSON
 ```
 
-See [`spec/examples/`](spec/examples/) for complete records, including an annotation and a reframing.
+See [`spec/examples/`](spec/examples/) for complete records, including an annotation and a reframing. This repository records its own design decisions in [`.chroniclr/`](.chroniclr/).
 
 ## Commands
 

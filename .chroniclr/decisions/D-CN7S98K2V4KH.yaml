@@ -1,0 +1,16 @@
+id: D-CN7S98K2V4KH
+question: Q-Y0ERXGXG2HGR
+statement: Rebuild paged output for each page, and have each continuation carry the digest of the output it was cut from (--of); a page asked for with a digest the output no longer has is refused with a pointer to page 1.
+rationale: Records are append-only, so query results change even though no record does, and shifted page boundaries silently skip or repeat records. A digest of the result detects that without a snapshot store or cursors, and unrelated records do not invalidate a reading.
+force: preferred
+scope:
+  include:
+  - internal/render/page.go
+  - internal/cli/commands.go
+reconsiderWhen:
+- text: Corpora change so often during reading that agents keep restarting long outputs.
+recorded:
+  at: '2026-12-06T01:10:21Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

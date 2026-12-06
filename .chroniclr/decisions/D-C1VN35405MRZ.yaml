@@ -1,0 +1,25 @@
+id: D-C1VN35405MRZ
+question: Q-JZR9VGJC8EQV
+statement: Build the summary and the sections from one list of parts. Each part has its own budget, unused bytes carry forward, every part that has anything keeps at least a stub that names its section, and any part that leaves something out names the section that has it whole.
+rationale: Truncating the whole text let long annotations or diagnostics push out the decision, its rationale and when to reconsider it, and some pointers named sections that did not hold the omitted text. With parts, what matters most keeps its share, and every omission can be restored.
+force: preferred
+scope:
+  include:
+  - internal/render/markdown.go
+claims:
+- id: C1
+  text: Before the parts, 110 texts in a test fixture were in neither the summary nor the sections it named.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:b854cb1
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: 'A new field is added to a record: give it a part or a place in an existing one, and a field in TestShortOmissionsAreRestoredToo.'
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

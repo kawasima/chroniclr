@@ -1,0 +1,36 @@
+id: D-YPX0HXVBKTY8
+question: Q-MK1KMYDD7D3J
+statement: Refuse an edit only for an unread required summary, or once when the corpus has just become incomplete as far as the agent knows. Everything else the agent should know before editing goes with the edit as PreToolUse additionalContext.
+rationale: A refusal is how a hook stops an edit, not how it tells things. When refusals carried news, every ten further decisions or unreadable files stopped another edit, so the cost of a large corpus grew without bound after the required reading was done.
+force: preferred
+scope:
+  include:
+  - internal/claudecode/hooks.go
+claims:
+- id: C1
+  text: Claude Code accepts additionalContext from a PreToolUse hook without a permission decision, delivers it to the model and lets the edit proceed.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: A manual run of Claude Code 2.1.337 with a PreToolUse hook that returned only additionalContext
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Refusing to deliver news cost one refused edit per ten decisions beyond the required ones.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'human:reviewer in the fourth review of PR #1'
+    assertedBy: human:reviewer
+    recordedBy: agent:claude-code
+    extraction: summary
+reconsiderWhen:
+- text: A Claude Code release stops delivering PreToolUse additionalContext, or delivers it only after the tool runs.
+  claims:
+  - C1
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f
