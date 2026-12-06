@@ -15,11 +15,10 @@ import (
 	"github.com/kawasima/chroniclr/internal/session"
 )
 
-// What changed and who knows what are kept apart (see session.Turn). The
-// hooks observe a working tree whoever changed it, and only then check
-// what was observed against one context's knowledge. Checking is a step
-// of its own, recorded per agent: one agent's check never counts as
-// another's, and a check that could not be done or told is done again.
+// What changed and who knows what are kept apart (see session.Work). The
+// hooks observe a working tree whoever changed it, and then check what was
+// observed against one context's knowledge. A check keeps no progress of
+// its own: each time, it tells the agent what has not reached it.
 //
 // Notices are built per corpus. Each corpus has its own decisions and its
 // own way to reach them (render.Invocation), so the files, decisions and
@@ -53,37 +52,31 @@ type corpusChanges struct {
 const maxFilesNamed = 3
 
 // unreadChanges returns the decisions of the corpus at root whose reading
-// an edit of one of the files rels (relative to the top of its working
-// tree) would require and that read does not hold, strongest force first,
-// then by ID. With known, it also returns the binding decisions beyond the
-// required reading that known does not hold. Files under .chroniclr/ are
-// not code; any other file marks the turn as edited. It reports false when
-// the corpus could not be loaded.
-func (h *handler) unreadChanges(s *session.State, root string, rels []string, read, known func(id, hash string) bool) (corpusChanges, bool) {
+// an edit of one of the files rels (relative to the corpus root) would
+// require, except those skip holds, strongest force first, then by ID.
+// With known, it also returns the binding decisions beyond the required
+// reading that known does not hold. Files under .chroniclr/ are not code;
+// any other file marks the turn as edited. It reports false when the
+// corpus could not be loaded.
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) (corpusChanges, bool) {
 	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
 	c, err := corpus.Load(root)
 	if err != nil {
 		return g, false
 	}
-	// Git reports paths as the repository stores them, so they need none
-	// of the forms corpus.RelPaths derives for a path an agent wrote.
-	prefix := ""
-	if rs := corpus.RelPaths(s.Turn.Trees[root].Last.Top, root); len(rs) > 0 {
-		prefix = rs[0] + "/"
-	}
 	byID := map[string]*unreadChange{}
 	beyond := map[string]pendingDecision{}
+	hashes := map[string]string{} // many files share decisions
+	// Git reports paths as the repository stores them, so they need none
+	// of the forms corpus.RelPaths derives for a path an agent wrote.
 	for _, rel := range rels {
-		if !strings.HasPrefix(rel, prefix) {
-			continue
-		}
-		t := fileTarget{corpus: c, rels: []string{strings.TrimPrefix(rel, prefix)}, inv: g.inv}
+		t := fileTarget{corpus: c, rels: []string{rel}, inv: g.inv}
 		if t.inCorpusDir() {
 			continue
 		}
 		markEdited(s, root)
 		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
-		ds, res := pending(t)
+		ds, res := pending(t, hashes)
 		g.complete = g.complete && res.Complete
 		required, more := requiredReading(ds)
 		for _, d := range more {
@@ -92,7 +85,7 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 			}
 		}
 		for _, d := range required {
-			if read(d.Decision.ID, d.hash) {
+			if skip(d.Decision.ID, d.hash) {
 				continue
 			}
 			u := byID[d.Decision.ID]
@@ -122,16 +115,12 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 	return g, true
 }
 
-// tellChanges lists us, decisions of the corpus at root, under heading,
-// followed by how to read them, and returns how many it showed and how many
-// it reached (see listReaching). The heading names the corpus when the
-// notice has several or the agent reaches it with --root.
-func tellChanges(n *notice, heading, howToRead, root string, inv render.Invocation, us []unreadChange, several bool) (shown, reached int) {
-	if several || inv.Rooted() {
-		heading += fmt.Sprintf(" (decisions recorded in %s)", root)
-	}
-	lines := make([]string, len(us))
-	for i, u := range us {
+// tellChanges lists the decisions of g under heading, followed by how to
+// read them, records what reached context c, and returns how many reached
+// it: g.unread[:k].
+func tellChanges(n *notice, c *session.Context, heading, howToRead string, g corpusChanges, several bool) int {
+	lines := make([]string, len(g.unread))
+	for i, u := range g.unread {
 		files := u.files
 		more := ""
 		if len(files) > maxFilesNamed {
@@ -140,11 +129,25 @@ func tellChanges(n *notice, heading, howToRead, root string, inv render.Invocati
 		}
 		named := make([]string, len(files))
 		for j, f := range files {
-			named[j] = inv.Path(f)
+			named[j] = g.inv.Path(f)
 		}
 		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(named, ", "), more)
 	}
-	return n.listReaching(heading+":", lines, ids(pendingOf(us)), fmt.Sprintf(howToRead, inv.Cmd("explain", "<ID>")))
+	ds := pendingOf(g.unread)
+	shown, reached := n.list(heading+inCorpus(g.root, g.inv, several)+":", lines, ids(ds), "", fmt.Sprintf(howToRead, g.inv.Cmd("explain", "<ID>")))
+	delivered(c, ds, shown, reached)
+	return reached
+}
+
+// inCorpus names the corpus at root for a heading, when the notice concerns
+// several corpora or the agent reaches it with --root: what a list of that
+// corpus names, decisions or record files, is then told apart from another
+// corpus's.
+func inCorpus(root string, inv render.Invocation, several bool) string {
+	if several || inv.Rooted() {
+		return fmt.Sprintf(" (decisions recorded in %s)", root)
+	}
+	return ""
 }
 
 func pendingOf(us []unreadChange) []pendingDecision {

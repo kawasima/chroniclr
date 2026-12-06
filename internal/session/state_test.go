@@ -202,10 +202,45 @@ func TestReadingOneVersionKeepsAnother(t *testing.T) {
 	s := &State{Context: Context{Decisions: map[string]Seen{}}}
 	s.ReceiveIn("", "D-1", "h1")
 	s.ReceiveIn("", "D-1", "h2")
-	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedInTurn("D-1", "h1") || s.ReadBefore("D-1", "h1") {
+	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedByAnyone("D-1", "h1") || s.ReadBefore("D-1", "h1") {
 		t.Fatalf("%+v", s.Decisions["D-1"])
 	}
 	if !s.ReadBefore("D-1", "h3") {
 		t.Fatal("a version not read is not told as changed since read")
+	}
+}
+
+// Review of PR #10, third round: what agents read while changes were made
+// stops counting once the changes are settled, so an agent that ended
+// cannot stand in for the reading of later changes.
+func TestSettlingDropsWhatWasReadWhileTheChangesWereMade(t *testing.T) {
+	s := &State{Work: Work{Trees: map[string]*Tree{
+		"a": {Met: true, Changed: map[string]int{"x": 1}},
+		"b": {Met: true, Changed: map[string]int{"y": 1}},
+	}}}
+	s.ReceiveIn("sub", "D-1", "h")
+	s.Work.TellOf("sub", "D-2", "h")
+	s.Work.Settle([]string{"a"})
+	if s.ExplainedByAnyone("D-1", "h") || s.Work.ToldOf("sub", "D-2", "h") {
+		t.Fatal("what was read or told before settling still counts")
+	}
+	if len(s.Work.Changed("a")) != 0 || len(s.Work.Changed("b")) != 1 {
+		t.Fatalf("settled the wrong changes: %v %v", s.Work.Changed("a"), s.Work.Changed("b"))
+	}
+}
+
+// Review of PR #10, third round: a tree whose changes stay into the next
+// turn and cannot be recorded again is not observed, and keeps them.
+func TestChangesStayWhenTheTreeCannotBeRecordedAgain(t *testing.T) {
+	w := Work{Trees: map[string]*Tree{
+		"kept":  {Met: true, Changed: map[string]int{"x": 1}},
+		"clean": {Met: true},
+	}}
+	w.Restart()
+	if _, ok := w.Trees["clean"]; ok {
+		t.Fatal("a tree without changes outlived its turn")
+	}
+	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
+		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
 	}
 }

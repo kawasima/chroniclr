@@ -114,7 +114,7 @@ func TestShellEditsAreCheckedAfterTheCommandAndAtStop(t *testing.T) {
 		t.Fatalf("an unchanged tree was told again:\n%s", ctx)
 	}
 	o := stop(t, root)
-	if o.Decision != "block" || !strings.Contains(o.Reason, "nobody working in it has read") || !strings.Contains(o.Reason, preferredID) ||
+	if o.Decision != "block" || !strings.Contains(o.Reason, StopChangeHeading) || !strings.Contains(o.Reason, preferredID) ||
 		!strings.Contains(o.Reason, "Do not invent a decision") {
 		t.Fatalf("stop did not name the unread decision: %+v", o)
 	}
@@ -133,7 +133,7 @@ func TestShellEditAfterReadingIsOnlyAskedToBeRecorded(t *testing.T) {
 		t.Fatalf("told about a decision already read:\n%s", ctx)
 	}
 	o := stop(t, root)
-	if o.Decision != "block" || strings.Contains(o.Reason, "nobody working in it") || !strings.Contains(o.Reason, "Do not invent a decision") {
+	if o.Decision != "block" || strings.Contains(o.Reason, StopChangeHeading) || !strings.Contains(o.Reason, "Do not invent a decision") {
 		t.Fatalf("unexpected stop: %+v", o)
 	}
 }
@@ -214,13 +214,13 @@ func TestStopAcceptsWhatASubagentReadInTheTurn(t *testing.T) {
 		t.Fatalf("subagent told about what it read:\n%s", ctx)
 	}
 	fire(t, root, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "a1"})
-	if o := stop(t, root); o.Decision != "block" || strings.Contains(o.Reason, "nobody working in it") {
+	if o := stop(t, root); o.Decision != "block" || strings.Contains(o.Reason, StopChangeHeading) {
 		t.Fatalf("unexpected stop: %+v", o)
 	}
 	// The next turn starts over.
 	prompt(t, root)
 	write(t, root, "src/ast/Node.java", "class Again {}\n")
-	if o := stop(t, root); !strings.Contains(o.Reason, "nobody working in it") {
+	if o := stop(t, root); !strings.Contains(o.Reason, StopChangeHeading) {
 		t.Fatalf("a reading from an earlier turn was counted: %+v", o)
 	}
 }
@@ -457,12 +457,12 @@ func TestTwoPathsToOneRepositoryAreOne(t *testing.T) {
 func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
 	t.Parallel()
 	n := &notice{limit: 120}
-	k := n.list("Heading:", []string{"- one", "- two"}, "all", strings.Repeat("x", 100))
+	k, _ := n.list("Heading:", []string{"- one", "- two"}, nil, "all", strings.Repeat("x", 100))
 	if k != 0 || n.String() != "" {
 		t.Fatalf("list delivered without room for its trailer: %d %q", k, n.String())
 	}
 	n = &notice{limit: 200}
-	if k := n.list("Heading:", []string{"- one", "- two"}, "all", "Run it."); k != 2 || !strings.HasSuffix(n.String(), "\nRun it.") {
+	if k, _ := n.list("Heading:", []string{"- one", "- two"}, nil, "all", "Run it."); k != 2 || !strings.HasSuffix(n.String(), "\nRun it.") {
 		t.Fatalf("got %d %q", k, n.String())
 	}
 }
@@ -550,7 +550,7 @@ func TestAListReachesOnlyWhatItNames(t *testing.T) {
 		lines = append(lines, "- "+id+" [required] statement")
 	}
 	n := &notice{limit: 300}
-	shown, reached := n.listReaching("Heading:", lines, ids, "Run it.")
+	shown, reached := n.list("Heading:", lines, ids, "", "Run it.")
 	out := n.String()
 	if reached == 0 || reached == len(ids) || shown > reached || len(out) > 300 || !strings.HasSuffix(out, "\nRun it.") {
 		t.Fatalf("shown %d reached %d:\n%s", shown, reached, out)
@@ -634,5 +634,60 @@ func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
 	write(t, root, "src/ast/Node.java", "x")
 	if ctx := shell(t, root, map[string]any{"tool_name": "PowerShell"}, "Set-Content src/ast/Node.java x", ""); !strings.Contains(ctx, preferredID) {
 		t.Fatalf("not checked:\n%s", ctx)
+	}
+}
+
+// Review of PR #10, third round: decisions beyond the required ones that
+// cover changes in another corpus are told with that corpus and the command
+// that reads them, once.
+func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
+	t.Parallel()
+	here := corpus.Canonical(t.TempDir())
+	there := gitFixture(t)
+	binding(t, there, render.MaxRequired+2)
+	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
+	write(t, there, "src/hot/A.java", "x")
+	ctx := shell(t, here, nil, "gen", "")
+	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+there+")") ||
+		!strings.Contains(ctx, "Run `"+rooted(here, there).Cmd("explain", "<ID>")+"` for the ones that bear on it.") {
+		t.Fatalf("not told with its corpus:\n%s", ctx)
+	}
+	if ctx := shell(t, here, nil, "ls", ""); ctx != "" {
+		t.Fatalf("told again:\n%s", ctx)
+	}
+}
+
+// Review of PR #10, third round: a subagent that starts is told the
+// problems of the records in its own context; the main agent still is.
+func TestASubagentStartTellsOnlyItsOwnContext(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	rival := newDecision("D-0000000000P2", decision.ForcePreferred, "src/ast/**")
+	rival.Relations = []decision.Relation{{Type: "conflicts_with", Target: preferredID}}
+	mustCreate(t, root, rival.ID, rival)
+	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup", "agent_id": "sub"})
+	if !strings.Contains(o.HookSpecificOutput.AdditionalContext, "problem(s) you have not been shown") {
+		t.Fatalf("the subagent was not told:\n%s", o.HookSpecificOutput.AdditionalContext)
+	}
+	if o, _ := read(t, root, "src/x.java"); !strings.Contains(o.HookSpecificOutput.AdditionalContext, "problem(s) you have not been shown") {
+		t.Fatalf("what the subagent was told counted for the main agent:\n%s", o.HookSpecificOutput.AdditionalContext)
+	}
+}
+
+// Review of PR #10, third round: changes the end of a turn could not check
+// to the end are checked again at the end of the next.
+func TestChangesAStopCouldNotCheckPassToTheNextTurn(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "x")
+	shell(t, root, nil, "gen", "")
+	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
+	if o := stop(t, root); o.Decision != "block" || !strings.Contains(o.Reason, preferredID) {
+		t.Fatalf("not checked: %+v", o)
+	}
+	prompt(t, root)
+	if o := stop(t, root); o.Decision != "block" || !strings.Contains(o.Reason, preferredID) {
+		t.Fatalf("an incomplete check settled the changes: %+v", o)
 	}
 }

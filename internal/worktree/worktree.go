@@ -8,10 +8,12 @@
 // compared, and the files that commits in between touched are added.
 //
 // Where the file system keeps a change time, a file is identified by its
-// metadata with that time, which every write moves and no program can set
-// back, so no change is missed and no file is read: rewriting the same
-// bytes, or chmod, counts as a change. Elsewhere it is identified by a hash
-// of its content.
+// metadata with that time, and no file is read: rewriting the same bytes,
+// or chmod, counts as a change. This is the stat data Git itself relies on
+// for tracked files, and it misses what Git would miss: a change that
+// leaves size, times and mode as they were, which takes a program setting
+// the times back on purpose, as NTFS allows for its change time.
+// Elsewhere a file is identified by a hash of its content.
 //
 // Two snapshots show the difference between two moments, not the history
 // between them: a file changed and restored between them is not seen.
