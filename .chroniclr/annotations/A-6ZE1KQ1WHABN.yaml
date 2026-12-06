@@ -1,0 +1,15 @@
+id: A-6ZE1KQ1WHABN
+target:
+  decision: D-EN72A2XH9008
+text: 'ParseReceipt strips a trailing \r from the receipt line but hashes the text above it as received, so a summary delivered with CRLF line endings is not counted as read. Checked by converting an ExplainSummary to CRLF and calling ParseReceipt: LF accepted, CRLF rejected. Whether Claude Code on Windows can deliver CRLF output (for example through a PowerShell tool, which the hook does not watch) is unverified; see D-9YP2G9A99BAE C1.'
+provenance:
+  source: code:internal/render/receipt.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:358b5ef
+recorded:
+  at: '2026-12-06T02:42:13Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: 358b5ef0f101903878da9e7838eb285091d6c7c7
