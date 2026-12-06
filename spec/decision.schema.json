@@ -23,14 +23,10 @@
       "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$"
     },
     "statement": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S"
+      "$ref": "#/$defs/text"
     },
     "rationale": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S",
+      "$ref": "#/$defs/text",
       "description": "Why the chosen answer was chosen, in prose. Arguments and claims may give the reasoning in structure as well."
     },
     "force": {
@@ -80,9 +76,7 @@
             "pattern": "^K[0-9]+$"
           },
           "text": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S"
+            "$ref": "#/$defs/text"
           },
           "priority": {
             "enum": [
@@ -111,9 +105,7 @@
             "pattern": "^O[0-9]+$"
           },
           "text": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S"
+            "$ref": "#/$defs/text"
           },
           "chosen": {
             "type": "boolean"
@@ -150,9 +142,7 @@
             ]
           },
           "text": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S"
+            "$ref": "#/$defs/text"
           },
           "claims": {
             "type": "array",
@@ -198,9 +188,7 @@
         ],
         "properties": {
           "text": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S"
+            "$ref": "#/$defs/text"
           },
           "claims": {
             "type": "array",
@@ -305,9 +293,7 @@
           "pattern": "^C[0-9]+$"
         },
         "text": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
+          "$ref": "#/$defs/text"
         },
         "kind": {
           "enum": [
@@ -332,9 +318,7 @@
           "$ref": "#/$defs/provenance"
         },
         "verifyBy": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S"
+          "$ref": "#/$defs/text"
         }
       },
       "allOf": [
@@ -373,9 +357,7 @@
       ],
       "properties": {
         "source": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S",
+          "$ref": "#/$defs/text",
           "description": "Where the claim comes from. Required unless extraction is inference: a quote, a summary or an observation is of something, and the record must say of what."
         },
         "assertedBy": {
@@ -393,15 +375,11 @@
           ]
         },
         "revision": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S",
+          "$ref": "#/$defs/text",
           "description": "The version of the source that was read, such as git:<commit>, when the source can change."
         },
         "excerpt": {
-          "type": "string",
-          "minLength": 1,
-          "pattern": "\\S",
+          "$ref": "#/$defs/text",
           "description": "The part of the source the claim was taken from, as it read at the time."
         }
       },
@@ -425,6 +403,12 @@
           }
         }
       ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Text that is not blank."
     }
   },
   "allOf": [

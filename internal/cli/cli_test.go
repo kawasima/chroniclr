@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/claudecode"
+	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 )
 
@@ -509,7 +511,7 @@ func TestValidateCanBePaged(t *testing.T) {
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	os.MkdirAll(filepath.Join(dir, ".chroniclr", "decisions"), 0o755)
-	for i := range 400 {
+	for i := range 150 { // 150 lines of about 160 bytes exceed one 16 KiB page
 		os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", fmt.Sprintf("D-00000000%04d.yaml", i)), []byte("id: [\n"), 0o644)
 	}
 	all := run(t, dir, "", nil, "validate")
@@ -540,9 +542,20 @@ func TestResolveContinuesFromASubdirectoryWithAnAwkwardPath(t *testing.T) {
 	sub := filepath.Join(dir, "it's here", "deep")
 	os.MkdirAll(sub, 0o755)
 	run(t, dir, "", nil, "init")
+	// The corpus is only the setting here, so its files are written
+	// directly: recording each through the CLI would load the corpus once
+	// per record.
+	os.MkdirAll(filepath.Join(dir, ".chroniclr", "decisions"), 0o755)
 	long := strings.Repeat("A statement long enough to fill pages. ", 8) // clipped to 300 bytes per line
-	for i := range 60 {
-		recordJSON(t, dir, fmt.Sprintf(`{`+grounds+`"statement":"%d %s","scope":{"include":["**"]}}`, i, long), "record")
+	for i := range 60 {                                                  // 60 lines of about 330 bytes exceed one 16 KiB page
+		id := fmt.Sprintf("D-00000000%04d", i)
+		data, err := corpus.EncodeYAML(&decision.Decision{ID: id, Statement: fmt.Sprintf("%d %s", i, long), Rationale: "r", Force: decision.ForcePrecedent,
+			Scope: decision.Scope{Include: []string{"**"}}, ReconsiderWhen: []decision.Reconsideration{{Text: "x"}},
+			Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", id+".yaml"), data, 0o644)
 	}
 	target := filepath.Join(dir, "it's here", "A $x.java")
 	first := run(t, sub, "", nil, "resolve", "--path", target)

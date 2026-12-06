@@ -16,9 +16,7 @@
       "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$"
     },
     "text": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S"
+      "$ref": "decision.schema.json#/$defs/text"
     },
     "background": {
       "type": "string"

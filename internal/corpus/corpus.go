@@ -160,7 +160,7 @@ func loadKind[T any, PT interface {
 				// new way is a new problem.
 				Violations: []string{key("unreadable", rel, r.sum)},
 				Message:    fmt.Sprintf("%s could not be read: %v", rel, r.err),
-				kind:       k})
+				kind:       k, cause: r.err})
 			continue
 		}
 		into[idOf(r.rec)] = r.rec
@@ -255,7 +255,7 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 		return found[0], nil
 	case len(found) == 0 && len(unreadable) == 1:
 		d := unreadable[0]
-		return nil, fmt.Errorf("decision %s exists but %s", d.Subjects[0], strings.TrimPrefix(d.Message, filepath.ToSlash(filepath.Join(DirName, "decisions", d.Subjects[0]+".yaml"))+" "))
+		return nil, fmt.Errorf("decision %s exists but could not be read: %w", d.Subjects[0], d.cause)
 	case len(found) == 0:
 		return nil, fmt.Errorf("decision %s not found", ref)
 	case len(unreadable) > 0:

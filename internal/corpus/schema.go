@@ -59,21 +59,17 @@ var schemas = sync.OnceValues(func() (*compiled, error) {
 	return out, nil
 })
 
-// description returns the description of the schema at url or of the
-// nearest schema containing it.
+// description returns the description of the schema at url, the schema
+// whose keyword failed. Only that schema's own description says what the
+// value should be; the description of an enclosing schema is about
+// something else.
 func (s *compiled) description(url string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for {
-		if sch, err := s.compiler.Compile(url); err == nil && sch.Description != "" {
-			return sch.Description
-		}
-		i := strings.LastIndexByte(url, '/')
-		if i < 0 || !strings.Contains(url[:i], "#") {
-			return ""
-		}
-		url = url[:i]
+	if sch, err := s.compiler.Compile(url); err == nil {
+		return sch.Description
 	}
+	return ""
 }
 
 // Record is a record type: Question, Decision, Withdrawal, Annotation or Reframing.
@@ -121,14 +117,8 @@ func (all *compiled) schemaError(err error) error {
 		if len(e.Causes) == 0 {
 			loc := "/" + strings.Join(e.InstanceLocation, "/")
 			line := fmt.Sprintf("at %s: %s", loc, e.ErrorKind.LocalizedString(printer))
-			switch k := e.ErrorKind.(type) {
-			case *kind.Pattern:
-				if k.Want == `\S` {
-					line = fmt.Sprintf("at %s: is blank", loc)
-				} else if d := all.description(e.SchemaURL); d != "" {
-					line += " (" + d + ")"
-				}
-			case *kind.Not:
+			switch e.ErrorKind.(type) {
+			case *kind.Pattern, *kind.Not:
 				if d := all.description(e.SchemaURL); d != "" {
 					line += " (" + d + ")"
 				}

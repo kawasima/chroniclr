@@ -75,21 +75,12 @@ func (d *Decision) Validate() error {
 	return errors.Join(errs...)
 }
 
-// checkPattern checks that a scope pattern can match the paths it is
-// matched against: repository-relative, slash-separated and clean, such as
-// "src/ast/Node.java". A pattern that could never match one would leave
-// the decision silently out of effect.
+// checkPattern checks what the schema cannot: that a scope pattern is valid
+// doublestar syntax. Its form as a clean repository-relative path is a
+// schema rule ($defs/glob).
 func checkPattern(p string) error {
 	if strings.Contains(p, "\\") || !doublestar.ValidatePattern(p) {
 		return errors.New("is not a valid repository-relative glob")
-	}
-	for _, seg := range strings.Split(p, "/") {
-		switch seg {
-		case "":
-			return errors.New(`has an empty path segment; write it without a leading, trailing or doubled "/" (a directory is "dir/**")`)
-		case ".", "..":
-			return errors.New(`has a "." or ".." segment; write it relative to the repository root without them`)
-		}
 	}
 	return nil
 }

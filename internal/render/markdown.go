@@ -27,6 +27,9 @@ const SummaryBudget = 8 * 1024
 // MaxRequired is the most decisions a single edit can require reading.
 const MaxRequired = 8
 
+// maxTail is the most bytes the closing pointer to the sections may take.
+const maxTail = 1024
+
 // receiptRoom is the most bytes the receipt line and the blank line
 // before it take.
 const receiptRoom = 256
@@ -82,14 +85,22 @@ var Sections = func() []string {
 // use, and the section that has it in full. The parts come in order of
 // importance, and bytes a part does not use go to the parts after it.
 type part struct {
+	name    string
 	section string
 	budget  int
 	write   func(a *abridger, e *query.Explanation)
 }
 
+// stub is the least a part that has anything says: that it exists and
+// where it is. Room for it is set aside before the budget is shared, so no
+// part disappears from the summary without a trace.
+func (p part) stub() string {
+	return fmt.Sprintf("\n%s: left out for space; in full: --section %s.\n", p.name, p.section)
+}
+
 var parts = []part{
-	{"related", 900, statusPart},
-	{"context", 300, func(a *abridger, e *query.Explanation) {
+	{"Status", "related", 900, statusPart},
+	{"Question", "context", 300, func(a *abridger, e *query.Explanation) {
 		if q := e.Question; q != nil {
 			a.printf("\n## Question %s\n\n%s\n", q.ID, a.clip(block(q.Text), clipShort))
 			if q.Background != "" {
@@ -97,19 +108,19 @@ var parts = []part{
 			}
 		}
 	}},
-	{"related", 80, func(a *abridger, e *query.Explanation) {
+	{"Reframings", "related", 80, func(a *abridger, e *query.Explanation) {
 		if n := len(e.Reframings); n > 0 {
 			a.printf("The question was reframed %d time(s).\n", n)
 			a.omitted()
 		}
 	}},
-	{"context", 1000, func(a *abridger, e *query.Explanation) {
+	{"Decision", "context", 1000, func(a *abridger, e *query.Explanation) {
 		a.printf("\n## Decision\n\n%s\n", block(e.Decision.Statement))
 	}},
-	{"context", 1000, func(a *abridger, e *query.Explanation) {
+	{"Rationale", "context", 1000, func(a *abridger, e *query.Explanation) {
 		a.printf("\n## Rationale\n\n%s\n", block(e.Decision.Rationale))
 	}},
-	{"reconsider", 600, func(a *abridger, e *query.Explanation) {
+	{"Reconsider when", "reconsider", 600, func(a *abridger, e *query.Explanation) {
 		a.printf("\n## Reconsider when\n\n")
 		a.list(len(e.Decision.ReconsiderWhen), func(i int) {
 			r := e.Decision.ReconsiderWhen[i]
@@ -120,7 +131,7 @@ var parts = []part{
 			a.printf("\n")
 		})
 	}},
-	{"arguments", 650, func(a *abridger, e *query.Explanation) {
+	{"Options", "arguments", 650, func(a *abridger, e *query.Explanation) {
 		d := e.Decision
 		if len(d.Options) == 0 {
 			return
@@ -142,7 +153,7 @@ var parts = []part{
 			a.omitted()
 		}
 	}},
-	{"arguments", 300, func(a *abridger, e *query.Explanation) {
+	{"Criteria", "arguments", 300, func(a *abridger, e *query.Explanation) {
 		d := e.Decision
 		if len(d.Criteria) == 0 {
 			return
@@ -157,7 +168,7 @@ var parts = []part{
 			a.printf("- %s%s %s\n", c.ID, prio, indent(a.clip(c.Text, clipShort), "  "))
 		})
 	}},
-	{"claims", 550, func(a *abridger, e *query.Explanation) {
+	{"Claims", "claims", 550, func(a *abridger, e *query.Explanation) {
 		d := e.Decision
 		if len(d.Claims) == 0 {
 			return
@@ -169,7 +180,7 @@ var parts = []part{
 		})
 		a.omitted() // provenance is only in the section
 	}},
-	{"consequences", 300, func(a *abridger, e *query.Explanation) {
+	{"Expected consequences", "consequences", 300, func(a *abridger, e *query.Explanation) {
 		cq := e.Decision.Consequences
 		if cq == nil || len(cq.Expected)+len(cq.AcceptedTradeoffs) == 0 {
 			return
@@ -181,7 +192,7 @@ var parts = []part{
 		}
 		a.list(len(items), func(i int) { a.printf("- %s\n", indent(a.clip(items[i], clipShort), "  ")) })
 	}},
-	{"annotations", 400, func(a *abridger, e *query.Explanation) {
+	{"Added after the decision", "annotations", 400, func(a *abridger, e *query.Explanation) {
 		if len(e.Annotations) == 0 {
 			return
 		}
@@ -194,7 +205,7 @@ var parts = []part{
 			a.printf("- %s on %s: %s\n", x.ID, annotationTarget(x), a.clip(FirstLine(x.Text), clipShort))
 		})
 	}},
-	{"related", 250, func(a *abridger, e *query.Explanation) {
+	{"Related decisions", "related", 250, func(a *abridger, e *query.Explanation) {
 		if len(e.Related) == 0 {
 			return
 		}
@@ -204,7 +215,7 @@ var parts = []part{
 			a.printf("- %s %s [%s, %s] %s\n", r.Type, r.Decision.ID, r.Decision.Force, r.Lifecycle, a.clip(FirstLine(r.Decision.Statement), clipShort))
 		})
 	}},
-	{"context", 150, func(a *abridger, e *query.Explanation) {
+	{"Context", "context", 150, func(a *abridger, e *query.Explanation) {
 		if c := e.Decision.Context; c != "" {
 			a.printf("\n## Context\n\n%s\n", block(c))
 		}
@@ -301,22 +312,39 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n", d.ID, FirstLine(d.Statement))
 	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">"))
-	// The title, the tail and the receipt come first out of the budget;
-	// the parts share the rest. Each part gets its own share plus what
-	// earlier parts left, as long as anything is left, so the most
-	// important parts keep their room however long the rest is.
-	left := SummaryBudget - b.Len() - len(tail) - receiptRoom
+	if len(tail) > maxTail {
+		// A repository path too long to repeat; the agent has it already.
+		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s>`.\n", d.ID, strings.Join(Sections, "|"))
+	}
+	// Each part is written in full first. The title, the tail, the receipt
+	// and a stub for every part that has anything are set aside; the rest
+	// is shared in order of importance. A part gets its own share plus what
+	// earlier parts left, as far as the rest goes; one that cannot fit even
+	// abridged is replaced by its stub.
+	written := make([]abridger, len(parts))
+	stubs := 0
+	for i, p := range parts {
+		p.write(&written[i], e)
+		if written[i].b.Len() > 0 {
+			stubs += len(p.stub())
+		}
+	}
+	left := SummaryBudget - b.Len() - len(tail) - receiptRoom - stubs
 	carry := 0
-	for _, p := range parts {
-		var a abridger
-		p.write(&a, e)
-		allowed := min(p.budget+carry, left)
+	for i, p := range parts {
+		a := &written[i]
+		if a.b.Len() == 0 {
+			carry += p.budget
+			continue
+		}
+		stub := p.stub()
+		allowed := min(p.budget+carry, left+len(stub))
 		text := a.render(p.section, allowed)
 		if len(text) > allowed {
-			text = "" // not even the pointer to its section fits
+			text = stub
 		}
-		carry = p.budget + carry - len(text)
-		left -= len(text)
+		left -= len(text) - len(stub)
+		carry = max(p.budget+carry-len(text), 0)
 		b.WriteString(text)
 	}
 	b.WriteString(tail)

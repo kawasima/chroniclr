@@ -41,8 +41,10 @@ type Diagnostic struct {
 	// "competing-answers Q-…". The size of a violation is the number of
 	// subjects; see Grows.
 	Violations []string `json:"-"`
-	// kind is, for an unreadable file, the kind of record it should hold.
-	kind decision.Kind
+	// kind is, for an unreadable file, the kind of record it should hold,
+	// and cause why it could not be read.
+	kind  decision.Kind
+	cause error
 }
 
 // violationSizes maps each violation of ds to its largest size.

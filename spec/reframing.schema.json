@@ -33,9 +33,7 @@
       "description": "broader: `to` is broader than `from`."
     },
     "reason": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S"
+      "$ref": "decision.schema.json#/$defs/text"
     },
     "recorded": {
       "$ref": "decision.schema.json#/$defs/recorded"

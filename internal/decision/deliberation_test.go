@@ -56,17 +56,3 @@ func TestDeliberationRules(t *testing.T) {
 		}
 	}
 }
-
-// Scope patterns are matched against clean repository-relative paths; one
-// that can never match such a path is refused, not silently ineffective.
-func TestScopePatternsMustBeAbleToMatch(t *testing.T) {
-	for p, ok := range map[string]bool{
-		"src/**": true, "**": true, "src/ast/Node.java": true, "src/*.{java,kt}": true,
-		"./src/**": false, "../src/**": false, "src/ast/": false, "/src/**": false, "src//a": false, "src/./a": false,
-	} {
-		d := &Decision{ID: "D-000000000001", Scope: Scope{Include: []string{p}}}
-		if err := d.Validate(); (err == nil) != ok {
-			t.Errorf("%q: %v", p, err)
-		}
-	}
-}

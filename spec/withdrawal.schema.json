@@ -20,9 +20,7 @@
       "$ref": "decision.schema.json#/$defs/decisionId"
     },
     "reason": {
-      "type": "string",
-      "minLength": 1,
-      "pattern": "\\S"
+      "$ref": "decision.schema.json#/$defs/text"
     },
     "recorded": {
       "$ref": "decision.schema.json#/$defs/recorded"

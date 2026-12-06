@@ -207,7 +207,26 @@ func TestSchemaErrorsSayWhatToChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.(map[string]any)["statement"] = "  "
-	if err := DecodeRecord(decision.KindDecision, g, &decision.Decision{}); err == nil || !strings.Contains(err.Error(), "at /statement: is blank") {
+	if err := DecodeRecord(decision.KindDecision, g, &decision.Decision{}); err == nil || !strings.Contains(err.Error(), "(Text that is not blank.)") {
 		t.Errorf("blank statement: %v", err)
+	}
+	g, _ = ParseYAML([]byte(validYAML))
+	g.(map[string]any)["question"] = "Q-bad"
+	if err := DecodeRecord(decision.KindDecision, g, &decision.Decision{}); err == nil || strings.Contains(err.Error(), "immutable snapshot") {
+		t.Errorf("a malformed ID is described by the whole schema's description: %v", err)
+	}
+}
+
+// Scope patterns are matched against clean repository-relative paths; one
+// that can never match such a path is refused, not silently ineffective.
+func TestScopePatternsMustBeAbleToMatch(t *testing.T) {
+	for p, ok := range map[string]bool{
+		"src/**": true, "**": true, "src/ast/Node.java": true, "src/*.{java,kt}": true,
+		"./src/**": false, "../src/**": false, "src/ast/": false, "/src/**": false, "src//a": false, "src/./a": false, "src/[a": false,
+	} {
+		_, err := decodeDecision(strings.Replace(validYAML, "- src/**", "- '"+p+"'", 1))
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", p, err)
+		}
 	}
 }

@@ -227,7 +227,7 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 		t.Fatalf("summary is %d bytes", len(summary))
 	}
 	named := map[string]bool{}
-	for _, m := range regexp.MustCompile(`(?:in full: |see )--section (\w+)`).FindAllStringSubmatch(summary, -1) {
+	for _, m := range regexp.MustCompile(`in full: --section (\w+)`).FindAllStringSubmatch(summary, -1) {
 		named[m[1]] = true
 	}
 	var restored strings.Builder
@@ -273,6 +273,33 @@ func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
 	for _, want := range []string{"Force: required", "Status: current", "## Decision", "## Rationale\n\nRATIONALE-START", "## Reconsider when\n\n- RECONSIDER-START", "## Claims", "Chroniclr-Explain-Receipt"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q", want)
+		}
+	}
+}
+
+// No part of a summary disappears without a trace, however long the
+// repository path in its commands and however long every part is.
+func TestEveryPartLeavesATrace(t *testing.T) {
+	huge := strings.Repeat("x", 5000)
+	e := explanation(huge, huge)
+	d := e.Decision
+	d.Rationale = huge
+	d.Consequences = &decision.Consequences{Expected: []string{huge}}
+	e.Annotations = []*decision.Annotation{{ID: "A-000000000001", Text: huge}}
+	for i := range 9 {
+		d.Options = append(d.Options, decision.Option{ID: fmt.Sprintf("O%d", i+1), Text: huge, Chosen: i == 0})
+		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: huge, Kind: "fact", Status: "unverified", Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "inference"}})
+		d.Criteria = append(d.Criteria, decision.Criterion{ID: fmt.Sprintf("K%d", i+1), Text: huge})
+	}
+	for _, root := range []string{"/repo", "/" + strings.Repeat("deep/", 800)} {
+		out := ExplainSummary(e, NewInvocation("/x", root, true))
+		if len(out) > SummaryBudget {
+			t.Fatalf("summary is %d bytes", len(out))
+		}
+		for _, name := range []string{"Decision", "Rationale", "Reconsider when", "Options", "Criteria", "Claims", "Expected consequences", "Added after the decision", "Context"} {
+			if !strings.Contains(out, "## "+name) && !strings.Contains(out, "\n"+name+": left out for space") {
+				t.Errorf("root of %d bytes: %s left no trace", len(root), name)
+			}
 		}
 	}
 }
