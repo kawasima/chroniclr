@@ -137,8 +137,17 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 			maybe = append(maybe, rel)
 		}
 	}
+	// The earlier HEAD is looked up once, and only if something is compared
+	// with it.
+	if before.Head == now.Head && len(maybe) == 0 {
+		return sorted(changed), now, nil
+	}
+	old, err := now.held(before.Head)
+	if err != nil {
+		return nil, nil, err
+	}
 	if before.Head != now.Head {
-		committed, err := now.between(dir, before.Head)
+		committed, err := now.between(dir, old)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -151,7 +160,7 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		}
 	}
 	if len(maybe) > 0 {
-		differ, err := now.differFrom(before.Head, maybe)
+		differ, err := now.differFrom(old, maybe)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -159,12 +168,16 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 			changed[rel] = true
 		}
 	}
-	out := make([]string, 0, len(changed))
-	for rel := range changed {
+	return sorted(changed), now, nil
+}
+
+func sorted(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for rel := range set {
 		out = append(out, rel)
 	}
 	slices.Sort(out)
-	return out, now, nil
+	return out
 }
 
 // take records the working tree under dir, whose top is top, with one Git
@@ -302,8 +315,8 @@ const maxPathArgs = 16 << 10
 // leave out, such as line endings a filter normalizes, is none. Only rels
 // are put in a throwaway index of from, so Git reads only their files, and
 // the repository's index and Git directory are left as they were. A file from does
-// not hold differs if it is there now. A commit that no longer exists, or
-// none at all, holds nothing.
+// not hold differs if it is there now; from is "" for no commit, which
+// holds nothing.
 func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	want := make(map[string]bool, len(rels))
 	for _, rel := range rels {
@@ -318,22 +331,17 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 			args = append(append(args, "--"), rels...)
 		}
 		out, err := git(s.Top, args...)
-		var exit *exec.ExitError
-		switch {
-		case errors.As(err, &exit):
-			// Only Git saying the commit is not there means it is gone.
-		case err != nil:
+		if err != nil {
 			return nil, err
-		default:
-			for _, e := range strings.Split(string(out), "\x00") {
-				// mode SP type SP object TAB path; a submodule is not looked at.
-				meta, rel, ok := strings.Cut(e, "\t")
-				if !ok || !want[rel] || strings.Contains(meta, " commit ") {
-					continue
-				}
-				delete(want, rel)
-				entries.WriteString(e + "\x00")
+		}
+		for _, e := range strings.Split(string(out), "\x00") {
+			// mode SP type SP object TAB path; a submodule is not looked at.
+			meta, rel, ok := strings.Cut(e, "\t")
+			if !ok || !want[rel] || strings.Contains(meta, " commit ") {
+				continue
 			}
+			delete(want, rel)
+			entries.WriteString(e + "\x00")
 		}
 	}
 	var out []string
@@ -372,21 +380,33 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	return out, nil
 }
 
-// between returns the files under dir that differ between the commit from
-// and HEAD. A commit that no longer exists, or none at all, is compared as
-// an empty tree: every file of the other side differs. No empty tree is
-// named, since its ID depends on the repository's object format.
-func (s *Snapshot) between(dir, from string) ([]string, error) {
-	if from != "" {
-		if _, err := git(dir, "cat-file", "-e", from+"^{commit}"); err != nil {
-			// Only Git saying the commit is not there means it is gone.
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				return nil, err
-			}
-			from = ""
-		}
+// held returns the commit from if the repository still holds it, and ""
+// if Git says it does not, as after a reset and a garbage collection: a
+// commit that is gone is compared as no commit, which holds nothing. Git
+// failing to say is not the commit being gone, and is an error. cat-file -e
+// says an object is missing by exiting 1 with nothing on stderr; from is a
+// full object name, so its format is valid.
+func (s *Snapshot) held(from string) (string, error) {
+	if from == "" {
+		return "", nil
 	}
+	_, err := git(s.Top, "cat-file", "-e", from)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return from, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0:
+		return "", nil
+	default:
+		return "", fmt.Errorf("cannot tell whether commit %s is still in %s: %w", from, s.Top, err)
+	}
+}
+
+// between returns the files under dir that differ between the commit from
+// and HEAD. No commit, from "", is compared as an empty tree: every file of
+// the other side differs. No empty tree is named, since its ID depends on
+// the repository's object format.
+func (s *Snapshot) between(dir, from string) ([]string, error) {
 	var out []byte
 	var err error
 	switch to := s.Head; {
@@ -416,7 +436,28 @@ func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte,
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotePath=false"}, args...)...)
 	// Status may refresh the index; it must not wait for or take a lock
 	// another Git process holds.
-	cmd.Env = append(append(os.Environ(), "GIT_OPTIONAL_LOCKS=0"), env...)
+	// Paths given to Git are files, never patterns: a file named
+	// ":(glob)x" is that file.
+	cmd.Env = append(append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1"), env...)
 	cmd.Stdin = stdin
-	return cmd.Output()
+	out, err := cmd.Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		// The exit stays inspectable; what Git said goes with it.
+		err = fmt.Errorf("git %s: %w: %s", subcommand(args), err, strings.TrimSpace(string(exit.Stderr)))
+	}
+	return out, err
+}
+
+// subcommand names the Git command args run, past the options before it.
+func subcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "-c":
+			i++
+		case !strings.HasPrefix(args[i], "-"):
+			return args[i]
+		}
+	}
+	return ""
 }

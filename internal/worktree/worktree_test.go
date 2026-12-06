@@ -105,32 +105,18 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	}
 }
 
-func TestSinceSeesCommitsAndResets(t *testing.T) {
+// A commit Git no longer holds, as after a reset and a garbage
+// collection, is compared as none: every file differs.
+func TestSinceComparesAGoneCommitAsNone(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	before, _ := Take(top)
-	put(t, filepath.Join(top, "sub", "a"), "committed\n")
-	run(t, top, "commit", "-qam", "c")
-	changed, after := since(t, top, before)
-	if !slices.Equal(changed, []string{"sub/a"}) {
-		t.Fatalf("commit: got %v", changed)
+	before, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Committing a change already observed changes no file (#15); a file
-	// changed again as it is committed is still seen.
-	put(t, filepath.Join(top, "sub", "a"), "observed\n")
-	put(t, filepath.Join(top, "sub", "b"), "observed\n")
-	dirty, _ := Take(top)
-	put(t, filepath.Join(top, "sub", "b"), "changed as committed\n")
-	run(t, top, "commit", "-qam", "observed")
-	if changed, _ := since(t, top, dirty); !slices.Equal(changed, []string{"sub/b"}) {
-		t.Fatalf("commit of observed changes: got %v", changed)
-	}
-	run(t, top, "reset", "-q", "--hard", "HEAD~1")
-	// A commit that no longer exists is compared as an empty tree.
-	run(t, top, "reset", "-q", "--hard", "HEAD~1")
-	after.Head = "0123456789012345678901234567890123456789"
-	if changed, _ := since(t, top, after); len(changed) != 3 {
-		t.Fatalf("lost commit: got %v", changed)
+	before.Head = strings.Repeat("0", len(before.Head))
+	if changed, _ := since(t, top, before); len(changed) != 3 {
+		t.Fatalf("got %v", changed)
 	}
 }
 
@@ -297,7 +283,18 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 	t.Parallel()
 	type step = func(t *testing.T, top string)
 	at := func(top string, rel ...string) string { return filepath.Join(append([]string{top}, rel...)...) }
-	edit := func(rel, text string) step { return func(t *testing.T, top string) { put(t, at(top, rel), text) } }
+	edit := func(rel, text string) step {
+		return func(t *testing.T, top string) {
+			p := at(top, filepath.FromSlash(rel))
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+				if strings.Contains(rel, ":") {
+					t.Skipf("the file system refuses %q: %v", rel, err)
+				}
+				t.Fatal(err)
+			}
+		}
+	}
 	git := func(args ...string) step { return func(t *testing.T, top string) { run(t, top, args...) } }
 	commit := func(t *testing.T, top string) { run(t, top, "add", "-A"); run(t, top, "commit", "-qm", "c") }
 	steps := func(ss ...step) step {
@@ -331,62 +328,90 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		config         []string // git config key value, set first
 		before, during step
 		want           []string
+		// compared is whether Git compares a file with the earlier HEAD,
+		// through the throwaway index, rather than the status settling it.
+		compared bool
 	}{
 		{name: "an edit", during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
 		{name: "an edit committed in the same step", during: steps(edit("sub/a", "x\n"), commit), want: []string{"sub/a"}},
 		{name: "an observed edit committed", before: edit("sub/a", "x\n"), during: commit},
+		{name: "an observed edit changed again as it is committed", before: edit("sub/a", "x\n"), during: steps(edit("sub/a", "y\n"), commit), want: []string{"sub/a"}},
 		{name: "an observed deletion committed", before: remove("sub/a"), during: commit},
 		{name: "an observed rename committed", before: func(t *testing.T, top string) { must(os.Rename(at(top, "sub", "a"), at(top, "sub", "c")))(t, top) }, during: commit},
-		{name: "reset --soft", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
-		{name: "reset --mixed", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
-		{name: "reset --mixed leaving an added file untracked", before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --soft", compared: true, before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
+		{name: "reset --mixed", compared: true, before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --mixed leaving an added file untracked", compared: true, before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
 		{name: "reset --hard", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--hard", "HEAD~1"), want: []string{"sub/a"}},
-		{name: "rm --cached", during: git("rm", "-q", "--cached", "sub/a")},
-		{name: "rm --cached, then changed", during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
-		{name: "staged, then restored in the working tree", during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
+		{name: "rm --cached", compared: true, during: git("rm", "-q", "--cached", "sub/a")},
+		{name: "rm --cached, then changed", compared: true, during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "staged, then restored in the working tree", compared: true, during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
 		{name: "an edit staged", during: steps(edit("sub/a", "x\n"), git("add", "sub/a")), want: []string{"sub/a"}},
 		{name: "a new file staged, then deleted", during: steps(edit("sub/n", "n\n"), git("add", "sub/n"), remove("sub/n"))},
 		{name: "a new file", during: edit("sub/n", "n\n"), want: []string{"sub/n"}},
 		{name: "chmod +x", during: func(t *testing.T, top string) { must(os.Chmod(at(top, "sub", "a"), 0o755))(t, top) }, want: modeChange(t, "sub/a")},
-		// Review of PR #18: the throwaway index must not take how the
-		// repository keeps its index.
-		{name: "rm --cached, then changed, with core.ignoreStat", config: []string{"core.ignoreStat", "true"},
-			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
-		{name: "rm --cached with core.ignoreStat", config: []string{"core.ignoreStat", "true"}, during: git("rm", "-q", "--cached", "sub/a")},
-		{name: "rm --cached, then changed, with core.splitIndex", config: []string{"core.splitIndex", "true"},
-			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
 		// Git compares by the repository's filters: line endings a clean
 		// filter removes are no difference.
-		{name: "line endings a filter removes", config: []string{"filter.lf.clean", "tr -d '\\r'"},
+		{name: "line endings a filter removes", compared: true, config: []string{"filter.lf.clean", "tr -d '\\r'"},
 			before: steps(edit(".gitattributes", "sub/a filter=lf\n"), commit),
 			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "a\r\n"))},
 		{name: "a symbolic link changed", before: steps(symlink("a", "sub/l"), commit), during: symlink("b", "sub/l"), want: []string{"sub/l"}},
-		{name: "a symbolic link kept while HEAD moves", before: steps(symlink("a", "sub/l"), commit, edit("sub/b", "x\n"), commit),
-			during: git("reset", "-q", "--mixed", "HEAD~1")},
+		// Review of PR #18: links compared with the earlier HEAD.
+		{name: "rm --cached of a symbolic link", compared: true, before: steps(symlink("a", "sub/l"), commit), during: git("rm", "-q", "--cached", "sub/l")},
+		{name: "rm --cached of a symbolic link, then retargeted", compared: true, before: steps(symlink("a", "sub/l"), commit),
+			during: steps(git("rm", "-q", "--cached", "sub/l"), symlink("b", "sub/l")), want: []string{"sub/l"}},
+		// Review of PR #18: paths are files, not patterns; one that Git
+		// would read as a pattern must not hide another file's change.
+		{name: "files named like pathspecs", compared: true, before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
+			during: steps(git("--literal-pathspecs", "rm", "-q", "--cached", "--", "sub/a", ":(glob)g", ":x"), remove("sub/a")), want: []string{"sub/a"}},
 	}
+	// Review of PR #18: what is reported and what is left behind do not
+	// depend on how the repository keeps its index. Cases that Git compares
+	// with the earlier HEAD run again with these settings, set for the
+	// observation only, after the case's own Git commands.
+	const indexSettings = "[core]\n\tignoreStat = true\n\tsplitIndex = true\n\tuntrackedCache = true\n[index]\n\tsparse = true\n"
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			top := repo(t)
-			if tc.config != nil {
-				run(t, top, "config", tc.config[0], tc.config[1])
+		variants := []string{""}
+		if tc.compared {
+			variants = append(variants, indexSettings)
+		}
+		for _, settings := range variants {
+			name := tc.name
+			if settings != "" {
+				name += " with index settings"
 			}
-			if tc.before != nil {
-				tc.before(t, top)
-			}
-			before, err := Take(top)
-			if err != nil {
-				t.Fatal(err)
-			}
-			tc.during(t, top)
-			gitDir := gitState(t, top)
-			if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
-				t.Fatalf("got %v, want %v", changed, tc.want)
-			}
-			if after := gitState(t, top); after != gitDir {
-				t.Fatalf("observing changed the Git directory: %s", lineDiff(gitDir, after))
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				top := repo(t)
+				if tc.config != nil {
+					run(t, top, "config", tc.config[0], tc.config[1])
+				}
+				if tc.before != nil {
+					tc.before(t, top)
+				}
+				before, err := Take(top)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.during(t, top)
+				if settings != "" {
+					f, err := os.OpenFile(filepath.Join(top, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+					if err == nil {
+						_, err = f.WriteString(settings)
+						f.Close()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				gitDir := gitState(t, top)
+				if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
+					t.Fatalf("got %v, want %v", changed, tc.want)
+				}
+				if after := gitState(t, top); after != gitDir {
+					t.Fatalf("observing changed the Git directory: %s", lineDiff(gitDir, after))
+				}
+			})
+		}
 	}
 }
 
@@ -494,5 +519,26 @@ func TestDifferFromManyFiles(t *testing.T) {
 	differ, err := s.differFrom(s.Head, rels)
 	if err != nil || !slices.Equal(differ, []string{"sub/a"}) {
 		t.Fatalf("got %v %v", differ, err)
+	}
+}
+
+// A commit Git says is gone is no commit; Git failing to say is an error,
+// not the commit being gone.
+func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	s, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.held(s.Head); got != s.Head || err != nil {
+		t.Fatalf("held: %q %v", got, err)
+	}
+	if got, err := s.held(strings.Repeat("0", len(s.Head))); got != "" || err != nil {
+		t.Fatalf("gone: %q %v", got, err)
+	}
+	broken := &Snapshot{Top: t.TempDir()}
+	if _, err := broken.held(s.Head); err == nil {
+		t.Fatal("a repository Git cannot read was taken to hold no commit")
 	}
 }
