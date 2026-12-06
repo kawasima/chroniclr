@@ -297,13 +297,12 @@ func (m *model) incomplete() bool {
 // problems checks what an agent was told of a broken record. A hook that
 // checks changes reads the records, and so sees them fixed.
 func (m *model) problems(agent, out string) {
-	if m.content[unloadable] != "" {
-		return // told with the broken file; the promise is checked for that file alone
-	}
 	if len(m.changed) > 0 && m.content[brokenRecord] == "" {
 		m.fixSeen = true
 	}
-	told := strings.Contains(out, "could not read")
+	// The promise is checked for the broken file; the directory of
+	// withdrawals may be told with it.
+	told := strings.Contains(out, brokenRecord+" could not be read")
 	switch {
 	case told && m.toldBroken[agent] == m.breaking+1:
 		m.t.Errorf("problems: %s was told again of a breaking it knows:\n%s", agentName(agent), out)

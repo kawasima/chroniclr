@@ -65,7 +65,7 @@ func TestAHookThatFailsSaysSoAndKeepsWhatItDecided(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "state")
 	os.WriteFile(notADir, nil, 0o644)
 	t.Setenv("CHRONICLR_STATE_DIR", notADir)
-	o := failing(t, t.TempDir(), map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	o := failing(t, repo(t), map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	if ctx := o.HookSpecificOutput.AdditionalContext; !strings.Contains(ctx, "version 0.0.1") || !strings.Contains(ctx, "could not finish its SessionStart hook") {
 		t.Errorf("start: %q", ctx)
 	}
