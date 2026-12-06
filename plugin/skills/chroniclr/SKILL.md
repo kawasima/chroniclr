@@ -71,7 +71,7 @@ JSON
 
 Rules for recording:
 
-- Leave `force` as `precedent` unless the person you are working for asked for a stronger one.
+- Leave `force` as `precedent` unless the person you are working for asked for a stronger one. When superseding, leave `force` out: the successor keeps the strongest force of what it replaces. Give a weaker one only if that is part of the new decision, and say why in `rationale`.
 - Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
 - Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.
 - If you went ahead without verifying a claim, set `"assumed": true`, leave its status `unverified`, and say in `verifyBy` what would settle it.

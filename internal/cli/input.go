@@ -53,14 +53,12 @@ func objects(v any) []map[string]any {
 }
 
 // completeDecision fills what chroniclr assigns to a decision read from
-// input: its recorder, default force and claim status, and the local IDs
-// of criteria, options and claims that have none.
+// input: its recorder, default claim status, and the local IDs of criteria,
+// options and claims that have none. The default force depends on the
+// command, so the caller sets it.
 func completeDecision(m map[string]any, rec decision.Recorded) error {
 	if err := forbid(m, "id", "recorded"); err != nil {
 		return err
-	}
-	if _, ok := m["force"]; !ok {
-		m["force"] = string(decision.ForcePrecedent)
 	}
 	for _, cl := range objects(m["claims"]) {
 		if p, ok := cl["provenance"].(map[string]any); ok {

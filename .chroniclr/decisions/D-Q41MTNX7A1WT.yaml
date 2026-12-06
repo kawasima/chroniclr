@@ -1,0 +1,73 @@
+id: D-Q41MTNX7A1WT
+question: Q-F7975AHZBCC0
+statement: Without a force in the input, supersede gives the successor the strongest force of the decisions it replaces, resolved when the record is written and stored in it. An explicit weaker force is recorded, and supersede names the predecessors it is weaker than.
+rationale: The default precedent exists so that recording many small decisions does not constrain unrelated work. A successor replaces decisions that already bound its scope, so that reason does not hold for it. Resolving the force at write time keeps each record meaningful on its own, and no schema field is added that every record would carry from then on.
+force: preferred
+scope:
+  include:
+  - internal/cli/lifecycle.go
+  - internal/cli/input.go
+criteria:
+- id: K1
+  text: A decision's force does not get weaker unless someone chose it
+  priority: must
+- id: K2
+  text: Each record means the same whatever happens to other records later
+  priority: must
+- id: K3
+  text: No change to the record format that cannot be undone
+  priority: high
+options:
+- id: O1
+  text: Default to the strongest force of the predecessors, resolved at write time
+  chosen: true
+- id: O2
+  text: Accept a weaker force only with a reason in a dedicated field
+  chosen: false
+  rejectedBecause: Every record would carry the field from then on, and Chroniclr cannot judge the reason; rationale already holds it. An optional field can be added later if needed.
+- id: O3
+  text: Keep the default precedent and warn when the successor is weaker
+  chosen: false
+  rejectedBecause: The agents in the acceptance runs noticed the weakening and recorded it anyway, so a warning would not change the outcome.
+- id: O4
+  text: Store force as inherited and derive it from the predecessors at load time
+  chosen: false
+  rejectedBecause: A successor's meaning would depend on its predecessors, which ties force to the lifecycle derivation.
+arguments:
+- option: O3
+  criterion: K1
+  stance: con
+  text: Agents noticed the weaker force and still recorded it.
+  claims:
+  - C1
+- option: O4
+  criterion: K2
+  stance: con
+  text: The force read from a record would change with other records.
+- option: O2
+  criterion: K3
+  stance: con
+  text: A required field stays in every record written after it.
+claims:
+- id: C1
+  text: In acceptance scenarios A, C and D, agents superseding a preferred decision recorded a precedent successor and mentioned the weakening in their answers.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: github:issue:2
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - A superseded preferred or required decision keeps binding its scope unless the successor says otherwise.
+  acceptedTradeoffs:
+  - Weakening a decision through supersede needs force written in the input.
+reconsiderWhen:
+- text: Successors are commonly meant to bind less than what they replace, so the inherited force is usually overridden.
+- text: Readers need the reason for a change of force in a structured form rather than in rationale.
+recorded:
+  at: '2026-12-06T01:26:40Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: 99182d5185c132219ab919c02404ee101eb5eeb6

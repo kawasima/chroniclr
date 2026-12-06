@@ -609,3 +609,55 @@ func TestChallengeSaysWhenAReframingCouldNotBeRead(t *testing.T) {
 		t.Fatalf("challenge:\n%s", out)
 	}
 }
+
+func TestSupersedeKeepsForceUnlessInputWeakensIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	q1 := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
+	q2 := recordJSON(t, dir, `{"text":"How to store symbols?"}`, "question", "record")
+	body := func(extra string) string {
+		return `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"s","scope":{"include":["src/**"]}` + extra + `}`
+	}
+	force := func(id string) string {
+		t.Helper()
+		for _, line := range strings.Split(run(t, dir, "", nil, "explain", id).stdout, "\n") {
+			if f, ok := strings.CutPrefix(line, "Force: "); ok {
+				return f
+			}
+		}
+		return ""
+	}
+
+	if f := force(recordJSON(t, dir, body(""), "record")); f != "precedent" {
+		t.Fatalf("record without force: %s, want precedent", f)
+	}
+
+	pref := recordJSON(t, dir, body(`,"question":"`+q1+`","force":"preferred"`), "record")
+	next := recordJSON(t, dir, body(""), "supersede", pref)
+	if f := force(next); f != "preferred" {
+		t.Fatalf("successor without force: %s, want preferred", f)
+	}
+
+	req := recordJSON(t, dir, body(`,"question":"`+q2+`","force":"required"`), "record")
+	merged := recordJSON(t, dir, body(`,"question":"`+q1+`"`), "supersede", next, req)
+	if f := force(merged); f != "required" {
+		t.Fatalf("merge without force: %s, want the strongest, required", f)
+	}
+
+	r := run(t, dir, body(`,"force":"precedent"`), nil, "supersede", merged, "--json")
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if !strings.Contains(r.stderr, "precedent, weaker than "+merged+" (required)") {
+		t.Fatalf("weakening not reported: %q", r.stderr)
+	}
+	var weak struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &weak)
+	if r := run(t, dir, body(`,"force":7`), nil, "supersede", weak.ID); r.code == 0 || !strings.Contains(r.stderr, "force") {
+		t.Fatalf("a force that is not a string: code %d, %s", r.code, r.stderr)
+	}
+	if r := run(t, dir, "", nil, "validate"); r.code != 0 {
+		t.Fatalf("validate: %s %s", r.stdout, r.stderr)
+	}
+}

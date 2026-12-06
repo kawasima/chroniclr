@@ -26,6 +26,9 @@ func runRecord(env Env, args []string) error {
 	if _, ok := m["supersedes"]; ok {
 		return errors.New("use `chroniclr supersede <id>...` to replace decisions")
 	}
+	if _, ok := m["force"]; !ok {
+		m["force"] = string(decision.ForcePrecedent)
+	}
 	if err := completeDecision(m, recorded(env, root)); err != nil {
 		return err
 	}
@@ -37,6 +40,10 @@ func runRecord(env Env, args []string) error {
 
 // runSupersede records a new decision (JSON on stdin) that replaces the
 // decisions named as arguments. Several arguments merge parallel successors.
+// Without a force in the input the successor takes the strongest force of
+// the decisions it replaces: they already bound its scope, so the default
+// of record, precedent, would weaken it silently. A weaker force given in
+// the input is recorded, and the command says that it weakens.
 func runSupersede(env Env, args []string) error {
 	fl := newFlags("supersede", env.Stderr)
 	asJSON := fl.Bool("json", false, "print the result as JSON")
@@ -57,12 +64,17 @@ func runSupersede(env Env, args []string) error {
 	if _, ok := m["supersedes"]; ok {
 		return errors.New("give the superseded decisions as arguments, not in the input")
 	}
+	_, hasForce := m["force"]
+	given, _ := m["force"].(string) // anything but a valid force fails the schema below
 	if err := completeDecision(m, recorded(env, root)); err != nil {
 		return err
 	}
-	return publish(env, root, decision.KindDecision, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+	var weakened []string // the replaced decisions that bound more than the successor
+	err = publish(env, root, decision.KindDecision, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
 		var olds []any
 		question, same := "", true
+		strongest := decision.ForcePrecedent
+		var preds []*decision.Decision
 		for i, ref := range fl.Args() {
 			d, err := c.Lookup(ref)
 			if err != nil {
@@ -72,6 +84,10 @@ func runSupersede(env Env, args []string) error {
 				return nil, fmt.Errorf("%s is %s, not current; supersede the decision that is in effect", d.ID, st.Lifecycle)
 			}
 			olds = append(olds, d.ID)
+			preds = append(preds, d)
+			if d.Force.Stronger(strongest) {
+				strongest = d.Force
+			}
 			if i == 0 {
 				question = d.Question
 			} else if d.Question != question {
@@ -82,9 +98,24 @@ func runSupersede(env Env, args []string) error {
 		if _, ok := m["question"]; !ok && same && question != "" {
 			m["question"] = question // the successor answers the same question
 		}
+		force := decision.Force(given)
+		if !hasForce {
+			force = strongest
+			m["force"] = string(force)
+		}
+		weakened = weakened[:0]
+		for _, d := range preds {
+			if d.Force.Stronger(force) {
+				weakened = append(weakened, fmt.Sprintf("%s (%s)", d.ID, d.Force))
+			}
+		}
 		var d decision.Decision
 		return &d, decodeInput(decision.KindDecision, m, id, &d)
 	})
+	if err == nil && len(weakened) > 0 {
+		fmt.Fprintf(env.Stderr, "Note: the successor is %s, weaker than %s.\n", given, strings.Join(weakened, ", "))
+	}
+	return err
 }
 
 func runWithdraw(env Env, args []string) error {
