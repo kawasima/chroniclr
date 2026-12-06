@@ -1,4 +1,4 @@
-id: D-GK9F552HX3GW
+id: D-HFRR7S7B8W8Y
 question: Q-FET2ZJTDDF6H
 statement: 'Published records are immutable: a record on the canonical branch, the repository''s default branch, is never changed, renamed or removed, and a change to the decision adds a record (supersession, withdrawal, annotation or reframing), from which what applies now is derived. A decision that changes is recorded as a change whether or not it is published; a record that was itself written wrong and is not on the canonical branch is a draft, removed and recorded again with the CLI, which stays the only writer of record content. Publication plays no part in lifecycle or force, and when it cannot be established a record is treated as published. CI checks that the corpus after a change is valid, and that comparing the states before and after the change, no record present on the canonical branch before the change was modified, renamed or removed; a state it cannot read fails the check.'
 rationale: 'Appending a file keeps every write atomic, and a decision''s original reasoning stays separate from what was learned later. Both reasons concern decisions others may already rely on. A mistake found while a record is under review is part of writing the record, not a change to the decision, and recording it as a supersession or annotation would put the history of preparing records into the history of decisions; Git already keeps that. Publication depends on where the record is, so it is not a field and needs no command. The canonical branch is the default branch because the remote already names it: CI, the skill and an agent find the same branch without a setting that could disagree with it. Correcting a draft by recording it again keeps the CLI''s write-time checks, filled-in fields and canonical bytes, which a hand edit would bypass. Validity concerns one state and immutability a change between two, so CI checks both, comparing the two states directly so that a rewritten history is caught. A design adopted and abandoned before merge is a decision that changed, and its reasons are as useful later as an old decision''s, so only mistakes in writing a record are corrected by writing it again. A check that cannot read what it compares has established nothing; passing in that case would let the unsafe answer through, so the check fails, as an agent that cannot establish publication treats the record as published.'
@@ -13,7 +13,7 @@ scope:
   - .github/workflows/ci.yml
   - scripts/check-published-records.sh
   - scripts/published_test.go
-context: 'In the session that fixed issue #2, the agent removed five records it had committed on its feature branch but not merged, after review found their provenance wrong, and recorded them again. The decision being replaced said never to rewrite a record without saying from when. A review pasted into session 61dc5d25 proposed drawing the line at the canonical branch; a second review of the first implementation found that CI compared with the pull request''s base and from the merge base, that the skill''s check could read a stale or missing branch as ''not published'', and that hand-edited drafts were not validated. A third review found that the check passed when Git could not read a compared state, that the skill trusted an origin/HEAD a narrow fetch refspec can leave stale, and that the skill sent every change to a draft through recording again, losing abandoned designs.'
+context: 'In the session that fixed issue #2, the agent removed five records it had committed on its feature branch but not merged, after review found their provenance wrong, and recorded them again. The decision being replaced said never to rewrite a record without saying from when. A review pasted into session 61dc5d25 proposed drawing the line at the canonical branch; a second review of the first implementation found that CI compared with the pull request''s base and from the merge base, that the skill''s check could read a stale or missing branch as ''not published'', and that hand-edited drafts were not validated. A third review found that the check passed when Git could not read a compared state, that the skill trusted an origin/HEAD a narrow fetch refspec can leave stale, and that the skill sent every change to a draft through recording again, losing abandoned designs. A fourth review found that the script and the skill read record paths relative to the working directory, so a check run from a subdirectory found no record.'
 criteria:
 - id: K1
   text: The corpus history holds changes to decisions, not corrections made while writing a record
@@ -74,7 +74,7 @@ arguments:
 - option: O1
   criterion: K3
   stance: pro
-  text: CI reads the default branch from the event and an agent from origin/HEAD; both are the remote's one setting.
+  text: CI reads the default branch from the event, and an agent fetches the remote's HEAD itself; both take the branch the remote names as its default.
   claims:
   - C4
 - option: O4
@@ -110,7 +110,7 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
 - id: C2
-  text: Three reviews pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 recommend treating unmerged records as drafts with the CLI kept append-only, then report that comparing with the pull request's base or from the merge base misses stacked drafts and rewritten history, and then that the check passed when Git could not read a compared state.
+  text: Four reviews pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 recommend treating unmerged records as drafts with the CLI kept append-only, then report that comparing with the pull request's base or from the merge base misses stacked drafts and rewritten history, and then that the check passed when Git could not read a compared state, and then that paths were read relative to the working directory.
   kind: fact
   status: confirmed
   provenance:
@@ -119,7 +119,7 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
 - id: C3
-  text: scripts/published_test.go passes nine change cases, a rewritten history, and unresolvable or unreadable commits, and fails when the script diffs from the merge base, ignores whether a record is published, or lets an unreadable state pass.
+  text: scripts/published_test.go passes nine change cases, a rewritten history, unresolvable or unreadable commits, and a run from a subdirectory, and fails when the script diffs from the merge base, ignores whether a record is published, lets an unreadable state pass, or reads paths from the working directory.
   kind: fact
   status: confirmed
   provenance:
@@ -127,7 +127,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:0793102
+    revision: git:49bfe46
 - id: C4
   text: The default branch of kawasima/chroniclr, as its remote names HEAD, is develop.
   kind: fact
@@ -137,7 +137,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:0793102
+    revision: git:49bfe46
 - id: C5
   text: Work that relies on unpublished records does not need their identities or contents to stay stable across branches.
   kind: assumption
@@ -168,7 +168,7 @@ reconsiderWhen:
 supersedes:
 - D-MP7M3XG05AG2
 recorded:
-  at: '2026-12-06T03:21:50Z'
+  at: '2026-12-06T03:32:14Z'
   by: agent:claude-code
   session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
-  baseCommit: 079310289723c9c8bbe813ba5a149e884bd607e7
+  baseCommit: 49bfe4607f15a937dda04cbdf8b788be403726e9
