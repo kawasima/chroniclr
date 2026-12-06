@@ -1,0 +1,14 @@
+id: A-9JBGBN2JSKGV
+target:
+  decision: D-Y49QQM79RDVH
+text: 'Of the settings kept from the throwaway index, only core.ignoreStat and core.splitIndex were shown to change what it compares or writes (C5, C6). core.fsmonitor, core.untrackedCache and index.sparse were included because they belong to how an index is kept, without reproducing any effect on a fresh index; it is assumed, not verified, that turning them off there costs nothing and that leaving them on could matter. To settle it: with each set in a scratch repository (a running fsmonitor daemon for core.fsmonitor, a cone-mode sparse checkout for index.sparse), run differFrom''s commands with and without the override and compare the output and the Git directory.'
+provenance:
+  source: code:internal/worktree/worktree.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+recorded:
+  at: '2026-12-06T13:25:22Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: cd5ddf5180aa8ed85437b91f651c5e357b763b2f
