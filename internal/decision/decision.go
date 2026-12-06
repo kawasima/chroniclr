@@ -3,6 +3,7 @@ package decision
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -110,10 +111,15 @@ func (d *Decision) Validate() error {
 
 // checkPattern checks what the schema cannot: that a scope pattern is valid
 // doublestar syntax. Its form as a clean repository-relative path is a
-// schema rule ($defs/glob).
+// schema rule ($defs/glob). A backslash only escapes a character of the
+// syntax, so that a file named with one, such as src/[id]/page.tsx, can be
+// named as src/\\[id\\]/page.tsx; any other backslash, as in a path
+// written with Windows separators, is refused.
 func checkPattern(p string) error {
-	if strings.Contains(p, "\\") || !doublestar.ValidatePattern(p) {
+	if strings.Contains(escaped.ReplaceAllString(p, ""), "\\") || !doublestar.ValidatePattern(p) {
 		return errors.New("is not a valid repository-relative glob")
 	}
 	return nil
 }
+
+var escaped = regexp.MustCompile(`\\[*?\[\]{}\\]`)

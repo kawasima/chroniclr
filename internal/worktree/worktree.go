@@ -34,7 +34,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -42,7 +41,8 @@ import (
 	"github.com/kawasima/chroniclr/internal/gitcmd"
 )
 
-// Snapshot is the state of the part of a working tree under one directory.
+// Snapshot is the state of a working tree, or of the part of it under one
+// directory, and of the working trees nested in that part.
 type Snapshot struct {
 	// Top is the absolute path of the working tree.
 	Top string `json:"top"`
@@ -51,6 +51,11 @@ type Snapshot struct {
 	// Dirty maps each modified, deleted or untracked file, relative to Top
 	// with forward slashes, to what it holds.
 	Dirty map[string]File `json:"dirty,omitempty"`
+	// Nested maps each working tree inside this one that Git shows, a
+	// submodule that differs from what is recorded for it or a repository
+	// that is not tracked, by its path relative to Top with a trailing
+	// slash, to its snapshot. Its files are files of this tree too.
+	Nested map[string]*Snapshot `json:"nested,omitempty"`
 	// differs holds the dirty files that Git's status alone shows to hold
 	// something other than HEAD does. It is not kept: it is only true of
 	// this HEAD.
@@ -68,53 +73,85 @@ type File struct {
 	Sum string `json:"sum,omitempty"`
 }
 
-// ErrNotGit is returned when Git cannot be used in a directory: Git is not
-// installed, or Git refused, as it does outside a working tree or in one
-// it does not trust. It is told by how Git failed, not by its message,
-// which depends on the locale. Any other error may pass.
-var ErrNotGit = errors.New("cannot use Git here")
+// ErrNotGit is returned for a directory in no Git working tree: no
+// directory from it up holds .git. That is a fact of the file system, so
+// it is found there; Git failing in a working tree, as it does when it is
+// missing, does not trust the repository or cannot read it, is an error.
+var ErrNotGit = errors.New("not in a Git working tree")
 
 // Take records the working tree under dir. Ignored files are left out.
 func Take(dir string) (*Snapshot, error) {
-	top, err := git(dir, "rev-parse", "--show-toplevel")
+	top, prefix, err := locate(dir)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.Is(err, exec.ErrNotFound) || errors.As(err, &exit) {
-			return nil, ErrNotGit
-		}
 		return nil, err
 	}
-	return take(dir, strings.TrimSpace(string(top)))
+	return take(top, prefix)
 }
 
-// Retake records the working tree under dir again, whose top before
-// found: a repository does not move, so Git need not be asked where it
-// starts. It is Take when before is nil.
-func Retake(dir string, before *Snapshot) (*Snapshot, error) {
-	if before == nil {
-		return Take(dir)
+// locate returns the working tree dir is in, found as Git finds it by
+// default: the nearest directory, from dir up, that holds .git. prefix is
+// dir relative to it, with a trailing slash, or "" for the top itself.
+func locate(dir string) (top, prefix string, err error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
 	}
-	return take(dir, before.Top)
+	for d := abs; ; d = filepath.Dir(d) {
+		_, err := os.Lstat(filepath.Join(d, ".git"))
+		switch {
+		case err == nil:
+			if rel, _ := filepath.Rel(d, abs); rel != "." {
+				prefix = filepath.ToSlash(rel) + "/"
+			}
+			return d, prefix, nil
+		case !errors.Is(err, fs.ErrNotExist):
+			return "", "", err
+		case filepath.Dir(d) == d:
+			return "", "", ErrNotGit
+		}
+	}
 }
 
 // Since returns the files under dir that changed since before, relative to
-// the top of the working tree with forward slashes, in sorted order, and a
-// snapshot of now to compare later ones with.
+// dir with forward slashes, in sorted order, and a snapshot of now to
+// compare later ones with.
 func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	if before == nil {
 		return nil, nil, fmt.Errorf("no snapshot to compare with")
 	}
-	now, err := take(dir, before.Top)
+	top, prefix, err := locate(dir)
 	if err != nil {
 		return nil, nil, err
 	}
+	now, err := take(top, prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	changed, err := now.since(before, prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []string
+	for rel := range changed {
+		if strings.HasPrefix(rel, prefix) {
+			out = append(out, strings.TrimPrefix(rel, prefix))
+		}
+	}
+	slices.Sort(out)
+	return out, now, nil
+}
+
+// since returns the files under prefix, relative to Top, that changed from
+// before to s, in the nested working trees too.
+func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, error) {
 	changed := map[string]bool{}
 	// A file dirty before is compared by what it holds.
 	for rel, f := range before.Dirty {
-		g, ok := now.Dirty[rel]
+		g, ok := s.Dirty[rel]
 		if !ok {
-			if g, err = now.file(rel); err != nil {
-				return nil, nil, err
+			var err error
+			if g, err = s.file(rel); err != nil {
+				return nil, err
 			}
 		}
 		if g != f {
@@ -128,12 +165,12 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	// when HEAD stayed and the status is conclusive, and otherwise by Git
 	// comparing it with the old HEAD.
 	var maybe []string
-	for rel := range now.Dirty {
+	for rel := range s.Dirty {
 		if _, ok := before.Dirty[rel]; ok {
 			continue
 		}
 		// With HEAD where it was, the status can settle it.
-		if before.Head == now.Head && now.differs[rel] {
+		if before.Head == s.Head && s.differs[rel] {
 			changed[rel] = true
 		} else {
 			maybe = append(maybe, rel)
@@ -141,57 +178,149 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	}
 	// The earlier HEAD is looked up once, and only if something is compared
 	// with it.
-	if before.Head == now.Head && len(maybe) == 0 {
-		return sorted(changed), now, nil
+	var old *string
+	held := func() (string, error) {
+		if old == nil {
+			h, err := s.held(before.Head)
+			if err != nil {
+				return "", err
+			}
+			old = &h
+		}
+		return *old, nil
 	}
-	old, err := now.held(before.Head)
-	if err != nil {
-		return nil, nil, err
-	}
-	if before.Head != now.Head {
-		committed, err := now.between(dir, old)
+	if before.Head != s.Head {
+		from, err := held()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
+		}
+		committed, err := s.between(from, prefix)
+		if err != nil {
+			return nil, err
 		}
 		// A file clean then and now held each HEAD's, which the commits
 		// compared.
 		for _, rel := range committed {
-			if _, ok := before.Dirty[rel]; !ok && !now.isDirty(rel) {
+			if _, ok := before.Dirty[rel]; !ok && !s.isDirty(rel) {
 				changed[rel] = true
 			}
 		}
 	}
 	if len(maybe) > 0 {
-		differ, err := now.differFrom(old, maybe)
+		from, err := held()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
+		}
+		differ, err := s.differFrom(from, maybe)
+		if err != nil {
+			return nil, err
 		}
 		for _, rel := range differ {
 			changed[rel] = true
 		}
 	}
-	return sorted(changed), now, nil
-}
-
-func sorted(set map[string]bool) []string {
-	out := make([]string, 0, len(set))
-	for rel := range set {
-		out = append(out, rel)
+	// A nested working tree is compared the same way. Git shows one only
+	// while it differs from what is recorded for it, so one that no longer
+	// shows is looked at once more, and one that did not show held what
+	// the earlier HEAD recorded for it, or nothing.
+	for path, b := range before.Nested {
+		if s.Nested[path] != nil {
+			continue
+		}
+		// Only a repository at that path is that tree: Take would go up
+		// to this one.
+		dir := filepath.Join(s.Top, filepath.FromSlash(path))
+		_, err := os.Lstat(filepath.Join(dir, ".git"))
+		var n *Snapshot
+		if err == nil {
+			n, err = take(dir, "")
+		}
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// It is gone, and with it every file it held. Those can no
+			// longer be listed: its directory is named, with the files
+			// known to be dirty.
+			changed[strings.TrimSuffix(path, "/")] = true
+			for rel := range b.Dirty {
+				changed[path+rel] = true
+			}
+			continue
+		case err != nil:
+			return nil, err
+		}
+		if s.Nested == nil {
+			s.Nested = map[string]*Snapshot{}
+		}
+		s.Nested[path] = n
 	}
-	slices.Sort(out)
-	return out
+	for path, n := range s.Nested {
+		b := before.Nested[path]
+		if b == nil {
+			from, err := held()
+			if err != nil {
+				return nil, err
+			}
+			head, err := s.recorded(from, path)
+			if err != nil {
+				return nil, err
+			}
+			b = &Snapshot{Top: n.Top, Head: head}
+		}
+		inner, err := n.since(b, "")
+		if err != nil {
+			return nil, err
+		}
+		for rel := range inner {
+			changed[path+rel] = true
+		}
+	}
+	return changed, nil
 }
 
-// take records the working tree under dir, whose top is top, with one Git
-// process: every hook that compares runs it.
-func take(dir, top string) (*Snapshot, error) {
-	// Paths are relative to the top of the working tree, whatever dir is.
-	out, err := git(dir, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--", ".")
+// recorded returns the commit that the commit from records at path, a
+// submodule's, or "" if it records none there.
+func (s *Snapshot) recorded(from, path string) (string, error) {
+	if from == "" {
+		return "", nil
+	}
+	out, err := git(s.Top, "ls-tree", "-z", "--full-tree", from, "--", strings.TrimSuffix(path, "/"))
+	if err != nil {
+		return "", err
+	}
+	// mode SP type SP object TAB path
+	if f := strings.Fields(strings.SplitN(string(out), "\t", 2)[0]); len(f) == 3 && f[1] == "commit" {
+		return f[2], nil
+	}
+	return "", nil
+}
+
+// take records the working tree at top, or the part of it under prefix,
+// with one Git process, and one more for each working tree nested in it:
+// every hook that compares runs it.
+func take(top, prefix string) (*Snapshot, error) {
+	spec := prefix
+	if spec == "" {
+		spec = "."
+	}
+	out, warning, err := gitWarned(top, nil, nil, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none", "--", spec)
 	if err != nil {
 		return nil, err
 	}
+	// Git lists what it could read and says on stderr what it could not,
+	// such as a directory it may not open; the files there are not known.
+	if warning != "" {
+		return nil, fmt.Errorf("git status could not read all of %s: %s", top, warning)
+	}
 	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}}
 	removed := map[string]bool{}
+	nest := func(path string) error {
+		n, err := take(filepath.Join(top, filepath.FromSlash(path)), "")
+		if s.Nested == nil {
+			s.Nested = map[string]*Snapshot{}
+		}
+		s.Nested[path+"/"] = n
+		return err
+	}
 	for _, e := range strings.Split(string(out), "\x00") {
 		var rel string
 		switch {
@@ -202,6 +331,13 @@ func take(dir, top string) (*Snapshot, error) {
 			continue
 		case strings.HasPrefix(e, "1 "): // 1 XY sub mH mI mW hH hI path
 			rel = field(e, 8)
+			if e[5] == 'S' { // the sub field
+				// A submodule: what changed is in its own working tree.
+				if err := nest(rel); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			// Exactly one of the index and the working tree differs from
 			// what is before it, so the file differs from HEAD; a file
 			// removed from the index may still be in the working tree.
@@ -216,11 +352,19 @@ func take(dir, top string) (*Snapshot, error) {
 			rel = field(e, 10)
 		case strings.HasPrefix(e, "? "):
 			rel = e[2:]
+			if dir, ok := strings.CutSuffix(rel, "/"); ok {
+				// Git lists a repository it does not track as one entry.
+				if err := nest(dir); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			s.differs[rel] = true
 		}
 		if rel == "" {
 			continue
 		}
+		var err error
 		if s.Dirty[rel], err = s.file(rel); err != nil {
 			return nil, err
 		}
@@ -385,39 +529,44 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 // held returns the commit from if the repository still holds it, and ""
 // if Git says it does not, as after a reset and a garbage collection: a
 // commit that is gone is compared as no commit, which holds nothing. Git
-// failing to say is not the commit being gone, and is an error. cat-file -e
-// says an object is missing by exiting 1 with nothing on stderr; from is a
-// full object name, so its format is valid.
+// says so on stdout, in the answer it was asked for; failing to answer is
+// an error.
 func (s *Snapshot) held(from string) (string, error) {
 	if from == "" {
 		return "", nil
 	}
-	_, err := git(s.Top, "cat-file", "-e", from)
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return from, nil
-	case errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0:
-		return "", nil
-	default:
+	out, err := gitWith(s.Top, nil, strings.NewReader(from+"\n"), "cat-file", "--batch-check")
+	if err != nil {
 		return "", fmt.Errorf("cannot tell whether commit %s is still in %s: %w", from, s.Top, err)
+	}
+	switch f := strings.Fields(string(out)); {
+	case len(f) == 2 && f[1] == "missing":
+		return "", nil
+	case len(f) == 3 && f[1] == "commit":
+		return from, nil
+	default:
+		return "", fmt.Errorf("cannot tell whether commit %s is still in %s: git cat-file said %q", from, s.Top, out)
 	}
 }
 
-// between returns the files under dir that differ between the commit from
-// and HEAD. No commit, from "", is compared as an empty tree: every file of
-// the other side differs. No empty tree is named, since its ID depends on
-// the repository's object format.
-func (s *Snapshot) between(dir, from string) ([]string, error) {
+// between returns the files under prefix, relative to Top, that differ
+// between the commit from and HEAD. No commit, from "", is compared as an
+// empty tree: every file of the other side differs. No empty tree is named,
+// since its ID depends on the repository's object format.
+func (s *Snapshot) between(from, prefix string) ([]string, error) {
+	spec := prefix
+	if spec == "" {
+		spec = "."
+	}
 	var out []byte
 	var err error
 	switch to := s.Head; {
 	case from == "" && to == "":
 		return nil, nil
 	case from == "" || to == "":
-		out, err = git(dir, "ls-tree", "-r", "--name-only", "-z", "--full-name", from+to, "--", ".")
+		out, err = git(s.Top, "ls-tree", "-r", "--name-only", "-z", "--full-tree", from+to, "--", spec)
 	default:
-		out, err = git(dir, "diff", "--name-only", "-z", "--no-renames", from, to, "--", ".")
+		out, err = git(s.Top, "diff", "--name-only", "-z", "--no-renames", from, to, "--", spec)
 	}
 	if err != nil {
 		return nil, err
@@ -433,21 +582,32 @@ func (s *Snapshot) between(dir, from string) ([]string, error) {
 
 func git(dir string, args ...string) ([]byte, error) { return gitWith(dir, nil, nil, args...) }
 
-// gitWith runs Git in dir with env added and stdin, if any. Every Git
-// command of the package runs as gitcmd sets it up: it takes no Git
-// variable of the environment it was started in, reads paths as files and
-// takes no optional lock.
+// gitWith runs Git at dir, the top of a working tree, with env added and
+// stdin, if any. Git runs at the top, so that no setting of how paths are
+// shown relative to where Git runs, such as diff.relative, applies; every
+// path given to it and read from it is relative to the top. It runs as
+// gitcmd sets it up: it takes no Git variable of the environment it was
+// started in, reads paths as files and takes no optional lock.
 func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := gitcmd.Command(dir, append([]string{"-c", "core.quotePath=false"}, args...)...)
+	out, _, err := gitWarned(dir, env, stdin, args...)
+	return out, err
+}
+
+// gitWarned is gitWith, which also returns what Git said on stderr when it
+// succeeded.
+func gitWarned(dir string, env []string, stdin io.Reader, args ...string) ([]byte, string, error) {
+	cmd := gitcmd.Command(dir, args...)
 	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin = stdin
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	said := strings.TrimSpace(stderr.String())
+	if err != nil {
 		// The exit stays inspectable; what Git said goes with it.
-		err = fmt.Errorf("git %s: %w: %s", subcommand(args), err, strings.TrimSpace(string(exit.Stderr)))
+		return nil, "", fmt.Errorf("git %s: %w: %s", subcommand(args), err, said)
 	}
-	return out, err
+	return out, said, nil
 }
 
 // subcommand names the Git command args run, past the options before it.

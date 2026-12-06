@@ -10,20 +10,25 @@ import (
 	"github.com/kawasima/chroniclr/internal/decision"
 )
 
-// MatchScope reports whether rel (a slash-separated repository-relative path)
-// is inside s, and which include pattern matched.
-func MatchScope(s decision.Scope, rel string) (string, bool) {
-	for _, p := range s.Exclude {
-		if ok, _ := doublestar.Match(p, rel); ok {
-			return "", false
+// MatchScope reports whether the file whose slash-separated
+// repository-relative spellings are rels (see RelPaths) is inside s, and
+// which include pattern matched. The spellings are one file: an exclusion
+// that matches any of them leaves it out.
+func MatchScope(s decision.Scope, rels ...string) (string, bool) {
+	match := func(patterns []string) (string, bool) {
+		for _, p := range patterns {
+			for _, rel := range rels {
+				if ok, _ := doublestar.Match(p, rel); ok {
+					return p, true
+				}
+			}
 		}
+		return "", false
 	}
-	for _, p := range s.Include {
-		if ok, _ := doublestar.Match(p, rel); ok {
-			return p, true
-		}
+	if _, ok := match(s.Exclude); ok {
+		return "", false
 	}
-	return "", false
+	return match(s.Include)
 }
 
 // RelPaths returns the slash-separated paths of path relative to root: the

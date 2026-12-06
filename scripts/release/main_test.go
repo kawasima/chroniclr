@@ -28,6 +28,7 @@ func TestCheck(t *testing.T) {
 		{"not MAJOR.MINOR.PATCH", nil, "0.2.0", "banana", false},
 		{"compared as numbers", []string{"spec/a.json"}, "0.9.0", "0.10.0", true},
 		{"the earlier state had none", []string{"spec/a.json"}, "", "0.2.0", true},
+		{"the earlier version cannot be read", []string{"spec/a.json"}, "2.0", "0.2.0", false},
 	} {
 		if err := check(tc.changed, scope, m(tc.was), m(tc.is)); (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok = %v", tc.name, err, tc.ok)

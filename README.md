@@ -50,7 +50,7 @@ In the repository you want to record decisions for:
 chroniclr init
 ```
 
-This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set.
+This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set, which must be an absolute path.
 
 ## Example
 
@@ -112,7 +112,7 @@ A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `
 ## Limits
 
 - Only the edit tools are refused before a change. A shell command's changes are found after it runs, and the end of a turn asks once; an agent that goes on without reading is not stopped again.
-- Changes outside the edit tools are found only in a Git working tree, and only in repositories the session met: the working directory's, and those of files it read, edited or named in a command. Working trees are compared between commands, so a file changed and restored within one command is not seen. A change made by someone else during the turn is counted as the turn's, and an agent is told of changes it may not have made. Files listed in `.gitignore` are not seen. A background shell command that is still running when the turn ends is observed only by the next hook that compares, and a change it makes between turns with no hook in between is taken for the user's.
+- Changes outside the edit tools are found only in a Git working tree, nested repositories and submodules included, and only in repositories the session met: the working directory's, and those of files it read, edited or named in a command. Working trees are compared between commands, so a file changed and restored within one command is not seen. A change made by someone else during the turn is counted as the turn's, and an agent is told of changes it may not have made. Files listed in `.gitignore` are not seen. A background shell command that is still running when the turn ends is observed only by the next hook that compares, and a change it makes between turns with no hook in between is taken for the user's.
 - At the end of a turn, a decision read by any agent working in it counts as read, since a shell command's change cannot be traced to the agent that made it.
 - The hooks guide an agent working in good faith. They are not a security boundary: an agent that can write any file in the repository can also edit `.chroniclr/`. Use review, protected branches and CI for enforcement.
 - Scopes are file globs. Symbols, endpoints and database objects cannot be targeted yet.

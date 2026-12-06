@@ -63,14 +63,17 @@ type Corpus struct {
 	diagnosticsOf map[string][]int
 }
 
-// FindRoot walks up from start to the nearest directory containing .chroniclr.
+// FindRoot walks up from start to the nearest directory where .chroniclr
+// is. Only its absence is no corpus: one that is there but cannot be read,
+// such as a file or a broken link, is a corpus whose records cannot be
+// read, which loading reports.
 func FindRoot(start string) (string, error) {
 	dir, err := filepath.Abs(start)
 	if err != nil {
 		return "", err
 	}
 	for {
-		if fi, err := os.Stat(filepath.Join(dir, DirName)); err == nil && fi.IsDir() {
+		if _, err := os.Lstat(filepath.Join(dir, DirName)); !errors.Is(err, fs.ErrNotExist) {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)

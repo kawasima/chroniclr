@@ -183,10 +183,10 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	// cut from, so that a section cut from something else is refused.
 	ks := blocks(e, inv)
 	of := shown(ks)
-	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">", "--of", of))
+	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--of", of, "--section")+" <"+strings.Join(Sections, "|")+">")
 	if len(tail) > maxTail {
 		// A repository path too long to repeat; the agent has it already.
-		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s> --of %s`.\n", d.ID, strings.Join(Sections, "|"), of)
+		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --of %s --section <%s>`.\n", d.ID, of, strings.Join(Sections, "|"))
 	}
 	// Every block gets at least the room of its core entries, or of its
 	// stub. The rest is shared fairly among

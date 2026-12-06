@@ -172,7 +172,11 @@ func Create(root, id string, rec Record) (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-"+id+"-*")
+	// A record is a file of the repository like any other, created with the
+	// permissions the user's umask gives new files, not those of a private
+	// temporary file. It is written whole under a name of its own and then
+	// linked to its final name, which never replaces a record.
+	tmp, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf(".tmp-%s-%d", id, os.Getpid())), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return "", err
 	}

@@ -2,7 +2,9 @@ package render
 
 import (
 	"fmt"
+	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,7 +130,7 @@ func TestCommandsNameTheCorpus(t *testing.T) {
 	t.Parallel()
 	e := explanation("Keep.", strings.Repeat("y", 3*PageBudget))
 	inv := NewInvocation("/elsewhere", "/work/my project", true)
-	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section") {
+	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --of") {
 		t.Fatalf("summary:\n%s", out)
 	}
 	if out, _, _ := ExplainSection(e, "context", PageRef{N: 1}, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section context --page 2") {
@@ -155,11 +157,35 @@ func TestCommandPathsWorkFromTheWorkingDirectory(t *testing.T) {
 		}
 	}
 	inv := NewInvocation("/work/my project", "/work/my project", false)
-	if got := inv.Cmd("resolve", "--path", inv.Path("src/My File.java"), "<ID>"); got != "chroniclr resolve --path 'src/My File.java' <ID>" {
+	if got := inv.Cmd("resolve", "--path", inv.Path("src/My File.java")); got != "chroniclr resolve --path 'src/My File.java'" {
 		t.Errorf("quoting: %q", got)
 	}
-	if got := inv.Cmd("resolve", "--path", "src/it's $HOME;`x`.java"); got != `chroniclr resolve --path 'src/it'\''s $HOME;`+"`x`"+`.java'` {
-		t.Errorf("quoting: %q", got)
+}
+
+// Whatever a name holds, a shell reads its Word back as that name, and the
+// Word has no line break to start a line of a notice and no backtick to end
+// a code span.
+func TestAWordIsReadBackAsTheName(t *testing.T) {
+	t.Parallel()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	names := []string{"src/a/X.java", "", "My File.java", "it's $HOME;", "`x`.java", "a\nb", "a\\b", "tab\there", "é\u2028x", "'", "$'x'", "\xff\xfe"}
+	var script strings.Builder
+	for _, name := range names {
+		w := Word(name)
+		if strings.ContainsAny(w, "`\n\r") || strings.ContainsRune(w, '\u2028') {
+			t.Errorf("Word(%q) = %q", name, w)
+		}
+		fmt.Fprintf(&script, "printf '%%s\\0' %s\n", w)
+	}
+	out, err := exec.Command(bash, "-c", script.String()).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); !slices.Equal(got, names) {
+		t.Fatalf("read back %q, want %q", got, names)
 	}
 }
 

@@ -206,8 +206,8 @@ func TestRejectsUnsafeSessionID(t *testing.T) {
 // repository can hold.
 func TestReadingOneVersionKeepsAnother(t *testing.T) {
 	s := &State{Context: Context{Decisions: map[string]Seen{}}}
-	s.ReceiveIn("", "D-1", "h1")
-	s.ReceiveIn("", "D-1", "h2")
+	s.Receive("D-1", "h1")
+	s.Receive("D-1", "h2")
 	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedByAnyone("", "D-1", "h1") || s.ReadBefore("D-1", "h1") {
 		t.Fatalf("%+v", s.Decisions["D-1"])
 	}
@@ -224,7 +224,7 @@ func TestSettlingATreeDropsOnlyWhatConcernsIt(t *testing.T) {
 		"a": {Met: true, Changed: map[string]bool{"x": true}},
 		"b": {Met: true, Changed: map[string]bool{"y": true}},
 	}}}
-	s.ReceiveIn("sub", "D-1", "h")
+	s.Agent("sub").Receive("D-1", "h")
 	s.Work.TellOf("a", "", "D-2", "h")
 	s.Work.TellOf("b", "", "D-2", "h")
 	s.EndAgent("sub")
@@ -237,6 +237,22 @@ func TestSettlingATreeDropsOnlyWhatConcernsIt(t *testing.T) {
 	}
 	if !s.ExplainedByAnyone("b", "D-1", "h") || !s.Work.ToldOf("b", "", "D-2", "h") || len(s.Work.Changed("b")) != 1 {
 		t.Fatal("settling one tree dropped what concerns another")
+	}
+}
+
+// What a subagent held when it ended counts for the changes of a tree it
+// met after reading, and of one settled between its reading and its end:
+// its changes there were made while it held what it read.
+func TestWhatAnEndedAgentHeldCountsWheneverTheTreeWasMet(t *testing.T) {
+	s := &State{Work: Work{Trees: map[string]*Tree{"settled": {Met: true}}}}
+	s.Agent("sub").Receive("D-1", "h")
+	s.Work.Trees["late"] = &Tree{Met: true}
+	s.Work.Settle("settled")
+	s.EndAgent("sub")
+	for _, root := range []string{"late", "settled"} {
+		if !s.ExplainedByAnyone(root, "D-1", "h") {
+			t.Errorf("%s: what the subagent held does not count", root)
+		}
 	}
 }
 
@@ -267,5 +283,14 @@ func TestAnUnreadableStateIsStartedOverAndTold(t *testing.T) {
 	}
 	if err := Update("s1", false, func(*State) error { return nil }); err != nil {
 		t.Fatalf("told again: %v", err)
+	}
+}
+
+// A relative state directory would name another directory in each
+// directory a hook runs in.
+func TestARelativeStateDirectoryIsRefused(t *testing.T) {
+	t.Setenv("CHRONICLR_STATE_DIR", "state")
+	if d, err := Dir(); err == nil {
+		t.Fatalf("got %q", d)
 	}
 }

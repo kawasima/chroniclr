@@ -225,11 +225,33 @@ func EncodeYAML(v any) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := d.Dump(v); err != nil {
+	var n yaml.Node
+	if err := n.Encode(v); err != nil {
+		return nil, err
+	}
+	quotePlain(&n)
+	if err := d.Dump(&n); err != nil {
 		return nil, err
 	}
 	if err := d.Close(); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// quotePlain quotes every string the encoder would write plain that
+// ParseYAML would not read back as that string: the encoder decides by its
+// own rules, which differ at the edges, such as a number too large for a
+// float, and the reader's are the ones that count.
+func quotePlain(n *yaml.Node) {
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" {
+		// The style is the dumper's to choose, as when it dumps a value.
+		n.Style = 0
+		if v, err := resolvePlain(n.Value); err != nil || v != any(n.Value) {
+			n.Style = yaml.SingleQuotedStyle
+		}
+	}
+	for _, c := range n.Content {
+		quotePlain(c)
+	}
 }

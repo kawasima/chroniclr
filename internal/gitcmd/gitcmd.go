@@ -32,9 +32,11 @@ var installed = []string{
 
 // set are the variables every command runs with. Chroniclr only reads, so a
 // command must neither wait for nor take a lock another Git process holds,
-// as status may to refresh the index; and a path is a file, never a
-// pattern: a file named ":(glob)x" is that file.
-var set = []string{"GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1"}
+// as status may to refresh the index; a path is a file, never a pattern: a
+// file named ":(glob)x" is that file; and Git writes on stderr only what it
+// could not do, with no trace a user's settings ask for, which these
+// variables override.
+var set = []string{"GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_TRACE2=0", "GIT_TRACE2_PERF=0", "GIT_TRACE2_EVENT=0"}
 
 // Command returns a command running git with args in dir, or the current
 // directory when dir is "", in the environment described above.

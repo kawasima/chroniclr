@@ -69,7 +69,7 @@ func runValidate(env Env, args []string) error {
 		if err != nil {
 			rel = d.Path
 		}
-		fmt.Fprintf(&b, "%s: %s: %s\n", rel, d.Severity, d.Message)
+		fmt.Fprintf(&b, "%s: %s: %s\n", render.Word(filepath.ToSlash(rel)), d.Severity, render.OneLine(d.Message))
 		if d.Severity == corpus.SeverityError {
 			errs++
 		}
@@ -146,29 +146,30 @@ func runResolve(env Env, args []string) error {
 		return writeJSON(env.Stdout, map[string]any{"path": rel, "complete": res.Complete, "unreadable": unreadable, "decisions": items})
 	}
 	inv := invocation(env, c)
+	shown := render.Word(rel)
 	var b strings.Builder
 	if !res.Complete {
-		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), rel)
+		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
 		for _, d := range res.Unreadable {
-			fmt.Fprintf(&b, "- %s\n", d.Message)
+			fmt.Fprintf(&b, "- %s\n", render.OneLine(d.Message))
 		}
 		b.WriteString("\n")
 	}
 	switch {
 	case len(res.Matches) == 0 && res.Complete:
-		fmt.Fprintf(&b, "No decisions cover %s.\n", rel)
+		fmt.Fprintf(&b, "No decisions cover %s.\n", shown)
 	case len(res.Matches) == 0:
-		fmt.Fprintf(&b, "No readable decision covers %s.\n", rel)
+		fmt.Fprintf(&b, "No readable decision covers %s.\n", shown)
 	default:
-		fmt.Fprintf(&b, "Decisions covering %s:\n", rel)
+		fmt.Fprintf(&b, "Decisions covering %s:\n", shown)
 	}
 	for _, m := range res.Matches {
 		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), m.MatchedBy)
 		for _, d := range m.Diagnostics {
-			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, d.Message)
+			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, render.OneLine(d.Message))
 		}
 	}
-	text, _, err := render.Page("# Resolve "+rel, b.String(), page(), inv, "resolve", "--path", inv.Path(rel))
+	text, _, err := render.Page("# Resolve "+shown, b.String(), page(), inv, "resolve", "--path", inv.Path(rel))
 	if err != nil {
 		return err
 	}

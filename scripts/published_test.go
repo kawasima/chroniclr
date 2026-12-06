@@ -308,3 +308,19 @@ func TestPublishedRecordsCheckFromASubdirectory(t *testing.T) {
 		t.Errorf("added record: exit %d, want 0:\n%s", code, out)
 	}
 }
+
+// A record is found wherever its corpus is, and whatever Git settings the
+// check runs with: no setting of how Git reads paths makes it pass
+// without looking. It sets the environment, so it runs alone.
+func TestPublishedRecordsCheckFindsEveryRecord(t *testing.T) {
+	t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+	r := newRepo(t)
+	nested := "pkg/" + pub
+	main := r.state("", map[string]string{pub: "id: published\n", nested: "id: nested\n"})
+	for _, path := range []string{pub, nested} {
+		after := r.state(main, map[string]string{pub: "id: published\n", nested: "id: nested\n", path: "id: rewritten\n"})
+		if code, out := r.check(main, main, after); code != 1 || !strings.Contains(out, path) {
+			t.Errorf("%s: exit %d, want 1 naming it:\n%s", path, code, out)
+		}
+	}
+}

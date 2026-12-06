@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -93,14 +94,14 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	put(t, filepath.Join(sub, "new"), "n\n")
 	put(t, filepath.Join(top, "other"), "outside sub\n")
 	changed, now := since(t, sub, before)
-	want := []string{"sub/a", "sub/b", "sub/new"}
+	want := []string{"a", "b", "new"} // relative to the directory
 	if !slices.Equal(changed, want) {
 		t.Fatalf("got %v, want %v", changed, want)
 	}
 	// A file dirty before the turn that changes again is seen; one that
 	// stays as it was is not.
 	put(t, filepath.Join(sub, "dirty"), "changed again\n")
-	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"sub/dirty"}) {
+	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"dirty"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
@@ -253,25 +254,6 @@ func TestAFileThatCannotBeExaminedIsNotObserved(t *testing.T) {
 	}
 	if f, err := s.file("gone"); err != nil || f.Sum != "absent" {
 		t.Fatalf("a missing file is a state: %+v %v", f, err)
-	}
-}
-
-// Retake records the tree again at the top a snapshot found, so a turn
-// that starts over does not ask Git where the repository starts.
-func TestRetakeKeepsTheTopItWasGiven(t *testing.T) {
-	t.Parallel()
-	top := repo(t)
-	before, err := Take(top)
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, filepath.Join(top, "new"), "n\n")
-	again, err := Retake(top, before)
-	if err != nil || again.Top != before.Top || again.Dirty["new"] == (File{}) {
-		t.Fatalf("Retake: %+v, %v", again, err)
-	}
-	if s, err := Retake(t.TempDir(), nil); err != ErrNotGit || s != nil {
-		t.Fatalf("Retake without a snapshot is not Take: %v", err)
 	}
 }
 
@@ -498,7 +480,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 		run(t, top, "rm", "-q", "--cached", rel)
 		put(t, filepath.Join(top, filepath.FromSlash(rel)), "x\n")
 	}
-	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"sub/a"}) {
+	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"a"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
@@ -574,5 +556,90 @@ func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	}
 	if got, err := before.held(strings.Repeat("0", len(before.Head))); got != "" || err != nil {
 		t.Fatalf("gone: %q %v", got, err)
+	}
+}
+
+// A repository nested in the working tree, a submodule or one Git does not
+// track, holds files of the tree too: what changes in it is a change, named
+// from the top of the outer tree.
+func TestChangesInNestedRepositoriesAreSeen(t *testing.T) {
+	t.Parallel()
+	top, mod := repo(t), repo(t)
+	run(t, top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", mod, "mod")
+	run(t, top, "commit", "-qm", "add mod")
+	put(t, filepath.Join(top, "inner", "f"), "f\n")
+	run(t, filepath.Join(top, "inner"), "init", "-q", "--template=")
+	run(t, filepath.Join(top, "inner"), "add", ".")
+	run(t, filepath.Join(top, "inner"), "commit", "-qm", "init")
+	before, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := since(t, top, before); len(changed) != 0 {
+		t.Fatalf("nothing changed, got %v", changed)
+	}
+	put(t, filepath.Join(top, "mod", "sub", "a"), "changed\n")
+	put(t, filepath.Join(top, "inner", "f"), "changed\n")
+	put(t, filepath.Join(top, "late", "g"), "g\n")
+	run(t, filepath.Join(top, "late"), "init", "-q", "--template=")
+	changed, now := since(t, top, before)
+	if want := []string{"inner/f", "late/g", "mod/sub/a"}; !slices.Equal(changed, want) {
+		t.Fatalf("got %v, want %v", changed, want)
+	}
+	// A commit in the submodule changes nothing that it holds.
+	run(t, filepath.Join(top, "mod"), "commit", "-qam", "edit")
+	if changed, _ := since(t, top, now); len(changed) != 0 {
+		t.Fatalf("a commit in the submodule, got %v", changed)
+	}
+	// A nested repository removed takes its files with it.
+	os.RemoveAll(filepath.Join(top, "late"))
+	if changed, _ := since(t, top, now); !slices.Equal(changed, []string{"late", "late/g"}) {
+		t.Fatalf("a removed repository, got %v", changed)
+	}
+}
+
+// Settings of how Git shows its output, such as paths relative to the
+// directory it runs in or a trace on stderr, change nothing.
+func TestSettingsOfGitOutputChangeNothing(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	for _, kv := range [][2]string{{"diff.relative", "true"}, {"status.relativePaths", "true"},
+		{"trace2.normalTarget", "2"}, {"trace2.perfTarget", "2"}, {"trace2.eventTarget", "2"}} {
+		run(t, top, "config", kv[0], kv[1])
+	}
+	sub := filepath.Join(top, "sub")
+	before, err := Take(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// HEAD moves, so the commits in between are compared.
+	put(t, filepath.Join(sub, "a"), "committed\n")
+	run(t, top, "commit", "-qam", "edit")
+	put(t, filepath.Join(sub, "b"), "dirty\n")
+	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"a", "b"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// What Git could not read is not known: a directory it may not open fails
+// the observation, and so does a repository it refuses, which is not the
+// same as no repository.
+func TestWhatGitCannotReadIsAnError(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	run(t, top, "config", "core.repositoryformatversion", "1")
+	run(t, top, "config", "extensions.chroniclrTest", "x")
+	if _, err := Take(top); err == nil || errors.Is(err, ErrNotGit) {
+		t.Errorf("a repository Git refuses: %v", err)
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // permissions do not stop this user
+	}
+	top = repo(t)
+	put(t, filepath.Join(top, "locked", "f"), "x")
+	os.Chmod(filepath.Join(top, "locked"), 0)
+	defer os.Chmod(filepath.Join(top, "locked"), 0o755)
+	if _, err := Take(top); err == nil {
+		t.Error("a directory Git could not open was observed")
 	}
 }

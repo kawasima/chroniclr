@@ -179,7 +179,7 @@ func tellChanges(n *notice, c *session.Context, heading, howToRead string, g cor
 		}
 		named := make([]string, len(files))
 		for j, f := range files {
-			named[j] = g.inv.Path(f)
+			named[j] = render.Word(g.inv.Path(f))
 		}
 		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(named, ", "), more)
 	}
@@ -195,7 +195,7 @@ func tellChanges(n *notice, c *session.Context, heading, howToRead string, g cor
 // corpus's.
 func inCorpus(root string, inv render.Invocation, several bool) string {
 	if several || inv.Rooted() {
-		return fmt.Sprintf(" (decisions recorded in %s)", root)
+		return fmt.Sprintf(" (decisions recorded in %s)", render.Word(root))
 	}
 	return ""
 }
@@ -216,8 +216,12 @@ const maxNamedFiles = 10
 // what the agent is told and which working trees are watched: a command
 // can reach files it does not name, and what it changed is found from the
 // working tree.
-func (h *handler) namedFiles() []string {
-	words := strings.FieldsFunc(h.input.bashCommand(), func(r rune) bool {
+func (h *handler) namedFiles() ([]string, error) {
+	command, err := h.input.bashCommand()
+	if err != nil {
+		return nil, err
+	}
+	words := strings.FieldsFunc(command, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("\"'`;|&<>(){}=,", r)
 	})
 	var out []string
@@ -238,7 +242,7 @@ func (h *handler) namedFiles() []string {
 		}
 		out = append(out, path)
 	}
-	return out
+	return out, nil
 }
 
 // watchedRoots returns the corpus roots a Bash command may touch, as far as

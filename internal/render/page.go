@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -35,22 +36,18 @@ func NewInvocation(cwd, root string, rooted bool) Invocation {
 // Rooted reports whether commands name the corpus with --root.
 func (inv Invocation) Rooted() bool { return inv.rooted }
 
-// Cmd returns the command line for args. Arguments are quoted for a POSIX
-// shell, which is what an agent's commands run in (Claude Code uses Git
-// Bash on Windows), except placeholders such as <ID> that the agent
-// replaces. Paths are written with forward slashes, which every shell
-// leaves alone and every platform accepts.
+// Cmd returns the command line for args, each written as a Word. Paths are
+// written with forward slashes, which every shell leaves alone and every
+// platform accepts. A placeholder that the agent replaces, such as <ID>, is
+// not an argument: it is written after the command, by whoever builds the
+// text around it.
 func (inv Invocation) Cmd(args ...string) string {
 	parts := []string{"chroniclr"}
 	if inv.rooted {
-		parts = append(parts, "--root", shellQuote(filepath.ToSlash(inv.root)))
+		parts = append(parts, "--root", Word(filepath.ToSlash(inv.root)))
 	}
 	for _, a := range args {
-		if placeholder.MatchString(a) {
-			parts = append(parts, a)
-		} else {
-			parts = append(parts, shellQuote(a))
-		}
+		parts = append(parts, Word(a))
 	}
 	return strings.Join(parts, " ")
 }
@@ -71,15 +68,45 @@ func (inv Invocation) Path(rel string) string {
 	return filepath.ToSlash(abs)
 }
 
-var placeholder = regexp.MustCompile(`^<[A-Za-z|-]+>$`)
-
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
-func shellQuote(s string) string {
-	if s != "" && shellSafe.MatchString(s) {
-		return s
+// Word writes s, a command's argument or a name from the file system, as
+// one word of a POSIX shell, which is what an agent's commands run in
+// (Claude Code uses Git Bash on Windows). Every name shown to an agent is
+// written this way, in a command or not, so that whatever it holds it
+// reads as one name: a line break cannot start a line of its own and a
+// backtick cannot end a code span. A name that needs it is written in
+// ANSI-C quotes, with those characters escaped.
+func Word(s string) string {
+	plain := func(r rune, size int) bool {
+		return r != '`' && r != '\\' && unicode.IsPrint(r) && !(r == utf8.RuneError && size == 1)
 	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	switch {
+	case s != "" && shellSafe.MatchString(s):
+		return s
+	case utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !plain(r, 0) }):
+		return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	}
+	var b strings.Builder
+	b.WriteString("$'")
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		switch {
+		case r == '\'' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case !plain(r, size):
+			// Byte by byte, which every Bash reads, older ones included.
+			for _, c := range []byte(s[:size]) {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			}
+		default:
+			b.WriteString(s[:size])
+		}
+		s = s[size:]
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
 
 // PageRef picks one page of an output: its number, from 1, and the digest

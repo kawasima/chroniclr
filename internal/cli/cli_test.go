@@ -378,7 +378,7 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 // that does not.
 func TestASectionIsOfWhatItsSummaryWasCutFrom(t *testing.T) {
 	t.Parallel()
-	of := regexp.MustCompile("--section <[a-z|]+> --of ([0-9a-f]+)`")
+	of := regexp.MustCompile("--of ([0-9a-f]+) --section <[a-z|]+>`")
 	next := regexp.MustCompile("Continued: run `chroniclr ([^`]+)`")
 	note := `"text":"later","provenance":{"assertedBy":"agent","source":"test:fixture","extraction":"observation"}}`
 	type change = func(t *testing.T, dir, id, q string)
@@ -469,7 +469,7 @@ func TestASectionContinuesWithRoot(t *testing.T) {
 	long := strings.Repeat("A long context sentence. ", render.PageBudget/20)
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
 	summary := run(t, elsewhere, "", nil, "--root", dir, "explain", id).stdout
-	m := regexp.MustCompile("--section <[a-z|]+> --of ([0-9a-f]+)`").FindStringSubmatch(summary)
+	m := regexp.MustCompile("--of ([0-9a-f]+) --section <[a-z|]+>`").FindStringSubmatch(summary)
 	if m == nil {
 		t.Fatalf("summary:\n%s", summary)
 	}
@@ -743,7 +743,7 @@ func TestResolveContinuesFromASubdirectoryWithAnAwkwardPath(t *testing.T) {
 	}
 	args := shellWords(t, m[1])
 	second := run(t, sub, "", nil, args[1:]...)
-	if second.code != 0 || !strings.Contains(second.stdout, "# Resolve it's here/A $x.java (page 2 of") {
+	if second.code != 0 || !strings.Contains(second.stdout, "# Resolve 'it'\\''s here/A $x.java' (page 2 of") {
 		t.Fatalf("`%s` gave:\n%.500s%s", m[1], second.stdout, second.stderr)
 	}
 }
