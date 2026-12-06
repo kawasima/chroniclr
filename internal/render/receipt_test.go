@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -391,5 +392,71 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 		if !strings.Contains(flat, strings.Join(strings.Fields(text(field)), " ")) {
 			t.Errorf("%s: its second line is neither in the summary nor in a section it names", field)
 		}
+	}
+}
+
+// A summary cuts text only between words, or between characters of a text
+// without spaces, and never leaves a broken character.
+func TestSummaryCutsOnlyBetweenWords(t *testing.T) {
+	words := strings.Repeat("alpha beta gamma ", 300)
+	e := explanation(words, words)
+	d := e.Decision
+	d.Rationale = strings.Repeat("設計判断の理由を述べる。", 400)
+	for i := range 12 {
+		d.Options = append(d.Options, decision.Option{ID: fmt.Sprintf("O%d", i+1), Text: words, Chosen: i == 0})
+		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: words, Kind: "fact", Status: "unverified",
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "inference"}})
+	}
+	out := ExplainSummary(e, DefaultInvocation)
+	if !utf8.ValidString(out) {
+		t.Fatal("summary has a broken character")
+	}
+	// The rationale has no spaces, so only its characters are checked.
+	cuts := regexp.MustCompile(`([A-Za-z]+)…`).FindAllStringSubmatch(out, -1)
+	if len(cuts) == 0 {
+		t.Fatal("nothing was cut; the test does not exercise cutting")
+	}
+	for _, c := range cuts {
+		if w := c[1]; w != "alpha" && w != "beta" && w != "gamma" {
+			t.Errorf("cut inside a word: %q", c[0])
+		}
+	}
+}
+
+// The budget goes where it is needed: when only one field is long, every
+// other block is shown whole, and the long one gets what they leave. Claims
+// whose provenance is too long to show are cut to their heads, and the
+// bytes their share then leaves go to the long field too.
+func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
+	e := explanation("Keep separate types.", "")
+	d := e.Decision
+	d.Rationale = "RATIONALE " + strings.Repeat("because of this and that ", 2000)
+	for i := range 7 {
+		d.Options = append(d.Options, decision.Option{ID: fmt.Sprintf("O%d", i+1), Text: fmt.Sprintf("option %d %s", i+1, strings.Repeat("with some words ", 10)), Chosen: i == 0,
+			RejectedBecause: map[bool]string{true: "", false: "rejected for a reason that takes a sentence or two to give."}[i == 0]})
+		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: fmt.Sprintf("claim %d %s", i+1, strings.Repeat("with some words ", 10)), Kind: "fact", Status: "unverified",
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "quote", Source: "doc:x", Excerpt: strings.Repeat("quoted ", 300)}})
+	}
+	out := ExplainSummary(e, DefaultInvocation)
+	if len(out) > SummaryBudget || len(out) < SummaryBudget-minEntry-receiptRoom {
+		t.Errorf("summary is %d bytes; the long rationale should use what the rest leaves of %d", len(out), SummaryBudget)
+	}
+	for _, k := range blocks(e, DefaultInvocation) {
+		switch k.name {
+		case "Rationale":
+		case "Claims":
+			for _, en := range k.entries {
+				if !strings.Contains(out, en.head) {
+					t.Errorf("claim %q is cut although its head fits", en.head)
+				}
+			}
+		default:
+			if !strings.Contains(out, k.full()) {
+				t.Errorf("%s is not whole although only the rationale is long", k.name)
+			}
+		}
+	}
+	if !strings.Contains(out, "(Abridged; in full: --section context.)") {
+		t.Error("the rationale is not marked as abridged")
 	}
 }
