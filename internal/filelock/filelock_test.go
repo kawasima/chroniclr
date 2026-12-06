@@ -38,13 +38,14 @@ func TestLockExcludesAfterTheHolderRemovesTheFile(t *testing.T) {
 	l := newLocks(t)
 	l.holder(true)
 	l.waiter("b") // waits on the file that is about to go
-	old, err := os.Stat(l.path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	l.release()
-	// Gone, or already made again by the waiter that found it gone.
-	l.await(func() bool { cur, err := os.Stat(l.path); return err != nil || !os.SameFile(old, cur) })
+	removed := filepath.Join(l.dir, "removed")
+	l.await(func() bool { _, err := os.Stat(removed); return err == nil })
+	if msg, _ := os.ReadFile(removed); len(msg) > 0 {
+		// Windows does not remove a file others have open, so the case
+		// does not arise there; the lock must still exclude.
+		t.Logf("the holder could not remove the file: %s", msg)
+	}
 	l.waiter("c") // finds a new file
 	l.check(3)
 }
@@ -146,8 +147,13 @@ func child(t *testing.T) bool {
 	log.WriteString(">")
 	log.Close()
 	if os.Getenv("FILELOCK_REMOVE") != "" {
-		// Remove the lock file while holding it, as session.Prune does.
-		os.Remove(path)
+		// Remove the lock file while holding it, as session.Prune does, and
+		// say how that went.
+		msg := ""
+		if err := os.Remove(path); err != nil {
+			msg = err.Error()
+		}
+		os.WriteFile(filepath.Join(dir, "removed"), []byte(msg), 0o644)
 	}
 	unlock()
 	return true
