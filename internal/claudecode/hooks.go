@@ -519,7 +519,7 @@ func (h *handler) beforeStop(s *session.State) (out *output) {
 	s.Turn.Prompted = true
 	for _, root := range s.Turn.Roots {
 		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
-			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.Word(root), inv.Cmd()))
+			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
 		}
 	}
 	reason := n.String()
@@ -862,7 +862,7 @@ func unobserved(w *session.Work) string {
 	b.WriteString("Chroniclr could not observe these working trees, so files changed there other than with the edit tools are not checked against their decisions until it can; tell the person you work for:")
 	for _, root := range w.Roots() {
 		if why := failed[root]; why != "" {
-			fmt.Fprintf(&b, "\n- %s: %s", render.Word(root), render.OneLine(why))
+			fmt.Fprintf(&b, "\n- %s: %s", render.PathWord(root), render.OneLine(why))
 		}
 	}
 	return b.String()

@@ -195,7 +195,7 @@ func tellChanges(n *notice, c *session.Context, heading, howToRead string, g cor
 // corpus's.
 func inCorpus(root string, inv render.Invocation, several bool) string {
 	if several || inv.Rooted() {
-		return fmt.Sprintf(" (decisions recorded in %s)", render.Word(root))
+		return fmt.Sprintf(" (decisions recorded in %s)", render.PathWord(root))
 	}
 	return ""
 }

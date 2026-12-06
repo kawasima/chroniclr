@@ -69,7 +69,7 @@ func runValidate(env Env, args []string) error {
 		if err != nil {
 			rel = d.Path
 		}
-		fmt.Fprintf(&b, "%s: %s: %s\n", render.Word(filepath.ToSlash(rel)), d.Severity, render.OneLine(d.Message))
+		fmt.Fprintf(&b, "%s: %s: %s\n", render.PathWord(rel), d.Severity, render.OneLine(d.Message))
 		if d.Severity == corpus.SeverityError {
 			errs++
 		}

@@ -193,10 +193,14 @@ func idOf(v any) string {
 func recordFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		// Windows reports a file where the directory belongs as missing;
-		// only nothing there means there are no records of this kind.
+		// Windows reports a file where the directory, or the directory
+		// of records above it, belongs as missing. Only nothing there, in
+		// a directory of records, means there are no records of this kind.
 		if _, serr := os.Lstat(dir); serr == nil {
 			return nil, fmt.Errorf("%s is not a directory", dir)
+		}
+		if fi, serr := os.Stat(filepath.Dir(dir)); serr != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("%s is not a directory", filepath.Dir(dir))
 		}
 		return nil, nil
 	}

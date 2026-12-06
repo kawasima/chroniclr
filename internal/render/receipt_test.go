@@ -180,7 +180,11 @@ func TestAWordIsReadBackAsTheName(t *testing.T) {
 		}
 		fmt.Fprintf(&script, "printf '%%s\\0' %s\n", w)
 	}
-	out, err := exec.Command(bash, "-c", script.String()).Output()
+	// On stdin: a command line on Windows is split by rules of its own,
+	// which read backslashes before bash does.
+	cmd := exec.Command(bash, "-s")
+	cmd.Stdin = strings.NewReader(script.String())
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}

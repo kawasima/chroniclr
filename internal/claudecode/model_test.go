@@ -97,7 +97,8 @@ type model struct {
 	content  map[string]string // what each file holds now; "" is absent
 	observed map[string]string // what it held at the last observation
 	changed  map[string]bool   // observed to change and not settled
-	// Readings of agents with a context, and of each agent in the window.
+	// Readings of agents with a context, and what each agent that ended
+	// since the changes were last settled held when it ended.
 	live, window map[string]map[string]bool
 	toldShell    map[string]map[string]bool // per agent, in the window
 	namedAtStop  map[string]bool            // in the window
@@ -180,6 +181,9 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			log = append(log, "end of "+agent)
 			fire(t, m.cwd, map[string]any{"hook_event_name": "SubagentStop", "agent_id": agent})
 			m.observe()
+			for id := range m.live[agent] {
+				add(m.window, agent, id)
+			}
 			delete(m.live, agent)
 			delete(m.toldShell, agent)
 			delete(m.toldBroken, agent)
@@ -208,7 +212,6 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			log = append(log, "compaction of "+agentName(agent))
 			fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "compact", "agent_id": agent})
 			delete(m.live, agent)
-			delete(m.window, agent)
 			delete(m.toldShell, agent)
 			delete(m.toldBroken, agent)
 			if agent == "" {
@@ -379,7 +382,6 @@ func (m *model) shell(agent, explain string) {
 	if explain != "" {
 		stdout = summary(m.t, m.root, explain)
 		add(m.live, agent, explain)
-		add(m.window, agent, explain)
 	}
 	out := shell(m.t, m.cwd, map[string]any{"agent_id": agent}, "chroniclr explain x", stdout)
 	m.observe()

@@ -323,8 +323,8 @@ func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
 	write(t, here, "src/ast/Node.java", "class A {}\n")
 	write(t, there, "src/ast/Node.java", "class B {}\n")
 	ctx := shell(t, here, nil, "./generate.sh", "")
-	hereAt := strings.Index(ctx, "(decisions recorded in "+here+")")
-	thereAt := strings.Index(ctx, "(decisions recorded in "+there+")")
+	hereAt := strings.Index(ctx, "(decisions recorded in "+render.PathWord(here)+")")
+	thereAt := strings.Index(ctx, "(decisions recorded in "+render.PathWord(there)+")")
 	if hereAt < 0 || thereAt < 0 {
 		t.Fatalf("corpora not told apart:\n%s", ctx)
 	}
@@ -342,7 +342,7 @@ func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
 		t.Fatalf("commands or files do not reach their corpus:\n%s", ctx)
 	}
 	o := stop(t, here)
-	if !strings.Contains(o.Reason, "(decisions recorded in "+there+")") || !strings.Contains(o.Reason, "(decisions recorded in "+here+")") {
+	if !strings.Contains(o.Reason, "(decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(o.Reason, "(decisions recorded in "+render.PathWord(here)+")") {
 		t.Fatalf("stop does not tell corpora apart:\n%s", o.Reason)
 	}
 }
@@ -448,7 +448,7 @@ func TestTheSameIDInTwoCorporaIsToldForEach(t *testing.T) {
 	write(t, here, "src/ast/Node.java", "class A {}\n")
 	write(t, there, "src/ast/Node.java", "class B {}\n")
 	ctx := shell(t, here, nil, "gen", "")
-	if strings.Count(ctx, "- "+preferredID) != 1 || !strings.Contains(ctx, "(decisions recorded in "+there+")") {
+	if strings.Count(ctx, "- "+preferredID) != 1 || !strings.Contains(ctx, "(decisions recorded in "+render.PathWord(there)+")") {
 		t.Fatalf("expected only the other corpus's version as unread:\n%s", ctx)
 	}
 }
@@ -681,7 +681,7 @@ func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
 	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
 	write(t, there, "src/hot/A.java", "x")
 	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+there+")") ||
+	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+render.PathWord(there)+")") ||
 		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), "for the ones that bear on it")+" and read them.") {
 		t.Fatalf("not told with its corpus:\n%s", ctx)
 	}

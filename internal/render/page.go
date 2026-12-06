@@ -68,6 +68,10 @@ func (inv Invocation) Path(rel string) string {
 	return filepath.ToSlash(abs)
 }
 
+// PathWord writes a path from the file system as a Word, with forward
+// slashes, as every path shown to an agent is written.
+func PathWord(p string) string { return Word(filepath.ToSlash(p)) }
+
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
 // Word writes s, a command's argument or a name from the file system, as
