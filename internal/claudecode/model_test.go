@@ -1,0 +1,394 @@
+package claudecode
+
+import (
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/render"
+	"github.com/kawasima/chroniclr/internal/session"
+)
+
+// The hooks are checked against what they promise, over random sequences
+// of what agents and the user do, rather than case by case:
+//
+//   - changes: the changes not settled are exactly those observed since
+//     they were last settled.
+//   - reach: a shell command tells the agent every required decision
+//     covering a change that it has not read and was not told in this
+//     window, or at least one of them when they do not all fit; the end
+//     of a turn that asks does the same for those nobody read.
+//   - once: no check tells an agent the same decision twice in a window.
+//   - settle: a tree is settled only while every record can be read, and
+//     only when each required decision covering its changes was read or
+//     named at the end of a turn, and each binding one beyond them reached
+//     the main agent.
+//
+// A window runs from one settling of the tree to the next. The model below
+// keeps what the test did; it shares nothing with the hooks' state but the
+// corpus resolution.
+func TestHooksKeepTheirPromisesOverRandomWork(t *testing.T) {
+	t.Parallel()
+	for seed := range 6 {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			runModel(t, rand.New(rand.NewSource(int64(seed))), 30)
+		})
+	}
+}
+
+var decisionIDs = regexp.MustCompile(`D-[0-9A-Z]{12}`)
+
+const brokenRecord = ".chroniclr/decisions/D-0000000000X1.yaml"
+
+var modelFiles = []string{"src/ast/Node.java", "src/util/Strings.java", "src/hot0/A.java", "src/hot1/A.java", "src/hot2/A.java"}
+
+// hotDecisions writes, for each of three directories, more binding
+// decisions than one edit requires, with statements long enough that the
+// required reading of all three does not fit in one notice.
+func hotDecisions(t *testing.T, root string) {
+	for g := range 3 {
+		for i := range render.MaxRequired + 1 {
+			id := fmt.Sprintf("D-%06d%06d", g+1, i)
+			q := fmt.Sprintf("Q-%06d%06d", g+1, i)
+			mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+			d := newDecision(id, decision.ForceRequired, fmt.Sprintf("src/hot%d/**", g))
+			d.Question, d.Statement = q, "statement "+id+" "+strings.Repeat("with words that take room ", 10)
+			mustCreate(t, root, id, d)
+		}
+	}
+}
+
+type model struct {
+	t        *testing.T
+	root     string            // the repository
+	cwd      string            // where the agents work
+	content  map[string]string // what each file holds now; "" is absent
+	observed map[string]string // what it held at the last observation
+	changed  map[string]bool   // observed to change and not settled
+	// Readings of agents with a context, and of each agent in the window.
+	live, window map[string]map[string]bool
+	toldShell    map[string]map[string]bool // per agent, in the window
+	namedAtStop  map[string]bool            // in the window
+	knownMain    map[string]bool            // every ID shown or named to the main agent
+	prompted     bool
+	writes       int
+	corpus       *corpus.Corpus // as recorded; the test changes no decision
+}
+
+func runModel(t *testing.T, r *rand.Rand, steps int) {
+	root := gitFixture(t)
+	hotDecisions(t, root)
+	c, err := corpus.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &model{t: t, root: root,
+		content: map[string]string{"src/ast/Node.java": head["src/ast/Node.java"], "src/util/Strings.java": head["src/util/Strings.java"]},
+		changed: map[string]bool{}, live: map[string]map[string]bool{}, window: map[string]map[string]bool{},
+		toldShell: map[string]map[string]bool{}, namedAtStop: map[string]bool{}, knownMain: map[string]bool{},
+		corpus: c,
+	}
+	m.rebase()
+	// The agents work from outside the repository, which they reach with
+	// --root, as a background subagent may in another repository.
+	m.cwd = corpus.Canonical(t.TempDir())
+	fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	prompt(t, m.cwd)
+	preShell(t, m.cwd, nil, "cat "+filepath.Join(root, "src/util/Strings.java"))
+	agents := []string{"", "s1", "s2"}
+	files := append(modelFiles, brokenRecord)
+	all, _ := m.coverage(true)
+	ids := sortedKeys(all)
+	var log []string
+	defer func() {
+		if t.Failed() {
+			t.Logf("events:\n%s", strings.Join(log, "\n"))
+		}
+	}()
+	for range steps {
+		agent := agents[r.Intn(len(agents))]
+		switch k := r.Intn(10); {
+		case k < 3:
+			f := files[r.Intn(len(files))]
+			text := []string{"", "class X {}\n", "a", "b"}[r.Intn(4)]
+			if f == brokenRecord && text != "" {
+				text = ": : :"
+			}
+			log = append(log, fmt.Sprintf("write %s %q", f, text))
+			m.write(f, text)
+		case k < 5:
+			log = append(log, "shell by "+agentName(agent))
+			m.shell(agent, "")
+		case k < 6:
+			// Mostly a decision that bears on the changes, as agents read.
+			id := ids[r.Intn(len(ids))]
+			if covering, _ := m.coverage(false); len(covering) > 0 && r.Intn(4) > 0 {
+				keys := sortedKeys(covering)
+				id = keys[r.Intn(len(keys))]
+			}
+			log = append(log, "explain "+id+" by "+agentName(agent))
+			m.shell(agent, id)
+		case k < 7:
+			if agent == "" {
+				continue
+			}
+			log = append(log, "end of "+agent)
+			fire(t, m.cwd, map[string]any{"hook_event_name": "SubagentStop", "agent_id": agent})
+			m.observe()
+			delete(m.live, agent)
+			delete(m.toldShell, agent)
+		case k < 8:
+			log = append(log, "stop")
+			m.stop()
+		case k < 9:
+			log = append(log, "prompt")
+			prompt(t, m.cwd)
+			m.rebase()
+			m.prompted = false
+		default:
+			log = append(log, "compaction of "+agentName(agent))
+			fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "compact", "agent_id": agent})
+			delete(m.live, agent)
+			delete(m.window, agent)
+			delete(m.toldShell, agent)
+			if agent == "" {
+				m.namedAtStop, m.knownMain = map[string]bool{}, map[string]bool{}
+			}
+		}
+		m.checkChanges()
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// write writes text to rel, or removes it for "". A file that holds what
+// HEAD holds is clean, and a file that is absent is absent, however they
+// got there; any other write is a new version, even of the same bytes,
+// since its change time moves.
+func (m *model) write(rel, text string) {
+	m.writes++
+	if text == "" && m.content[rel] == "" {
+		return // already absent
+	}
+	if text == "" {
+		os.Remove(filepath.Join(m.root, rel))
+	} else {
+		write(m.t, m.root, rel, text)
+	}
+	if text == head[rel] || text == "" { // absent is one state, however it came about
+		m.content[rel] = text
+	} else {
+		m.content[rel] = fmt.Sprintf("%s#%d", text, m.writes)
+	}
+}
+
+// head is what HEAD holds; "" is absent.
+var head = map[string]string{"src/ast/Node.java": "class X {}\n", "src/util/Strings.java": "class X {}\n"}
+
+// rebase is a prompt recording the trees again.
+func (m *model) rebase() {
+	m.observed = map[string]string{}
+	for f, c := range m.content {
+		m.observed[f] = c
+	}
+}
+
+func (m *model) observe() {
+	for f, c := range m.content {
+		if c != m.observed[f] {
+			m.changed[f] = true
+		}
+		m.observed[f] = c
+	}
+}
+
+// coverage returns the required decisions covering the changed files, or
+// every file, and the binding ones beyond them.
+func (m *model) coverage(every bool) (required, beyond map[string]bool) {
+	required, beyond = map[string]bool{}, map[string]bool{}
+	for _, f := range modelFiles {
+		if !every && !m.changed[f] {
+			continue
+		}
+		ds, _ := pending(fileTarget{corpus: m.corpus, rels: []string{f}}, map[string]string{})
+		req, more := requiredReading(ds)
+		for _, d := range req {
+			required[d.Decision.ID] = true
+		}
+		for _, d := range more {
+			beyond[d.Decision.ID] = true
+		}
+	}
+	return required, beyond
+}
+
+func (m *model) readByAnyone(id string) bool {
+	for _, read := range []map[string]map[string]bool{m.live, m.window} {
+		for _, ids := range read {
+			if ids[id] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// section returns the IDs listed under heading, up to its instructions.
+func section(out, heading string) []string {
+	i := strings.Index(out, heading)
+	if i < 0 {
+		return nil
+	}
+	s := out[i:]
+	if j := strings.Index(s, "\nRun `"); j >= 0 {
+		s = s[:j]
+	}
+	seen := map[string]bool{}
+	for _, id := range decisionIDs.FindAllString(s, -1) { // a line can name an ID twice
+		seen[id] = true
+	}
+	return sortedKeys(seen)
+}
+
+// cut reports whether the list under heading was cut short, naming only
+// some of the rest.
+func cut(out, heading string) bool {
+	i := strings.Index(out, heading)
+	return i >= 0 && strings.Contains(out[i:], "more, among them:")
+}
+
+func add(m map[string]map[string]bool, k, v string) {
+	if m[k] == nil {
+		m[k] = map[string]bool{}
+	}
+	m[k][v] = true
+}
+
+func (m *model) shell(agent, explain string) {
+	stdout := ""
+	if explain != "" {
+		stdout = summary(m.t, m.root, explain)
+		add(m.live, agent, explain)
+		add(m.window, agent, explain)
+	}
+	out := shell(m.t, m.cwd, map[string]any{"agent_id": agent}, "chroniclr explain x", stdout)
+	m.observe()
+	if agent == "" {
+		for _, id := range decisionIDs.FindAllString(out, -1) {
+			m.knownMain[id] = true
+		}
+	}
+	told := section(out, ShellChangeHeading)
+	for _, id := range told {
+		if m.toldShell[agent][id] {
+			m.t.Errorf("once: %s was told %s again:\n%s", agentName(agent), id, out)
+		}
+		add(m.toldShell, agent, id)
+	}
+	if m.content[brokenRecord] != "" {
+		return // what was found may be incomplete
+	}
+	required, _ := m.coverage(false)
+	var left []string
+	for id := range required {
+		if !m.live[agent][id] && !m.toldShell[agent][id] {
+			left = append(left, id)
+		}
+	}
+	if len(left) > 0 && (len(told) == 0 || !cut(out, ShellChangeHeading)) {
+		m.t.Errorf("reach: %s was not told %v:\n%s", agentName(agent), left, out)
+	}
+}
+
+func (m *model) stop() {
+	o := stop(m.t, m.cwd)
+	m.observe()
+	if m.prompted {
+		if o.Decision != "" {
+			m.t.Errorf("asked twice: %+v", o)
+		}
+		return
+	}
+	m.prompted = o.Decision == "block"
+	for _, id := range decisionIDs.FindAllString(o.Reason, -1) {
+		m.knownMain[id] = true
+	}
+	named := section(o.Reason, StopChangeHeading)
+	for _, id := range named {
+		if m.namedAtStop[id] {
+			m.t.Errorf("once: the end of a turn named %s again:\n%s", id, o.Reason)
+		}
+		m.namedAtStop[id] = true
+	}
+	required, beyond := m.coverage(false)
+	if m.content[brokenRecord] == "" && m.prompted {
+		var left []string
+		for id := range required {
+			if !m.readByAnyone(id) && !m.namedAtStop[id] {
+				left = append(left, id)
+			}
+		}
+		if len(left) > 0 && (len(named) == 0 || !cut(o.Reason, StopChangeHeading)) {
+			m.t.Errorf("reach: the end of a turn did not name %v:\n%s", left, o.Reason)
+		}
+	}
+	if len(m.changed) == 0 || len(m.stateChanged()) > 0 {
+		return
+	}
+	// Settled.
+	if m.content[brokenRecord] != "" && len(required)+len(beyond) > 0 {
+		m.t.Errorf("settle: settled changes to code while a record could not be read")
+	}
+	for id := range required {
+		if !m.readByAnyone(id) && !m.namedAtStop[id] {
+			m.t.Errorf("settle: settled with %s neither read nor named", id)
+		}
+	}
+	for id := range beyond {
+		if !m.knownMain[id] {
+			m.t.Errorf("settle: settled with %s beyond the required ones untold", id)
+		}
+	}
+	m.changed = map[string]bool{}
+	m.window, m.toldShell, m.namedAtStop = map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]bool{}
+}
+
+func (m *model) stateChanged() []string {
+	var out []string
+	session.Update(sessionID(m.t), false, func(s *session.State) error {
+		out = s.Work.Changed(m.root)
+		return nil
+	})
+	return out
+}
+
+func (m *model) checkChanges() {
+	if got, want := m.stateChanged(), sortedKeys(m.changed); strings.Join(got, ",") != strings.Join(want, ",") {
+		m.t.Errorf("changes: kept %v, observed %v", got, want)
+	}
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func agentName(a string) string {
+	if a == "" {
+		return "the main agent"
+	}
+	return a
+}

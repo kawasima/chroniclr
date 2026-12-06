@@ -674,26 +674,6 @@ func TestASubagentStartTellsOnlyItsOwnContext(t *testing.T) {
 	}
 }
 
-// Review of PR #10, third round: changes the end of a turn could not check
-// to the end are checked again at the end of the next.
-func TestChangesAStopCouldNotCheckPassToTheNextTurn(t *testing.T) {
-	t.Parallel()
-	root := gitFixture(t)
-	start(t, root)
-	write(t, root, "src/ast/Node.java", "x")
-	shell(t, root, nil, "gen", "")
-	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
-	if o := stop(t, root); o.Decision != "block" || !strings.Contains(o.Reason, preferredID) {
-		t.Fatalf("not checked: %+v", o)
-	}
-	// The changes stay, so the next turn's end asks again; what this one
-	// told is not told again.
-	prompt(t, root)
-	if o := stop(t, root); o.Decision != "block" || strings.Contains(o.Reason, preferredID) {
-		t.Fatalf("an incomplete check settled the changes, or told again: %+v", o)
-	}
-}
-
 // Review of PR #10, fourth round: a check settles a tree only when all it
 // found reached the agent, binding decisions beyond the required ones
 // included, and a check done again goes on from what has not reached it.
@@ -714,50 +694,26 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 		done := h.checkChanges(s, n, observed, a)
 		return n.String(), done
 	}
-	// Room for the required reading but not for what lies beyond it.
-	first, done := check(720)
-	if !strings.Contains(first, ids[0]) || strings.Contains(first, "beyond") || len(done) != 0 {
-		t.Fatalf("settled with decisions beyond untold (%v):\n%s", done, first)
+	// With little room, each check tells what fits of what has not reached
+	// the agent, and settles only once all of it has.
+	told := map[string]int{}
+	for checks := 0; len(told) < render.MaxRequired; checks++ {
+		out, done := check(250)
+		ids := section(out, "Heading")
+		if checks == render.MaxRequired || len(ids) == 0 || len(done) != 0 {
+			t.Fatalf("no progress, or settled with decisions untold (%v):\n%s", done, out)
+		}
+		for _, id := range ids {
+			told[id]++
+		}
 	}
-	second, done := check(HookBudget)
-	if strings.Contains(second, "- "+ids[0]) || !strings.Contains(second, "2 binding decision(s) beyond") || len(done) != 1 {
-		t.Fatalf("did not go on from what had not reached the agent (%v):\n%s", done, second)
+	for _, id := range ids[:render.MaxRequired] {
+		if told[id] != 1 {
+			t.Fatalf("%s told %d times: %v", id, told[id], told)
+		}
 	}
-}
-
-// Review of PR #10, fourth round: a repository stays watched when a new
-// turn starts, so a background subagent's later change there is found.
-func TestATreeStaysWatchedIntoTheNextTurn(t *testing.T) {
-	t.Parallel()
-	here := corpus.Canonical(t.TempDir())
-	there := gitFixture(t)
-	sub := map[string]any{"agent_id": "bg"}
-	preShell(t, here, sub, "cat "+filepath.Join(there, "src/util/Strings.java"))
-	stop(t, here)
-	prompt(t, here)
-	write(t, there, "src/ast/Node.java", "x")
-	fire(t, here, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "bg"})
-	if o := stop(t, here); o.Decision != "block" || !strings.Contains(o.Reason, preferredID) {
-		t.Fatalf("the change was lost: %+v", o)
-	}
-}
-
-// Review of PR #10, fourth round: what is changed after the end-of-turn
-// question was asked stays with the work, and the next turn's end checks it.
-func TestChangesAfterTheQuestionAreKept(t *testing.T) {
-	t.Parallel()
-	root := gitFixture(t)
-	start(t, root)
-	write(t, root, "src/util/Strings.java", "x")
-	if o := stop(t, root); o.Decision != "block" {
-		t.Fatalf("not asked: %+v", o)
-	}
-	write(t, root, "src/ast/Node.java", "x")
-	if o := stop(t, root); o.Decision != "" {
-		t.Fatalf("asked twice: %+v", o)
-	}
-	prompt(t, root)
-	if o := stop(t, root); o.Decision != "block" || !strings.Contains(o.Reason, preferredID) {
-		t.Fatalf("the change after the question was lost: %+v", o)
+	last, done := check(HookBudget)
+	if !strings.Contains(last, "2 binding decision(s) beyond") || len(done) != 1 {
+		t.Fatalf("did not go on to what lies beyond (%v):\n%s", done, last)
 	}
 }
