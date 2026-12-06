@@ -38,7 +38,7 @@ func TestExplainedIsTiedToContent(t *testing.T) {
 	if !s.Explained("D-1", "h1") || s.Explained("D-1", "h2") {
 		t.Fatal("explained state does not follow the content hash")
 	}
-	Update("s1", true, func(s *State) error { s.NextEpoch(); return nil })
+	Update("s1", true, func(s *State) error { s.NextEpoch(""); return nil })
 	if s := load(t, "s1"); s.Notified("D-1", "h1") || s.Epoch != 1 {
 		t.Fatal("epoch reset did not forget deliveries")
 	}
@@ -84,7 +84,7 @@ func TestProblemsAreToldByContent(t *testing.T) {
 	if got := s.Unshown("/r", []corpus.Diagnostic{ab}); len(got) != 1 {
 		t.Fatal("Unshown marked something")
 	}
-	s.NextEpoch()
+	s.NextEpoch("")
 	if got := s.Unshown("/r", []corpus.Diagnostic{ac}); len(got) != 1 {
 		t.Fatal("problem not told again after a context reset")
 	}

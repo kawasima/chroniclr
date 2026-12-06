@@ -52,7 +52,8 @@ func fixture(t *testing.T) string {
 
 func repo(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
+	// The hooks speak of a repository by its canonical path (findRoot).
+	root := corpus.Canonical(t.TempDir())
 	os.Mkdir(filepath.Join(root, corpus.DirName), 0o755)
 	mustCreate(t, root, questionID, &decision.Question{ID: questionID, Text: "How are nodes typed?", Recorded: rec})
 	mustCreate(t, root, preferredID, newDecision(preferredID, decision.ForcePreferred, "src/ast/**"))

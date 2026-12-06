@@ -3,9 +3,15 @@
 // script or a subagent.
 //
 // A snapshot holds HEAD and, for every file that differs from HEAD or is
-// untracked, the hash of its content. A file that was clean and is still
-// clean, with HEAD unchanged, did not change; every other file is compared
-// by content, and the files that commits in between touched are added.
+// untracked, what identifies its content. A file that was clean and is
+// still clean, with HEAD unchanged, did not change; every other file is
+// compared, and the files that commits in between touched are added.
+//
+// Where the file system keeps a change time, a file is identified by its
+// metadata with that time, which every write moves and no program can set
+// back, so no change is missed and no file is read: rewriting the same
+// bytes, or chmod, counts as a change. Elsewhere it is identified by a hash
+// of its content.
 //
 // Two snapshots show the difference between two moments, not the history
 // between them: a file changed and restored between them is not seen.
@@ -35,32 +41,34 @@ type Snapshot struct {
 	Dirty map[string]File `json:"dirty,omitempty"`
 }
 
-// File is what a file held when a snapshot was taken.
+// File identifies what a file held when a snapshot was taken. Two Files
+// are the same content exactly when they are equal.
 type File struct {
-	// Sum identifies the content: a hash of a regular file's bytes or of a
-	// symbolic link's target, or "absent".
-	Sum string `json:"sum"`
-	// Meta is the file's metadata, including its change time, where the
-	// platform reports one; else "". Writing a file always moves its change
-	// time, so equal Meta means equal content and Sum is not computed again.
+	// Meta is the file's metadata with its change time, where the file
+	// system keeps one.
 	Meta string `json:"meta,omitempty"`
+	// Sum, where there is no change time, is a hash of a regular file's
+	// bytes or of a symbolic link's target. A missing file is "absent".
+	Sum string `json:"sum,omitempty"`
 }
 
-// ErrNotGit is returned for a directory outside any Git working tree, or
-// when Git is not installed. Any other error may pass.
-var ErrNotGit = errors.New("not in a Git working tree")
+// ErrNotGit is returned when Git cannot be used in a directory: Git is not
+// installed, or Git refused, as it does outside a working tree or in one
+// it does not trust. It is told by how Git failed, not by its message,
+// which depends on the locale. Any other error may pass.
+var ErrNotGit = errors.New("cannot use Git here")
 
 // Take records the working tree under dir. Ignored files are left out.
 func Take(dir string) (*Snapshot, error) {
 	top, err := git(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.Is(err, exec.ErrNotFound) || errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "not a git repository") {
+		if errors.Is(err, exec.ErrNotFound) || errors.As(err, &exit) {
 			return nil, ErrNotGit
 		}
 		return nil, err
 	}
-	return take(dir, strings.TrimSpace(string(top)), nil)
+	return take(dir, strings.TrimSpace(string(top)))
 }
 
 // Since returns the files under dir that changed since before, relative to
@@ -70,7 +78,7 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	if before == nil {
 		return nil, nil, fmt.Errorf("no snapshot to compare with")
 	}
-	now, err := take(dir, before.Top, before)
+	now, err := take(dir, before.Top)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -79,9 +87,9 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		g, ok := now.Dirty[rel]
 		if !ok {
 			// Clean now: compare with what the file holds.
-			g = now.file(rel, nil)
+			g = now.file(rel)
 		}
-		if g.Sum != f.Sum {
+		if g != f {
 			changed[rel] = true
 		}
 	}
@@ -108,9 +116,8 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 }
 
 // take records the working tree under dir, whose top is top, with one Git
-// process: every hook that compares runs it. Files whose metadata is as in
-// prev keep the content hash prev holds.
-func take(dir, top string, prev *Snapshot) (*Snapshot, error) {
+// process: every hook that compares runs it.
+func take(dir, top string) (*Snapshot, error) {
 	// Paths are relative to the top of the working tree, whatever dir is.
 	out, err := git(dir, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--", ".")
 	if err != nil {
@@ -135,13 +142,7 @@ func take(dir, top string, prev *Snapshot) (*Snapshot, error) {
 		if rel == "" {
 			continue
 		}
-		var known *File
-		if prev != nil {
-			if f, ok := prev.Dirty[rel]; ok {
-				known = &f
-			}
-		}
-		s.Dirty[rel] = s.file(rel, known)
+		s.Dirty[rel] = s.file(rel)
 	}
 	return s, nil
 }
@@ -155,17 +156,15 @@ func field(e string, n int) string {
 	return parts[n]
 }
 
-// file describes what rel holds now. known is what it held before, reused
-// when the metadata proves the content did not change.
-func (s *Snapshot) file(rel string, known *File) File {
+// file identifies what rel holds now.
+func (s *Snapshot) file(rel string) File {
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return File{Sum: "absent"}
 	}
-	meta := metadata(fi)
-	if meta != "" && known != nil && known.Meta == meta {
-		return *known
+	if meta := metadata(path, fi); meta != "" {
+		return File{Meta: meta}
 	}
 	h := sha256.New()
 	switch {
@@ -190,7 +189,7 @@ func (s *Snapshot) file(rel string, known *File) File {
 	}
 	// The mode is part of the content: chmod +x is a change.
 	io.WriteString(h, "\x00"+fi.Mode().String())
-	return File{Sum: hex.EncodeToString(h.Sum(nil)), Meta: meta}
+	return File{Sum: hex.EncodeToString(h.Sum(nil))}
 }
 
 // between returns the files under dir that differ between the commit from

@@ -248,14 +248,19 @@ func (s *State) ExplainedInTurn(id, hash string) bool {
 	return false
 }
 
-// NextEpoch forgets every delivery to the main agent: after compaction it
-// may no longer hold them. That includes what it read during the turn, and
-// how far the turn's changes were checked against what it knew.
-func (s *State) NextEpoch() {
-	s.Epoch++
-	s.Context = Context{Decisions: map[string]Seen{}}
-	delete(s.Turn.Explained, "")
-	delete(s.Turn.Checked, "")
+// NextEpoch forgets every delivery to the context of agent ("" for the
+// main agent): after compaction it may no longer hold them. That includes
+// what it read during the turn, and how far the turn's changes were checked
+// against what it knew. Other contexts keep theirs.
+func (s *State) NextEpoch(agent string) {
+	if agent == "" {
+		s.Epoch++
+		s.Context = Context{Decisions: map[string]Seen{}}
+	} else {
+		delete(s.Agents, agent)
+	}
+	delete(s.Turn.Explained, agent)
+	delete(s.Turn.Checked, agent)
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.
@@ -491,7 +496,8 @@ func read(path string) (*State, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, s); err != nil {
-		// A corrupt state file costs only repeated notices and reads; start over.
+		// A corrupt state file cannot be repaired: start over. It costs
+		// repeated notices and reads, and the changes this turn observed.
 		return &State{Context: Context{Decisions: map[string]Seen{}}}, nil
 	}
 	if s.Decisions == nil {

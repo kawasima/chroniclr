@@ -6,7 +6,7 @@ import (
 	"syscall"
 )
 
-func metadata(fi os.FileInfo) string {
+func metadata(_ string, fi os.FileInfo) string {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
 		return ""

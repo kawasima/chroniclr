@@ -64,6 +64,25 @@ func RelPaths(root, path string) []string {
 	return out
 }
 
+// Canonical returns one spelling for an existing directory, whichever path
+// reached it: symbolic links resolved, and names as the file system stores
+// them. State kept per repository is keyed by it, so that two paths to the
+// same repository are one repository. A directory it cannot resolve is
+// returned cleaned.
+func Canonical(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = r
+	}
+	if r, ok := diskPath(abs); ok {
+		abs = r
+	}
+	return abs
+}
+
 // InCorpusDir reports whether a repository-relative path is inside .chroniclr/.
 func InCorpusDir(rel string) bool { return rel == DirName || strings.HasPrefix(rel, DirName+"/") }
 

@@ -97,7 +97,7 @@ func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
 	run(t, top, "init", "-q")
 	put(t, filepath.Join(top, "with space"), "x\n")
 	s, err := Take(top)
-	if err != nil || s.Head != "" || s.Dirty["with space"].Sum == "" {
+	if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
 		t.Fatalf("initial: %+v %v", s, err)
 	}
 	run(t, top, "add", ".")
@@ -109,7 +109,7 @@ func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
 	put(t, filepath.Join(top, "with space"), "main\n")
 	run(t, top, "commit", "-qam", "c")
 	exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "other").Run()
-	if s, _ := Take(top); s.Dirty["with space"].Sum == "" || s.Head == "" {
+	if s, _ := Take(top); s.Dirty["with space"] == (File{}) || s.Head == "" {
 		t.Fatalf("conflict not recorded: %+v", s)
 	}
 }
@@ -122,7 +122,7 @@ func TestTakeOutsideGit(t *testing.T) {
 
 // Review of PR #10, P2-1: a dirty file rewritten with the same size and
 // times is seen.
-func TestSinceComparesContentNotTimes(t *testing.T) {
+func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	top := repo(t)
 	path := filepath.Join(top, "sub", "a")
 	put(t, path, "one\n")
@@ -133,10 +133,44 @@ func TestSinceComparesContentNotTimes(t *testing.T) {
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a"}) {
 		t.Fatalf("got %v", changed)
 	}
-	// Rewriting the same bytes is not a change.
-	_, now := since(t, top, before)
-	put(t, path, "two\n")
-	if changed, _ := since(t, top, now); len(changed) != 0 {
-		t.Fatalf("same content: got %v", changed)
+}
+
+// Where the file system keeps a change time, files are not read: a large
+// untracked file costs nothing to record.
+func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
+	top := repo(t)
+	path := filepath.Join(top, "unreadable")
+	put(t, path, "x")
+	os.Chmod(path, 0)
+	defer os.Chmod(path, 0o644)
+	s, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := s.Dirty["unreadable"]
+	if metadata(path, mustStat(t, path)) == "" {
+		t.Skip("no change time on this file system")
+	}
+	if f.Meta == "" || f.Sum != "" {
+		t.Fatalf("file was read: %+v", f)
+	}
+}
+
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+// Whether Git can be used is told by how it failed, not by its message,
+// which follows the locale.
+func TestOutsideGitWhateverTheLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "ja_JP.UTF-8")
+	t.Setenv("LANGUAGE", "ja")
+	if _, err := Take(t.TempDir()); err != ErrNotGit {
+		t.Fatalf("got %v", err)
 	}
 }

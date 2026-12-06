@@ -1,9 +1,9 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package worktree
 
 import "os"
 
-// metadata is "" where the platform reports no change time: without one,
-// equal metadata does not prove equal content, so every comparison hashes.
-func metadata(os.FileInfo) string { return "" }
+// metadata is "" where no change time is read: without one, equal
+// metadata does not prove equal content, so the content is hashed.
+func metadata(string, os.FileInfo) string { return "" }

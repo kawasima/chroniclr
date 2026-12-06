@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
 )
@@ -37,6 +38,12 @@ type corpusChanges struct {
 	root   string
 	inv    render.Invocation
 	unread []unreadChange
+	// beyond are the binding decisions beyond the required reading of some
+	// changed file that the agent did not know of.
+	beyond []pendingDecision
+	// unreadable are the record files that could not be read, so that a
+	// decision may cover a changed file without being listed.
+	unreadable []corpus.Diagnostic
 }
 
 // maxFilesNamed is the most changed files one line names.
@@ -45,9 +52,11 @@ const maxFilesNamed = 3
 // unreadChanges returns the decisions of the corpus at root whose reading
 // an edit of one of the files rels (relative to the top of its working
 // tree) would require and that read does not hold, strongest force first,
-// then by ID. Files under .chroniclr/ are not code; any other file marks
-// the turn as edited. It reports false when the corpus could not be loaded.
-func (h *handler) unreadChanges(s *session.State, root string, rels []string, read func(id, hash string) bool) (corpusChanges, bool) {
+// then by ID. With known, it also returns the binding decisions beyond the
+// required reading that known does not hold. Files under .chroniclr/ are
+// not code; any other file marks the turn as edited. It reports false when
+// the corpus could not be loaded.
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, read, known func(id, hash string) bool) (corpusChanges, bool) {
 	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root)}
 	c, err := corpus.Load(root)
 	if err != nil {
@@ -60,6 +69,7 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 		prefix = rs[0] + "/"
 	}
 	byID := map[string]*unreadChange{}
+	beyond := map[string]pendingDecision{}
 	for _, rel := range rels {
 		if !strings.HasPrefix(rel, prefix) {
 			continue
@@ -69,8 +79,14 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 			continue
 		}
 		markEdited(s, root)
+		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
 		ds, _ := pending(t)
-		required, _ := requiredReading(ds)
+		required, more := requiredReading(ds)
+		for _, d := range more {
+			if known != nil && !known(d.Decision.ID, d.hash) {
+				beyond[d.Decision.ID] = d
+			}
+		}
 		for _, d := range required {
 			if read(d.Decision.ID, d.hash) {
 				continue
@@ -86,6 +102,12 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 	for _, u := range byID {
 		g.unread = append(g.unread, *u)
 	}
+	for _, d := range beyond {
+		if _, ok := byID[d.Decision.ID]; !ok {
+			g.beyond = append(g.beyond, d)
+		}
+	}
+	sort.Slice(g.beyond, func(i, j int) bool { return g.beyond[i].Decision.ID < g.beyond[j].Decision.ID })
 	sort.Slice(g.unread, func(i, j int) bool {
 		a, b := g.unread[i].Decision, g.unread[j].Decision
 		if a.Force != b.Force {
@@ -117,11 +139,7 @@ func tellChanges(n *notice, heading, howToRead string, g corpusChanges, several 
 		}
 		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(shown, ", "), more)
 	}
-	k := n.list(heading+":", lines, g.inv.Cmd("resolve", "--path", "<file>"))
-	if k > 0 {
-		n.add(fmt.Sprintf(howToRead, g.inv.Cmd("explain", "<ID>")))
-	}
-	return k
+	return n.list(heading+":", lines, g.inv.Cmd("resolve", "--path", "<file>"), fmt.Sprintf(howToRead, g.inv.Cmd("explain", "<ID>")))
 }
 
 func pendingOf(us []unreadChange) []pendingDecision {
@@ -171,7 +189,7 @@ func (h *handler) namedFiles() []string {
 func (h *handler) watchedRoots(named []string) []string {
 	var roots []string
 	add := func(dir string) {
-		if r, err := corpus.FindRoot(dir); err == nil && !slices.Contains(roots, r) {
+		if r, err := findRoot(dir); err == nil && !slices.Contains(roots, r) {
 			roots = append(roots, r)
 		}
 	}
@@ -187,7 +205,7 @@ func (h *handler) namedTargets(named []string) []fileTarget {
 	corpora := map[string]*corpus.Corpus{}
 	var out []fileTarget
 	for _, path := range named {
-		root, err := corpus.FindRoot(filepath.Dir(path))
+		root, err := findRoot(filepath.Dir(path))
 		if err != nil {
 			continue
 		}

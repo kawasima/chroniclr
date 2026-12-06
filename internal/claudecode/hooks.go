@@ -68,7 +68,7 @@ func (h *handler) dispatch() (*output, error) {
 	case "SessionStart":
 		return h.sessionStart()
 	case "UserPromptSubmit":
-		root, err := corpus.FindRoot(in.Cwd)
+		root, err := findRoot(in.Cwd)
 		return h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
 			if err == nil {
@@ -140,7 +140,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(h.input.Cwd, path)
 	}
-	root, err := corpus.FindRoot(nearestDir(filepath.Dir(path)))
+	root, err := findRoot(nearestDir(filepath.Dir(path)))
 	if err != nil {
 		return nil, nil
 	}
@@ -174,7 +174,20 @@ func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool) {
 // must reach the same one.
 func invocationFor(cwd, root string) render.Invocation {
 	r, err := corpus.FindRoot(cwd)
-	return render.NewInvocation(cwd, root, err != nil || !sameDir(r, root))
+	// Paths are shown relative to the working directory, in the spelling
+	// roots are kept in (findRoot).
+	return render.NewInvocation(corpus.Canonical(cwd), root, err != nil || !sameDir(r, root))
+}
+
+// findRoot finds the corpus above start, spelled canonically: everything
+// the hooks keep per corpus is keyed by its root, and two paths to one
+// repository must not make two of it.
+func findRoot(start string) (string, error) {
+	root, err := corpus.FindRoot(start)
+	if err != nil {
+		return "", err
+	}
+	return corpus.Canonical(root), nil
 }
 
 func sameDir(a, b string) bool {
@@ -200,7 +213,7 @@ func nearestDir(dir string) string {
 
 func (h *handler) sessionStart() (*output, error) {
 	session.Prune(sessionsKept)
-	root, err := corpus.FindRoot(h.input.Cwd)
+	root, err := findRoot(h.input.Cwd)
 	var c *corpus.Corpus
 	if err == nil {
 		if c, err = corpus.Load(root); err != nil {
@@ -209,13 +222,13 @@ func (h *handler) sessionStart() (*output, error) {
 	}
 	return h.update(c != nil, func(s *session.State) *output {
 		if h.input.Source == "compact" || h.input.Source == "clear" {
-			s.NextEpoch()
+			s.NextEpoch(h.input.AgentID)
 		}
 		if c == nil {
 			return nil
 		}
 		s.Forget(c.Root, c.Diagnostics)
-		inv := render.NewInvocation(h.input.Cwd, root, false)
+		inv := invocationFor(h.input.Cwd, root)
 		current := 0
 		var repoWide []string
 		for _, id := range sortedDecisionIDs(c) {
@@ -232,7 +245,7 @@ func (h *handler) sessionStart() (*output, error) {
 		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
 			"When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. " +
 			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
-		n.list("Required decisions that apply to the whole repository:", repoWide, inv.Cmd("resolve", "--path", "<file>"))
+		n.list("Required decisions that apply to the whole repository:", repoWide, inv.Cmd("resolve", "--path", "<file>"), "")
 		appendProblems(n, &s.Context, c, inv)
 		return addContext("SessionStart", n.String())
 	})
@@ -295,11 +308,17 @@ func (n *notice) add(text string) bool {
 }
 
 // list appends heading and as many of lines as fit, at most maxListed,
-// followed by a count of the rest and the command all that lists them. It
-// returns how many lines it delivered: lines[:n].
-func (n *notice) list(heading string, lines []string, all string) int {
+// followed by a count of the rest and the command all that lists them, and
+// then trailer, if any: what the reader is to do with the list. A list and
+// its trailer are delivered together or not at all, so a list never
+// arrives without the commands that act on it. It returns how many lines
+// it delivered: lines[:n].
+func (n *notice) list(heading string, lines []string, all, trailer string) int {
 	if len(lines) == 0 {
 		return 0
+	}
+	if trailer != "" {
+		trailer = "\n" + trailer
 	}
 	rest := func(k int) string { return fmt.Sprintf("\n- … and %d more: `%s`", k, all) }
 	text := heading
@@ -313,7 +332,7 @@ func (n *notice) list(heading string, lines []string, all string) int {
 		if shown+1 < len(lines) {
 			reserve = rest(len(lines) - shown - 1)
 		}
-		if !n.fits("\n" + next + reserve) {
+		if !n.fits("\n" + next + reserve + trailer) {
 			break
 		}
 		text, shown = next, shown+1
@@ -324,7 +343,7 @@ func (n *notice) list(heading string, lines []string, all string) int {
 	if shown < len(lines) {
 		text += rest(len(lines) - shown)
 	}
-	n.add(text)
+	n.add(text + trailer)
 	return shown
 }
 
@@ -371,7 +390,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 		if len(rels) == 0 {
 			continue
 		}
-		if g, ok := h.unreadChanges(s, root, rels, s.ExplainedInTurn); ok && len(g.unread) > 0 {
+		if g, ok := h.unreadChanges(s, root, rels, s.ExplainedInTurn, nil); ok && len(g.unread) > 0 {
 			groups = append(groups, g)
 		}
 	}
@@ -386,15 +405,10 @@ func (h *handler) beforeStop(s *session.State) *output {
 		}
 	}
 	n := newNoticeWithin(len(tail) + 1)
-	told := false
 	for _, g := range groups {
 		k := tellChanges(n, "Chroniclr: files changed in this turn fall under decisions that nobody working in it has read",
-			"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds.", g, len(groups) > 1)
+			"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.", g, len(groups) > 1)
 		delivered(&s.Context, pendingOf(g.unread), k)
-		told = told || k > 0
-	}
-	if told {
-		n.add("If a change was not made in this turn, say so.")
 	}
 	reason := n.String()
 	if reason != "" {
@@ -436,9 +450,7 @@ func (p pendingDecision) line() string {
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
 	n := newNotice()
-	if meetFile(n, s, h.ctx(s), t) {
-		n.add(explainHint(t.inv))
-	}
+	meetFile(n, s, h.ctx(s), t, explainHint(t.inv))
 	if n.b.Len() == 0 {
 		return nil
 	}
@@ -449,19 +461,20 @@ func (h *handler) afterRead(s *session.State, t fileTarget) *output {
 // through a command: forget the corpus's fixed problems, watch its working
 // tree, list the decisions covering the file that context c has not been
 // shown and the record files that could not be read, and tell the corpus's
-// problems. It reports whether it listed a decision.
-func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget) bool {
+// problems. hint goes with the list of decisions. It reports whether it
+// listed a decision.
+func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget, hint string) bool {
 	c.Forget(t.corpus.Root, t.corpus.Diagnostics)
 	s.Turn.Meet(t.corpus.Root)
-	shown := tellCovering(n, c, t)
+	shown := tellCovering(n, c, t, hint)
 	appendProblems(n, c, t.corpus, t.inv)
 	return shown
 }
 
 // tellCovering lists the decisions covering t that context c has not been
-// shown, and the record files that could not be read, and reports whether
-// it listed a decision.
-func tellCovering(n *notice, c *session.Context, t fileTarget) bool {
+// shown, followed by hint, and the record files that could not be read, and
+// reports whether it listed a decision.
+func tellCovering(n *notice, c *session.Context, t fileTarget, hint string) bool {
 	ds, res := pending(t)
 	var fresh []pendingDecision
 	for _, d := range ds {
@@ -469,7 +482,7 @@ func tellCovering(n *notice, c *session.Context, t fileTarget) bool {
 			fresh = append(fresh, d)
 		}
 	}
-	shown := n.list(fmt.Sprintf("Chroniclr: recorded decisions cover %s:", t.display()), lines(fresh), t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())))
+	shown := n.list(fmt.Sprintf("Chroniclr: recorded decisions cover %s:", t.display()), lines(fresh), t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())), hint)
 	delivered(c, fresh, shown)
 	tellUnreadable(n, c, t.corpus.Root, c.Unshown(t.corpus.Root, res.Unreadable), t.inv)
 	return shown > 0
@@ -556,14 +569,12 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 			ls = append(ls, l)
 		}
 		// MaxRequired lines of bounded length always fit.
-		k := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, all)
+		k := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, all,
+			fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>"))+
+				"You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
 		delivered(s, missing, k)
-		n.add(fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>")) +
-			"You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
 	}
-	k := n.list(fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before this edit; read the ones that bear on it:", len(unknownBeyond), render.MaxRequired, t.display()),
-		lines(unknownBeyond), all)
-	delivered(s, unknownBeyond, k)
+	tellBeyond(n, s, unknownBeyond, t.display(), all)
 	unknown := s.Unknown(t.corpus.Root, res.Unreadable)
 	newlyIncomplete := len(unknown) > 0 && len(unknown) == len(res.Unreadable)
 	if !tellUnreadable(n, s, t.corpus.Root, unknown, t.inv) {
@@ -589,11 +600,9 @@ func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diag
 	for _, d := range ds {
 		ls = append(ls, "- "+render.FirstLine(d.Message))
 	}
-	k := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s), so the decisions listed for this file may be incomplete or out of date:", len(ds)), ls, inv.Cmd("validate", "--page", "1"))
+	k := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s), so the decisions listed for this code may be incomplete or out of date:", len(ds)), ls, inv.Cmd("validate", "--page", "1"),
+		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
 	deliveredProblems(s, root, ds, k)
-	if k > 0 {
-		n.add("Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
-	}
 	return k > 0
 }
 
@@ -609,6 +618,15 @@ func requiredReading(ds []pendingDecision) (required, beyond []pendingDecision) 
 		required, beyond = required[:render.MaxRequired], required[render.MaxRequired:]
 	}
 	return required, beyond
+}
+
+// tellBeyond lists the binding decisions beyond the required ones that
+// cover what, which the agent did not know of. They never stop an edit.
+func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what, all string) int {
+	k := n.list(fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit; read the ones that bear on it:", len(ds), render.MaxRequired, what),
+		lines(ds), all, "")
+	delivered(c, ds, k)
+	return k
 }
 
 // ShellChangeHeading opens the notice after a Bash command that changed
@@ -668,33 +686,42 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 				t.MarkChecked(agent, root)
 				continue
 			}
-			if g, ok := h.unreadChanges(s, root, rels, c.Explained); ok {
+			if g, ok := h.unreadChanges(s, root, rels, c.Explained, c.Known); ok {
 				groups = append(groups, g)
 			}
 		}
-		var unread []corpusChanges
+		several := 0
 		for _, g := range groups {
-			if len(g.unread) == 0 {
-				t.MarkChecked(agent, g.root)
-			} else {
-				unread = append(unread, g)
+			if len(g.unread) > 0 {
+				several++
 			}
 		}
+		// The same as an edit with the edit tools tells: the required
+		// reading not done, the binding decisions beyond it, and record
+		// files that could not be read, so that the list may be incomplete.
 		n := newNotice()
-		for _, g := range unread {
-			k := tellChanges(n, ShellChangeHeading,
-				"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it; fix it if not, or say why the decision no longer holds.", g, len(unread) > 1)
-			delivered(c, pendingOf(g.unread), k)
-			if k > 0 {
+		for _, g := range groups {
+			k := 0
+			if len(g.unread) > 0 {
+				k = tellChanges(n, ShellChangeHeading,
+					"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it; fix it if not, or say why the decision no longer holds.", g, several > 1)
+				delivered(c, pendingOf(g.unread), k)
+			}
+			if len(g.unread) == 0 || k > 0 {
 				// A list that did not fit told nothing: checked again next time.
 				t.MarkChecked(agent, g.root)
 			}
+			tellBeyond(n, c, g.beyond, "files this command changed", g.inv.Cmd("resolve", "--path", "<file>"))
+			tellUnreadable(n, c, g.root, c.Unshown(g.root, g.unreadable), g.inv)
 		}
 		hinted := map[string]bool{}
 		for _, target := range targets {
-			if meetFile(n, s, c, target) && !hinted[target.corpus.Root] {
+			hint := ""
+			if !hinted[target.corpus.Root] {
+				hint = explainHint(target.inv)
+			}
+			if meetFile(n, s, c, target, hint) {
 				hinted[target.corpus.Root] = true
-				n.add(explainHint(target.inv))
 			}
 		}
 		if n.b.Len() == 0 {
@@ -712,9 +739,7 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 	for _, d := range untold {
 		ls = append(ls, "- "+render.FirstLine(d.Message))
 	}
-	k := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been shown:", len(untold)), ls, inv.Cmd("validate", "--page", "1"))
+	k := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been shown:", len(untold)), ls, inv.Cmd("validate", "--page", "1"),
+		"Decisions involved say so when explained.")
 	deliveredProblems(s, c.Root, untold, k)
-	if k > 0 {
-		n.add("Decisions involved say so when explained.")
-	}
 }

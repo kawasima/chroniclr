@@ -375,3 +375,73 @@ func TestCompactionForgetsWhatTheTurnRead(t *testing.T) {
 		t.Fatalf("a reading lost in compaction still counted: %+v", o)
 	}
 }
+
+// Two paths to one repository are one repository: its working tree is
+// watched once and its changes are told once.
+func TestTwoPathsToOneRepositoryAreOne(t *testing.T) {
+	root := gitFixture(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skip(err)
+	}
+	start(t, root)
+	fire(t, link, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Read",
+		"tool_input": map[string]any{"file_path": filepath.Join(link, "src/util/Strings.java")}})
+	write(t, root, "src/ast/Node.java", "class C {}\n")
+	ctx := shell(t, link, nil, "gen", "")
+	if strings.Count(ctx, ShellChangeHeading) != 1 || strings.Contains(ctx, "--root") {
+		t.Fatalf("one repository told as two, or as another:\n%s", ctx)
+	}
+}
+
+// A list and what to do with it arrive together or not at all.
+func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
+	n := &notice{limit: 120}
+	k := n.list("Heading:", []string{"- one", "- two"}, "all", strings.Repeat("x", 100))
+	if k != 0 || n.String() != "" {
+		t.Fatalf("list delivered without room for its trailer: %d %q", k, n.String())
+	}
+	n = &notice{limit: 200}
+	if k := n.list("Heading:", []string{"- one", "- two"}, "all", "Run it."); k != 2 || !strings.HasSuffix(n.String(), "\nRun it.") {
+		t.Fatalf("got %d %q", k, n.String())
+	}
+}
+
+// After a shell change, the agent is told what an edit with the edit tools
+// would tell: binding decisions beyond the required ones, and record files
+// that could not be read.
+func TestAShellChangeTellsWhatAnEditWould(t *testing.T) {
+	root := gitFixture(t)
+	ids := binding(t, root, render.MaxRequired+2)
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-qm", "decisions")
+	start(t, root)
+	// Broken after the session was told of the records' problems.
+	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
+	write(t, root, "src/hot/A.java", "x")
+	ctx := shell(t, root, nil, "gen", "")
+	for _, want := range []string{ids[render.MaxRequired], "beyond the 8", "could not read 1 decision or withdrawal file"} {
+		if !strings.Contains(ctx, want) {
+			t.Fatalf("missing %q:\n%s", want, ctx)
+		}
+	}
+}
+
+// A subagent's compaction forgets what that subagent read, not what the
+// main agent read.
+func TestASubagentCompactionResetsOnlyItsContext(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	explainAll(t, root, preferredID)
+	sub := map[string]any{"agent_id": "a1"}
+	shell(t, root, sub, "chroniclr explain "+preferredID, summary(t, root, preferredID))
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "compact", "agent_id": "a1"})
+	if denied(edit(t, root, "src/ast/Node.java")) {
+		t.Fatal("the main agent lost what it read")
+	}
+	o, _ := fire(t, root, map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit", "agent_id": "a1",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src/ast/Node.java")}})
+	if !denied(o) {
+		t.Fatal("the subagent kept what it read across its compaction")
+	}
+}
