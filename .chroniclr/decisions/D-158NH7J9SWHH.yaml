@@ -1,7 +1,7 @@
-id: D-VYZAH8N3QPM0
+id: D-158NH7J9SWHH
 question: Q-GJ21T1C70WHK
-statement: State the hooks' promises about changes as invariants (changes kept, reach, told once, settle) and check them after every step of random sequences of agent and user events driven through the hooks, against a model that shares nothing with the hooks' state; keep a case test only where the model cannot reach, such as a notice too small to name every decision.
-rationale: 'A test per review finding checks the instance found and nothing like it, so each review found the next instance. Checking the promises themselves over many event orders finds instances before a reviewer does: reverting eight of the nine fixes made over four reviews fails it at the default size.'
+statement: State the hooks' promises about changes as invariants (changes kept, reach, told once, settle, ask, problems told once per breaking) and check them after every step of random sequences of agent and user events, including failures of Git and of loading the records, driven through the hooks, against a model that shares nothing with the hooks' state; keep a case test only where the model cannot reach, such as a notice too small to name every decision.
+rationale: 'A test per review finding checks the instance found and nothing like it, so each review found the next instance. Checking the promises themselves over many event orders finds instances before a reviewer does: reverting eleven of the twelve fixes made over five reviews fails it at the size CI runs.'
 force: precedent
 scope:
   include:
@@ -28,7 +28,7 @@ options:
   rejectedBecause: They cost API money per run and cover few event orders; they verify what Claude Code sends, which the model cannot.
 claims:
 - id: C1
-  text: At 6 runs of 30 steps the model test fails when any of eight fixes from the four reviews is reverted; the ninth, recording as told what a notice could not name, is caught by TestACheckSettlesOnlyWhatReachedTheAgent.
+  text: At 80 runs of 60 steps, as CI runs it, the model test fails when any of eleven fixes from the five reviews is reverted; the twelfth, recording as told what a notice could not name, is caught by TestACheckSettlesOnlyWhatReachedTheAgent. At the default 6 runs of 30 steps it catches seven.
   kind: fact
   status: confirmed
   provenance:
@@ -36,7 +36,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:3c43775
+    revision: git:6ea0540
 - id: C2
   text: 300 runs of 60 steps found no violation in the hooks at this revision.
   kind: fact
@@ -60,7 +60,7 @@ claims:
   verifyBy: Log hook input in an acceptance run with subagents and background commands and compare the orders.
 consequences:
   acceptedTradeoffs:
-  - The model test takes about half a second of the package's time.
+  - The default run, about half a second, misses defects that need longer sequences; CI runs the longer one, about ten seconds.
   - A promise the model does not state is not checked.
 reconsiderWhen:
 - text: A review finds a defect the invariants do not state; add the invariant rather than a case.
@@ -70,7 +70,7 @@ reconsiderWhen:
   claims:
   - C3
 recorded:
-  at: '2026-12-06T08:36:54Z'
+  at: '2026-12-06T08:48:31Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: 3c43775d37c3ee4605b95fa11b4a7ae0bd092d0d
+  baseCommit: 6ea0540e40f796333e444fa632b55760b2d49c15

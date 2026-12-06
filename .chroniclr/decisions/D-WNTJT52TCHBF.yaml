@@ -1,7 +1,7 @@
-id: D-868DPEVPVRA9
+id: D-WNTJT52TCHBF
 question: Q-EZS6HVTW63FW
-statement: 'Changes belong to the session''s work: a working tree stays watched for the session and is recorded afresh at each prompt; every Stop observes it, though the question is asked once; its changes stay until a check at the end of a turn covered them to the end (observed, resolved completely, told in full). What agents read and were told is kept per tree and dropped only when that tree is settled. A subagent''s end observes the trees.'
-rationale: 'Claude Code submits a prompt when a background subagent reports back, so changes made after a turn ended must outlive it. Keeping them until a check covered them, rather than until a turn ended, also keeps the changes of a check that failed or was cut short. Readings count only for the changes made while they were held: what an agent that has since ended read must not stand in for reading later changes. Recording the trees afresh at a prompt keeps the user''s own edits between turns out of the work. A fact is dropped only when it stops being true or is settled, never because a hook event came: dropping trees without changes at a prompt lost a subagent''s later work there, returning before observing at a second Stop lost what was changed after the question, and dropping all readings when one tree settled lost what concerned others.'
+statement: 'Changes belong to the session''s work: a working tree stays watched for the session and is recorded afresh at each prompt; every Stop observes it, though the question is asked once; its changes stay until a check at the end of a turn covered them to the end (observed, resolved completely, told in full). What agents read and were told is kept per tree and dropped only when that tree is settled. A subagent''s end observes the trees. A fact that could not be established when a hook came, a tree''s record, the problems a corpus no longer has, or whether code changed, is established by whichever hook next can.'
+rationale: 'Claude Code submits a prompt when a background subagent reports back, so changes made after a turn ended must outlive it. Keeping them until a check covered them, rather than until a turn ended, also keeps the changes of a check that failed or was cut short. Readings count only for the changes made while they were held: what an agent that has since ended read must not stand in for reading later changes. Recording the trees afresh at a prompt keeps the user''s own edits between turns out of the work. A fact is dropped only when it stops being true or is settled, never because a hook event came: dropping trees without changes at a prompt lost a subagent''s later work there, returning before observing at a second Stop lost what was changed after the question, and dropping all readings when one tree settled lost what concerned others. The converse holds for establishing facts: a tree that could not be recorded was recorded again only at a prompt, a fixed problem was forgotten only by a Read or an edit in that agent''s context, and code counted as edited only when its decisions loaded.'
 force: precedent
 scope:
   include:
@@ -69,6 +69,16 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
     revision: git:de80360
+- id: C5
+  text: 'A review of PR #10 pasted into the session without an author found that a tree that could not be recorded stayed unobserved until the next prompt, that a shell check did not forget fixed problems, and that a corpus that could not be loaded kept the end of a turn from asking.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #10 (fifth round) pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:12780dd
 consequences:
   acceptedTradeoffs:
   - A background shell command that changes files between turns with no hook in between is taken for the user's edit.
@@ -83,7 +93,7 @@ reconsiderWhen:
   claims:
   - C2
 recorded:
-  at: '2026-12-06T08:22:35Z'
+  at: '2026-12-06T08:48:31Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: d2d55682ee40d3a913e3bdc7d0f374d661f7eb42
+  baseCommit: 6ea0540e40f796333e444fa632b55760b2d49c15
