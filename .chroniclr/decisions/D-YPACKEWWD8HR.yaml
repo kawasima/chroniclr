@@ -1,0 +1,106 @@
+id: D-YPACKEWWD8HR
+question: Q-HD694AQHYKP1
+statement: 'Keep no progress of checks: after each shell command, check every change not settled against the agent''s context and tell it what has not reached it (required reading it has not read and was not told of since the changes were last settled, binding decisions beyond it that it does not know of, unreadable record files it was not shown), whoever''s command observed the change.'
+rationale: A change found after one agent's command may have been made by another and cannot be traced, so each agent is checked against every change. Whether something reached an agent is already recorded, per context, by what a notice actually delivered; a separate record of how far an agent's checks went had to agree with it, and the conditions for moving it were repeated on each path and missed one on two of them. Deriving the notice from what has not reached the agent leaves one record, so a check that failed or a notice that did not fit is made good by the next check without any rule of its own.
+force: precedent
+scope:
+  include:
+  - internal/claudecode/changes.go
+  - internal/claudecode/hooks.go
+  - internal/session/state.go
+context: 'An earlier draft kept a cursor per agent and corpus over the observations, which moved once a check was complete and everything it found was told. The third review of PR #10 found that it moved while decisions beyond the required ones had not reached the agent, and the end of a turn settled changes whose check had failed: in both, the progress record said more than had been delivered.'
+criteria:
+- id: K1
+  text: Every agent is told what bears on changes it may have made, whoever observed them
+  priority: must
+- id: K2
+  text: Nothing is recorded as told that did not reach the agent
+  priority: must
+- id: K3
+  text: What was told is not told again in the same work
+  priority: high
+- id: K4
+  text: Adds little time to each shell command
+  priority: high
+options:
+- id: O1
+  text: Check all changes not settled each time and tell what has not reached the agent
+  chosen: true
+- id: O2
+  text: A cursor per agent and corpus over the observations, moved once a check was complete and told
+  chosen: false
+  rejectedBecause: It is a second record of delivery that must agree with the first; each kind of notice added a condition for moving it, and paths that missed one recorded checks the agent never got.
+- id: O3
+  text: Check the changes since the last observation against the agent whose command observed them
+  chosen: false
+  rejectedBecause: Another agent's command could observe a change first and consume it with its own knowledge, so the agent that made it was never checked.
+- id: O4
+  text: A window per tool call, from its PreToolUse to its PostToolUse, matched by tool_use_id
+  chosen: false
+  rejectedBecause: It needs an observation before every command and the tool_use_id on both events, and still cannot tell concurrent commands apart.
+arguments:
+- option: O2
+  criterion: K2
+  stance: con
+  text: The cursor moved while decisions beyond the required ones were untold, and Stop settled changes whose check failed.
+  claims:
+  - C2
+- option: O3
+  criterion: K1
+  stance: con
+  text: One agent's observation consumed another agent's change.
+  claims:
+  - C1
+- option: O1
+  criterion: K4
+  stance: con
+  text: Every command loads the corpus and resolves every changed file not settled, not only new ones.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: With one cursor shared by all agents, an agent that read a decision could observe another agent's unread change first, and the agent that made it was not told.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_test.go TestAChangeObservedByAnotherAgentIsStillCheckedForEach
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e4714b6
+- id: C2
+  text: 'A review of PR #10 pasted into the session without an author found that the cursor moved before decisions beyond the required ones were told, and that Stop settled changes even when its check had failed.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #10 (third round) pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e824b31
+- id: C3
+  text: On this repository's corpus of 20 decisions, loading the corpus took about 4 ms, resolving one file about 5 µs and explaining and hashing one decision about 11 µs; hashes are computed once per decision in a check.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: manual benchmark of corpus.Load, query.Resolve and query.Explain
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:38cfc55
+consequences:
+  expected:
+  - A check that could not be done in full, or a notice cut short, is made good by the next shell command.
+  acceptedTradeoffs:
+  - An agent can be told about changes another agent made.
+  - Each shell command resolves every change not settled, so its cost grows with the changes of the work.
+reconsiderWhen:
+- text: Hook input tells which tool call or agent changed a file.
+- text: Resolving every change not settled makes shell commands noticeably slower in a large working tree.
+  claims:
+  - C3
+recorded:
+  at: '2026-12-06T08:03:30Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 38cfc55a4b5d85838222775f018cee0748337e3c

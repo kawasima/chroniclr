@@ -1,16 +1,16 @@
-id: D-1ARY662QWCHB
+id: D-6H36KZ2BR7BY
 question: Q-E78E1ADY1DKG
-statement: 'Find changes from the Git working tree between observations held by the turn: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, else by a hash of its content; a file that cannot be examined fails the observation. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
-rationale: 'What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the turn, not around each command, do not depend on knowing which command or agent made a change. Every write moves a file''s change time and no program sets it back, so metadata with it misses no change without reading any file. A file that could not be examined is not a state of the file: recording it as one would make two different contents look the same.'
+statement: 'Find changes from the Git working tree between observations held by the session''s work, not by a turn or a command: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, else by a hash of its content; a file that cannot be examined fails the observation. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
+rationale: 'What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the work, not around each command, do not depend on knowing which command or agent made a change. Metadata with the change time is the stat data Git itself relies on for tracked files: it finds what Git would find without reading any file, and misses only a change that leaves size, times and mode as they were, which takes a program setting the times back on purpose. A file that could not be examined is not a state of the file: recording it as one would make two different contents look the same.'
 force: precedent
 scope:
   include:
   - internal/worktree/**
   - internal/session/state.go
-context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The first review of PR #10 separated two properties that an earlier draft of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give. It also found that metadata without the change time misses rewrites that keep size and modification time; hashing every dirty file instead made the first observation of each turn read every untracked file. The second review found that files that could not be read were recorded as a state, and pointed out that Claude Code now reports the files a Bash command changed.'
+context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The first review of PR #10 separated two properties that an earlier draft of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give. It also found that metadata without the change time misses rewrites that keep size and modification time; hashing every dirty file instead made the first observation of each turn read every untracked file. The second review found that files that could not be read were recorded as a state, and pointed out that Claude Code now reports the files a Bash command changed. The third review found that the decision claimed no program could set a file''s change time back, which NTFS allows, and asked that the guarantee be stated as best effort.'
 criteria:
 - id: K1
-  text: 'A change is found whatever made it: an edit tool, a shell command, a script that chooses its files at run time, or a subagent'
+  text: 'A change is found whatever made it: an edit tool, a shell command, a script that chooses its files at run time, or a subagent, as far as the file''s stat data shows it, no worse than Git''s own check'
   priority: must
 - id: K2
   text: Works with parallel tool calls and with background work, as far as some hook observes the working tree after the work changed it
@@ -101,6 +101,13 @@ arguments:
   text: The field is in public beta and its shape may change.
   claims:
   - C9
+- option: O1
+  criterion: K1
+  stance: con
+  text: A program that sets the times back after writing hides its change, as it would from Git.
+  claims:
+  - C7
+  - C10
 claims:
 - id: C1
   text: 'In the session that fixed #2, code was changed with 120 Bash calls and no Edit call, and no notice or refusal was shown.'
@@ -163,15 +170,15 @@ claims:
     extraction: observation
     revision: git:3c22106
 - id: C7
-  text: Every write moves a file's change time and user programs cannot set it, on Linux, macOS and NTFS; FAT keeps none.
+  text: Linux and macOS move a file's change time on every write and offer no call that sets it; NTFS moves its ChangeTime on writes, but a program can set it through SetFileInformationByHandle with FILE_BASIC_INFO; FAT keeps none.
   kind: fact
   status: unverified
   provenance:
-    source: code:internal/worktree/meta_windows.go
+    source: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_basic_info
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: inference
-    revision: git:fb30a68
+  verifyBy: On NTFS, set a file's ChangeTime back after writing it and check that the snapshot does not see the change.
 - id: C8
   text: With every dirty file hashed, UserPromptSubmit took about 0.5 s on a clone of this repository with a 1 GiB untracked file.
   kind: fact
@@ -191,6 +198,16 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: summary
+- id: C10
+  text: Git decides whether a tracked file may have changed from the stat data it cached in the index, such as change and modification times, size and mode, and reads the file only when they differ.
+  kind: fact
+  status: unverified
+  provenance:
+    source: https://git-scm.com/docs/racy-git
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+  verifyBy: Read the racy-git document and check which fields ie_match_stat compares.
 consequences:
   expected:
   - Changes by shell commands, scripts and subagents are found after the next shell command, when a subagent stops and at the end of the turn, even when undone in between.
@@ -202,18 +219,19 @@ consequences:
   - A change someone else makes to the working tree during the turn counts as the turn's.
   - A background shell command that changes files between turns, with no hook in between, is taken for the user's edit.
   - Ignored files are not seen.
+  - A change that leaves size, times and mode as they were, made by setting the times back on purpose, is not seen, as Git would not see it.
 reconsiderWhen:
 - text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
   claims:
   - C9
-- text: A supported file system turns out to move no change time on some writes, or to let programs set it.
+- text: A supported file system turns out to move no change time on some ordinary writes.
   claims:
   - C7
 - text: git status makes each Bash command noticeably slower on a large repository.
   claims:
   - C4
 recorded:
-  at: '2026-12-06T07:08:19Z'
+  at: '2026-12-06T08:03:12Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: fb30a6873b657cca2cb43cf9bb5651444d811ce4
+  baseCommit: 38cfc55a4b5d85838222775f018cee0748337e3c

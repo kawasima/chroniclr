@@ -1,7 +1,7 @@
-id: D-4NAEWR12TDKD
+id: D-WTW7Z155TF01
 question: Q-WXB3X2Z42W1Q
-statement: Keep what each agent received in a context of its own, the main agent's and one per subagent ID, forgotten at SubagentStop; at the end of a turn, count a decision as read if the main context holds it or any agent received it during the turn and has not lost it since.
-rationale: A subagent does not see what the main agent read, so its edits are gated by its own reading. A change made through a shell command cannot be traced to the context that made it, so the end of a turn asks only whether anyone working in it read the decision. A main-agent compaction loses what it read, so its reading in the turn stops counting.
+statement: Keep what each agent received in a context of its own, the main agent's and one per subagent ID, forgotten at SubagentStop; record what a hook tells, SessionStart included, in the context of the agent it is told to; at the end of a turn, count a decision as read if the main context holds it or any agent received it since the changes were last settled and has not lost it since. A context keeps the last 8 versions it received of each decision, and a context reset forgets only the context it was reported for.
+rationale: 'A subagent does not see what the main agent read, so its edits are gated by its own reading. A change made through a shell command cannot be traced to the context that made it, so the end of a turn asks only whether anyone working in it read the decision. A main-agent compaction loses what it read, so its reading in the turn stops counting. Two working trees of one repository can hold different versions of a decision, so a context keeps more than the last one, but not without bound: a session state is rewritten by every hook.'
 force: precedent
 scope:
   include:
@@ -9,7 +9,7 @@ scope:
   - internal/claudecode/hooks.go
 options:
 - id: O1
-  text: A context per agent, and readings during the turn counted at its end
+  text: A context per agent, and readings since the changes were last settled counted at the end of a turn
   chosen: true
 - id: O2
   text: Ignore subagents and hold the main agent responsible at the end of the turn
@@ -55,10 +55,21 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
   verifyBy: In the same acceptance scenario, resume the subagent after it stops and see whether its agent_id and context are kept.
+- id: C4
+  text: 'A review of PR #10 pasted into the session without an author found that a subagent''s SessionStart forgot and recorded problems in the main agent''s context.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #10 (third round) pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e824b31
 consequences:
   acceptedTradeoffs:
   - A resumed subagent is asked to read again what it read before it stopped.
   - A subagent's context compacted while it runs is not reset.
+  - A context that received more than 8 versions of one decision may be told an older one again.
 reconsiderWhen:
 - text: Subagent hook events turn out to carry another session ID, or a different agent_id per call.
   claims:
@@ -70,7 +81,7 @@ relations:
 - type: refines
   target: D-WRCDVC3FAT37
 recorded:
-  at: '2026-12-06T06:00:30Z'
+  at: '2026-12-06T08:03:50Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: e4714b60625295fc7d4dae050acf1387c74b5c73
+  baseCommit: 38cfc55a4b5d85838222775f018cee0748337e3c

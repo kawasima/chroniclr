@@ -1,0 +1,78 @@
+id: D-W1EDRP5GQW23
+question: Q-EZS6HVTW63FW
+statement: 'Changes belong to the session''s work, not to a turn: they stay until the end of a turn has checked those of their working tree to the end (observed, resolved completely, told in full), and settling them drops what agents read and were told until then. A prompt records the working trees afresh, and a subagent''s end observes them.'
+rationale: 'Claude Code submits a prompt when a background subagent reports back, so changes made after a turn ended must outlive it. Keeping them until a check covered them, rather than until a turn ended, also keeps the changes of a check that failed or was cut short. Readings count only for the changes made while they were held: what an agent that has since ended read must not stand in for reading later changes. Recording the trees afresh at a prompt keeps the user''s own edits between turns out of the work.'
+force: precedent
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+context: 'An earlier draft passed changes observed after a turn''s end to the next turn by a sequence number, with what agents read and were told, all of it. The third review of PR #10 found that the readings had no time boundary, that a Stop whose check failed still settled the changes, and that a tree carried without a snapshot could not be compared.'
+options:
+- id: O1
+  text: Keep changes per tree until a turn's end checked them to the end; drop readings when they are settled; record trees afresh at a prompt
+  chosen: true
+- id: O2
+  text: Reset the turn at every prompt
+  chosen: false
+  rejectedBecause: Changes a background subagent made after the turn ended are lost before any end-of-turn check.
+- id: O3
+  text: Mark every change up to each Stop as settled, and pass later ones with all readings to the next turn
+  chosen: false
+  rejectedBecause: A Stop whose check failed lost its changes, and readings from before the Stop counted for changes made after it.
+- id: O4
+  text: Keep the working-tree records across prompts and compare at the prompt
+  chosen: false
+  rejectedBecause: The user's own edits between turns would be named as the work's.
+- id: O5
+  text: Tell a prompt from a background report by its content and observe only then
+  chosen: false
+  rejectedBecause: The hook input does not document a field that tells them apart.
+claims:
+- id: C1
+  text: The Claude Code hooks documentation says UserPromptSubmit also runs when a scheduled task fires, when a background subagent reports back to the session that started it, and when another session sends a message.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: Whether PostToolUse for a background Bash command fires when it starts or when it ends is not documented.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+  verifyBy: Run an acceptance scenario with run_in_background commands that change covered files, logging hook order.
+- id: C3
+  text: 'A review of PR #10 pasted into the session without an author found that readings passed to the next turn had no time boundary and that a Stop whose check failed still settled its changes.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #10 (third round) pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e824b31
+consequences:
+  acceptedTradeoffs:
+  - A background shell command that changes files between turns with no hook in between is taken for the user's edit.
+  - What subagents read before the changes were settled no longer counts, so a later turn may ask for reading again.
+  - Changes whose check keeps failing are named at the end of every turn until it succeeds.
+reconsiderWhen:
+- text: The hook input tells a typed prompt from a background report.
+  claims:
+  - C1
+- text: A background Bash command's PostToolUse turns out to fire when it ends, so it could observe its own changes.
+  claims:
+  - C2
+recorded:
+  at: '2026-12-06T08:03:50Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 38cfc55a4b5d85838222775f018cee0748337e3c
