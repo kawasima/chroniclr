@@ -1,19 +1,19 @@
-id: D-S27HVK9N17G0
+id: D-1ARY662QWCHB
 question: Q-E78E1ADY1DKG
-statement: 'Find changes from the Git working tree between observations held by the turn: it records a tree when it first meets the repository and compares it after each Bash command, succeeded or failed, keeping every file found changed for the rest of the turn. A dirty file is identified by its metadata with its change time where the file system keeps one, else by a hash of its content. Commands are not parsed.'
-rationale: What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the turn, not around each command, do not depend on knowing which command or agent made a change. Every write moves a file's change time and no program sets it back, so metadata with it misses no change without reading any file.
+statement: 'Find changes from the Git working tree between observations held by the turn: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, else by a hash of its content; a file that cannot be examined fails the observation. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
+rationale: 'What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the turn, not around each command, do not depend on knowing which command or agent made a change. Every write moves a file''s change time and no program sets it back, so metadata with it misses no change without reading any file. A file that could not be examined is not a state of the file: recording it as one would make two different contents look the same.'
 force: precedent
 scope:
   include:
   - internal/worktree/**
   - internal/session/state.go
-context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The review of PR #10 separated two properties that the first record of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give. It also found that metadata without the change time misses rewrites that keep size and modification time. Hashing every dirty file instead made the first observation of each turn read every untracked file, which with a 1 GiB untracked file took 0.5 s per prompt.'
+context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The first review of PR #10 separated two properties that an earlier draft of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give. It also found that metadata without the change time misses rewrites that keep size and modification time; hashing every dirty file instead made the first observation of each turn read every untracked file. The second review found that files that could not be read were recorded as a state, and pointed out that Claude Code now reports the files a Bash command changed.'
 criteria:
 - id: K1
   text: 'A change is found whatever made it: an edit tool, a shell command, a script that chooses its files at run time, or a subagent'
   priority: must
 - id: K2
-  text: Works with parallel tool calls and background commands
+  text: Works with parallel tool calls and with background work, as far as some hook observes the working tree after the work changed it
   priority: must
 - id: K3
   text: Adds little time to each hook, whatever the size of the files in the working tree
@@ -21,6 +21,9 @@ criteria:
 - id: K4
   text: Every change between two observations is found, including one undone before the next
   priority: low
+- id: K5
+  text: Depends little on features of Claude Code that may change
+  priority: medium
 options:
 - id: O1
   text: Compare working-tree observations held by the turn; identify dirty files by metadata with change time, or by content where there is none
@@ -45,6 +48,10 @@ options:
   text: Identify every dirty file by a hash of its content
   chosen: false
   rejectedBecause: The first observation of each turn reads every untracked file, so a large one slows every prompt.
+- id: O7
+  text: Use the files Claude Code reports a Bash command changed (tool_response.bashEditDiff)
+  chosen: false
+  rejectedBecause: It is best effort and in public beta, lists at most 200 files, carries nothing for background commands, is recorded outside auto mode only when a setting is on, and cannot attribute concurrent commands either; the turn would still need its own record of what changed.
 arguments:
 - option: O2
   criterion: K1
@@ -82,6 +89,18 @@ arguments:
   text: Hashing reads every untracked file at the start of each turn.
   claims:
   - C8
+- option: O7
+  criterion: K2
+  stance: con
+  text: Background commands carry no list, and concurrent commands are only flagged as shared.
+  claims:
+  - C9
+- option: O7
+  criterion: K5
+  stance: con
+  text: The field is in public beta and its shape may change.
+  claims:
+  - C9
 claims:
 - id: C1
   text: 'In the session that fixed #2, code was changed with 120 Bash calls and no Edit call, and no notice or refusal was shown.'
@@ -132,7 +151,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: inference
-    revision: git:3c22106
+    revision: git:fb30a68
 - id: C6
   text: A dirty file rewritten with the same size and modification time is found when the change time is compared, and was not found when it was not.
   kind: fact
@@ -152,7 +171,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: inference
-    revision: git:3c22106
+    revision: git:fb30a68
 - id: C8
   text: With every dirty file hashed, UserPromptSubmit took about 0.5 s on a clone of this repository with a 1 GiB untracked file.
   kind: fact
@@ -163,18 +182,30 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
     revision: git:e4714b6
+- id: C9
+  text: The Claude Code hooks documentation says tool_response.bashEditDiff (v2.1.269 or later) lists at most 200 changed files, is best effort and in public beta, is absent for background commands, is recorded outside auto and bypassPermissions modes only with the bashEditDiffEnabled setting, and sets shared when another Bash call ran in the same repository at the same time.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
 consequences:
   expected:
-  - Changes by shell commands, scripts and subagents are found after the next Bash command and at the end of the turn, even when undone in between.
+  - Changes by shell commands, scripts and subagents are found after the next shell command, when a subagent stops and at the end of the turn, even when undone in between.
   acceptedTradeoffs:
   - A shell command's change is not refused before it runs.
   - A file changed and restored within one command is not seen.
   - A file rewritten with the same bytes, or whose mode changed, counts as changed where the change time is used.
   - Outside Git, and in repositories the turn has not met, such changes are not found.
   - A change someone else makes to the working tree during the turn counts as the turn's.
+  - A background shell command that changes files between turns, with no hook in between, is taken for the user's edit.
   - Ignored files are not seen.
 reconsiderWhen:
-- text: Claude Code reports which files a tool call changed, so the working tree no longer needs to be compared.
+- text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
+  claims:
+  - C9
 - text: A supported file system turns out to move no change time on some writes, or to let programs set it.
   claims:
   - C7
@@ -182,7 +213,7 @@ reconsiderWhen:
   claims:
   - C4
 recorded:
-  at: '2026-12-06T06:17:00Z'
+  at: '2026-12-06T07:08:19Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: 3c221064c2a09d2a9bd390c49429a8a56355386a
+  baseCommit: fb30a6873b657cca2cb43cf9bb5651444d811ce4
