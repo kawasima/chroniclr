@@ -11,6 +11,7 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
+	"github.com/kawasima/chroniclr/internal/session"
 )
 
 // gitFixture is fixture in a Git repository with src/ast/Node.java and
@@ -67,7 +68,7 @@ func TestShellEditsAreCheckedAfterTheCommandAndAtStop(t *testing.T) {
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "class Changed {}\n")
 	ctx := shell(t, root, nil, "python3 - <<'PY'\nrewrite()\nPY", "")
-	if !strings.Contains(ctx, "files this command changed") || !strings.Contains(ctx, preferredID) ||
+	if !strings.Contains(ctx, "files observed to change in the working tree") || !strings.Contains(ctx, preferredID) ||
 		!strings.Contains(ctx, "(changed: src/ast/Node.java)") || strings.Contains(ctx, "- "+precedentID) {
 		t.Fatalf("change not told:\n%s", ctx)
 	}
@@ -89,7 +90,7 @@ func TestShellEditAfterReadingIsOnlyAskedToBeRecorded(t *testing.T) {
 	start(t, root)
 	explainAll(t, root, preferredID)
 	write(t, root, "src/ast/Node.java", "class Changed {}\n")
-	if ctx := shell(t, root, nil, "sed -i '' s/X/Changed/ src/ast/Node.java", ""); strings.Contains(ctx, "files this command changed") {
+	if ctx := shell(t, root, nil, "sed -i '' s/X/Changed/ src/ast/Node.java", ""); strings.Contains(ctx, "files observed to change in the working tree") {
 		t.Fatalf("told about a decision already read:\n%s", ctx)
 	}
 	o := stop(t, root)
@@ -165,7 +166,7 @@ func TestStopAcceptsWhatASubagentReadInTheTurn(t *testing.T) {
 	sub := map[string]any{"agent_id": "a1"}
 	shell(t, root, sub, "chroniclr explain "+preferredID, summary(t, root, preferredID))
 	write(t, root, "src/ast/Node.java", "class BySubagent {}\n")
-	if ctx := shell(t, root, sub, "sed -i '' s/X/Y/ src/ast/Node.java", ""); strings.Contains(ctx, "files this command changed") {
+	if ctx := shell(t, root, sub, "sed -i '' s/X/Y/ src/ast/Node.java", ""); strings.Contains(ctx, "files observed to change in the working tree") {
 		t.Fatalf("subagent told about what it read:\n%s", ctx)
 	}
 	fire(t, root, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "a1"})
@@ -317,9 +318,10 @@ func TestAChangeUndoneLaterInTheTurnIsStillNamed(t *testing.T) {
 	}
 }
 
-// Review of PR #10: a list cut short names the command that lists the rest
-// in the corpus it belongs to.
-func TestManyUnreadDecisionsAreCountedWithTheirCorpusCommand(t *testing.T) {
+// Review of PR #10: a list of changes cut short reaches every decision it
+// does not show. Its decisions cover different files, so no one command
+// lists the rest: they are named.
+func TestEveryUnreadDecisionOfALongListIsReached(t *testing.T) {
 	here := gitFixture(t)
 	there := gitFixture(t)
 	// Fifteen files, each under a required decision of its own: more than
@@ -340,8 +342,13 @@ func TestManyUnreadDecisionsAreCountedWithTheirCorpusCommand(t *testing.T) {
 		write(t, there, fmt.Sprintf("src/hot/F%d.java", i), "x")
 	}
 	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, "and 5 more: `"+rooted(here, there).Cmd("resolve", "--path", "<file>")+"`") {
+	if !strings.Contains(ctx, "and 5 more: D-000000000010, D-000000000011, D-000000000012, D-000000000013, D-000000000014\n") ||
+		!strings.Contains(ctx, rooted(here, there).Cmd("explain", "<ID>")) {
 		t.Fatalf("rest not reachable:\n%s", ctx)
+	}
+	// Everything was reached: the check is done.
+	if ctx := shell(t, here, nil, "ls", ""); ctx != "" {
+		t.Fatalf("told again:\n%s", ctx)
 	}
 }
 
@@ -443,5 +450,131 @@ func TestASubagentCompactionResetsOnlyItsContext(t *testing.T) {
 		"tool_input": map[string]any{"file_path": filepath.Join(root, "src/ast/Node.java")}})
 	if !denied(o) {
 		t.Fatal("the subagent kept what it read across its compaction")
+	}
+}
+
+// Review of PR #10, second round: a check made while a decision file could
+// not be read is not done. It is done again once the file can be read, and
+// tells only what it has not told.
+func TestAChangeIsCheckedAgainOnceTheRecordsCanBeRead(t *testing.T) {
+	root := gitFixture(t)
+	const other, q = "D-0000000000P2", "Q-0000000000Q2"
+	mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+	d := newDecision(other, decision.ForcePreferred, "src/ast/**")
+	d.Question = q
+	mustCreate(t, root, other, d)
+	git(t, root, "add", ".")
+	git(t, root, "commit", "-qm", "decisions")
+	start(t, root)
+	path := filepath.Join(root, ".chroniclr", "decisions", other+".yaml")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(path, []byte("id: [\n"), 0o644)
+	write(t, root, "src/ast/Node.java", "x")
+	ctx := shell(t, root, nil, "gen", "")
+	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "could not read 1") || strings.Contains(ctx, "- "+other) {
+		t.Fatalf("incomplete check not told as such:\n%s", ctx)
+	}
+	os.WriteFile(path, good, 0o644)
+	ctx = shell(t, root, nil, "ls", "")
+	if !strings.Contains(ctx, "- "+other) || strings.Contains(ctx, "- "+preferredID) {
+		t.Fatalf("the check was not done again, or told again what it had told:\n%s", ctx)
+	}
+	if ctx := shell(t, root, nil, "ls", ""); ctx != "" {
+		t.Fatalf("a complete check was done again:\n%s", ctx)
+	}
+}
+
+// A list cut short by the budget reaches only what it shows or names; what
+// it does not reach was not told.
+func TestAListReachesOnlyWhatItNames(t *testing.T) {
+	var lines, ids []string
+	for i := range 40 {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		ids = append(ids, id)
+		lines = append(lines, "- "+id+" [required] statement")
+	}
+	n := &notice{limit: 300}
+	shown, reached := n.listReaching("Heading:", lines, ids, "Run it.")
+	out := n.String()
+	if reached == 0 || reached == len(ids) || shown > reached || len(out) > 300 || !strings.HasSuffix(out, "\nRun it.") {
+		t.Fatalf("shown %d reached %d:\n%s", shown, reached, out)
+	}
+	for i, id := range ids {
+		if strings.Contains(out, id) != (i < reached) {
+			t.Fatalf("%s named: %v, reached %d:\n%s", id, i < reached, reached, out)
+		}
+	}
+}
+
+// Claude Code reports a background subagent's result with a new prompt.
+// What the subagent changed after the turn ended is the next turn's,
+// whether its last command or its end observed it.
+func TestChangesByWorkThatOutlivesTheTurnPassToTheNext(t *testing.T) {
+	for _, observedBy := range []string{"its last command", "its end"} {
+		t.Run(observedBy, func(t *testing.T) {
+			root := gitFixture(t)
+			start(t, root)
+			if o := stop(t, root); o.Decision != "" {
+				t.Fatalf("nothing was edited: %+v", o)
+			}
+			sub := map[string]any{"agent_id": "bg"}
+			if observedBy == "its end" {
+				shell(t, root, sub, "ls", "")
+			}
+			write(t, root, "src/ast/Node.java", "x")
+			if observedBy == "its last command" {
+				shell(t, root, sub, "gen", "")
+			}
+			fire(t, root, map[string]any{"hook_event_name": "SubagentStop", "agent_id": "bg"})
+			prompt(t, root)
+			if o := stop(t, root); o.Decision != "block" || !strings.Contains(o.Reason, preferredID) {
+				t.Fatalf("the subagent's change was lost: %+v", o)
+			}
+		})
+	}
+}
+
+// What changed between turns without being observed, such as the user's
+// own edits, is not the next turn's.
+func TestEditsBetweenTurnsAreNotTheNextTurns(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	stop(t, root)
+	write(t, root, "src/ast/Node.java", "x")
+	prompt(t, root)
+	shell(t, root, nil, "ls", "")
+	if o := stop(t, root); o.Decision != "" {
+		t.Fatalf("an edit made between turns was the turn's: %+v", o)
+	}
+}
+
+// Review of PR #10, second round: the end of a turn stays within the
+// budget however many repositories it edited, and keeps its checklist.
+func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	session.Update("s1", false, func(s *session.State) error {
+		for i := range 300 {
+			s.Turn.Roots = append(s.Turn.Roots, fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i))
+		}
+		s.Turn.Edited = true
+		return nil
+	})
+	o := stop(t, root)
+	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") {
+		t.Fatalf("len %d:\n%.400s", len(o.Reason), o.Reason)
+	}
+}
+
+// On Windows commands may run through the PowerShell tool.
+func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "x")
+	if ctx := shell(t, root, map[string]any{"tool_name": "PowerShell"}, "Set-Content src/ast/Node.java x", ""); !strings.Contains(ctx, preferredID) {
+		t.Fatalf("not checked:\n%s", ctx)
 	}
 }

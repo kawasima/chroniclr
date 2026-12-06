@@ -194,3 +194,18 @@ func TestRejectsUnsafeSessionID(t *testing.T) {
 		t.Fatal("wrote outside the state directory")
 	}
 }
+
+// Review of PR #10, second round: reading one version of a decision does
+// not make the agent forget another, as two working trees of one
+// repository can hold.
+func TestReadingOneVersionKeepsAnother(t *testing.T) {
+	s := &State{Context: Context{Decisions: map[string]Seen{}}}
+	s.ReceiveIn("", "D-1", "h1")
+	s.ReceiveIn("", "D-1", "h2")
+	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedInTurn("D-1", "h1") || s.ReadBefore("D-1", "h1") {
+		t.Fatalf("%+v", s.Decisions["D-1"])
+	}
+	if !s.ReadBefore("D-1", "h3") {
+		t.Fatal("a version not read is not told as changed since read")
+	}
+}

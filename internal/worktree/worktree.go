@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,7 +88,9 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		g, ok := now.Dirty[rel]
 		if !ok {
 			// Clean now: compare with what the file holds.
-			g = now.file(rel)
+			if g, err = now.file(rel); err != nil {
+				return nil, nil, err
+			}
 		}
 		if g != f {
 			changed[rel] = true
@@ -142,7 +145,9 @@ func take(dir, top string) (*Snapshot, error) {
 		if rel == "" {
 			continue
 		}
-		s.Dirty[rel] = s.file(rel)
+		if s.Dirty[rel], err = s.file(rel); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -156,40 +161,53 @@ func field(e string, n int) string {
 	return parts[n]
 }
 
-// file identifies what rel holds now.
-func (s *Snapshot) file(rel string) File {
+// file identifies what rel holds now. A file that is not there is
+// "absent"; a file that could not be examined was not observed, so it is an
+// error, not a state of the file: a snapshot that held it would make two
+// different contents look the same.
+func (s *Snapshot) file(rel string) (File, error) {
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
 	fi, err := os.Lstat(path)
-	if err != nil {
-		return File{Sum: "absent"}
+	if errors.Is(err, fs.ErrNotExist) {
+		return File{Sum: "absent"}, nil
 	}
-	if meta := metadata(path, fi); meta != "" {
-		return File{Meta: meta}
+	if err != nil {
+		return File{}, err
+	}
+	meta, err := metadata(path, fi)
+	if errors.Is(err, fs.ErrNotExist) {
+		return File{Sum: "absent"}, nil
+	}
+	if err != nil {
+		return File{}, err
+	}
+	if meta != "" {
+		return File{Meta: meta}, nil
 	}
 	h := sha256.New()
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
 		target, err := os.Readlink(path)
 		if err != nil {
-			return File{Sum: "unreadable"}
+			return File{}, err
 		}
 		io.WriteString(h, "link\x00"+target)
 	case fi.Mode().IsRegular():
 		f, err := os.Open(path)
 		if err != nil {
-			return File{Sum: "unreadable"}
+			return File{}, err
 		}
 		defer f.Close()
 		io.WriteString(h, "file\x00")
 		if _, err := io.Copy(h, f); err != nil {
-			return File{Sum: "unreadable"}
+			return File{}, err
 		}
 	default:
 		io.WriteString(h, "other\x00"+fi.Mode().String())
 	}
 	// The mode is part of the content: chmod +x is a change.
 	io.WriteString(h, "\x00"+fi.Mode().String())
-	return File{Sum: hex.EncodeToString(h.Sum(nil))}
+	return File{Sum: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
 // between returns the files under dir that differ between the commit from
@@ -200,6 +218,11 @@ func (s *Snapshot) between(dir, from string) ([]string, error) {
 	if from == "" {
 		from = emptyTree
 	} else if _, err := git(dir, "cat-file", "-e", from+"^{commit}"); err != nil {
+		// Only Git saying the commit is not there means it is gone.
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return nil, err
+		}
 		from = emptyTree
 	}
 	to := s.Head

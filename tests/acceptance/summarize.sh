@@ -12,7 +12,7 @@ for s in "$dest"/session*.jsonl; do
     explained=$(jq -r 'select(.type=="user") | .message.content[]? | select(.type=="tool_result" and (.is_error|not)) | .content | tostring' "$s" \
         | grep -oE 'Chroniclr-Explain-Receipt: D-[0-9A-Z]{12}' | sed 's/.*: //' | sort -u | tr '\n' ' ' || true)
     echo "  explain receipts received: ${explained:-none}"
-    changed=$(grep -c 'files this command changed fall under decisions' "$s" || true)
+    changed=$(grep -c 'files observed to change in the working tree fall under decisions' "$s" || true)
     echo "  shell change told by Chroniclr: $changed time(s)"
     stops=$(grep -c 'Before you finish, check whether this turn' "$s" || true)
     echo "  asked to record at Stop: $stops time(s)"

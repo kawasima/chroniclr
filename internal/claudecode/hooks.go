@@ -68,18 +68,28 @@ func (h *handler) dispatch() (*output, error) {
 	case "SessionStart":
 		return h.sessionStart()
 	case "UserPromptSubmit":
+		// It also arrives when a background subagent reports back, so the
+		// turn that ended may have work that went on after it (Turn.Next).
 		root, err := findRoot(in.Cwd)
 		return h.update(false, func(s *session.State) *output {
-			s.Turn = session.Turn{}
+			s.Turn = s.Turn.Next()
 			if err == nil {
 				s.Turn.Meet(root)
+			}
+			for _, r := range s.Turn.TreeRoots() {
+				s.Turn.Meet(r)
 			}
 			return nil
 		})
 	case "Stop":
 		return h.update(false, h.beforeStop)
 	case "SubagentStop":
+		// What the subagent changed is observed before its context goes, so
+		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
+			for _, root := range s.Turn.TreeRoots() {
+				s.Turn.Observe(root) // if it fails, the next observation finds it
+			}
 			if in.AgentID != "" {
 				s.EndAgent(in.AgentID)
 			}
@@ -87,12 +97,12 @@ func (h *handler) dispatch() (*output, error) {
 		})
 	case "PostToolUseFailure":
 		// A command that failed may still have changed files.
-		if in.ToolName == "Bash" {
+		if shellTools[in.ToolName] {
 			return h.afterBash(false)
 		}
 	case "PostToolUse":
 		switch {
-		case in.ToolName == "Bash":
+		case shellTools[in.ToolName]:
 			return h.afterBash(true)
 		case in.ToolName == "Read":
 			return h.withFile(h.afterRead)
@@ -101,7 +111,7 @@ func (h *handler) dispatch() (*output, error) {
 		}
 	case "PreToolUse":
 		switch {
-		case in.ToolName == "Bash":
+		case shellTools[in.ToolName]:
 			return h.beforeBash()
 		case editTools[in.ToolName]:
 			return h.withFile(h.beforeEdit)
@@ -347,6 +357,55 @@ func (n *notice) list(heading string, lines []string, all, trailer string) int {
 	return shown
 }
 
+// listReaching is list for decisions that concern several files, where no
+// one command lists the rest: the rest are named by ID, which explain
+// reaches, as many as fit. ids are the IDs of the items lines show. It
+// returns how many lines it showed and how many items it reached, shown or
+// named: items[:reached]. An item it did not reach was not told.
+func (n *notice) listReaching(heading string, lines, ids []string, trailer string) (shown, reached int) {
+	if len(lines) == 0 {
+		return 0, 0
+	}
+	if trailer != "" {
+		trailer = "\n" + trailer
+	}
+	rest := func(from int) string {
+		if from == len(ids) {
+			return ""
+		}
+		return fmt.Sprintf("\n- … and %d more: %s", len(ids)-from, strings.Join(ids[from:], ", "))
+	}
+	text := heading
+	for shown < len(lines) && shown < maxListed && n.fits("\n"+text+"\n"+lines[shown]+rest(shown+1)+trailer) {
+		text += "\n" + lines[shown]
+		shown++
+	}
+	if n.fits("\n" + text + rest(shown) + trailer) {
+		n.add(text + rest(shown) + trailer)
+		return shown, len(ids)
+	}
+	// Too many to name them all: show the lines that fit beside a short
+	// count, then name as many of the rest as fit.
+	some := func(from int) string { return fmt.Sprintf("\n- … and %d more, among them:", len(ids)-from) }
+	text, shown = heading, 0
+	for shown < len(lines) && shown < maxListed && n.fits("\n"+text+"\n"+lines[shown]+some(shown+1)+trailer) {
+		text += "\n" + lines[shown]
+		shown++
+	}
+	reached = shown
+	for reached < len(ids) && n.fits("\n"+text+some(shown)+" "+strings.Join(ids[shown:reached+1], ", ")+trailer) {
+		reached++
+	}
+	if reached == 0 {
+		return 0, 0
+	}
+	if reached > shown {
+		text += some(shown) + " " + strings.Join(ids[shown:reached], ", ")
+	}
+	n.add(text + trailer)
+	return shown, reached
+}
+
 // afterEdit notes that this turn changed code in a repository with a corpus.
 func (h *handler) afterEdit(s *session.State, t fileTarget) *output {
 	if !t.inCorpusDir() {
@@ -390,31 +449,43 @@ func (h *handler) beforeStop(s *session.State) *output {
 		if len(rels) == 0 {
 			continue
 		}
-		if g, ok := h.unreadChanges(s, root, rels, s.ExplainedInTurn, nil); ok && len(g.unread) > 0 {
+		if g, ok := h.unreadChanges(s, root, rels, s.ExplainedInTurn, nil); ok {
 			groups = append(groups, g)
 		}
 	}
+	// Changes observed from here on, by work that outlives the turn, pass
+	// to the next one.
+	t.Settled = t.Seq
 	if !t.Edited {
 		return nil
 	}
 	t.Prompted = true
-	tail := StopChecklist
-	for _, root := range t.Roots {
-		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
-			tail += fmt.Sprintf("\nRecords about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv.Cmd())
+	// Only the checklist has room kept for it; everything that grows with
+	// the work goes through the notice and its budget.
+	n := newNoticeWithin(len(StopChecklist) + 1)
+	several := 0
+	for _, g := range groups {
+		if len(g.unread) > 0 {
+			several++
 		}
 	}
-	n := newNoticeWithin(len(tail) + 1)
+	c := &s.Context
 	for _, g := range groups {
-		k := tellChanges(n, "Chroniclr: files changed in this turn fall under decisions that nobody working in it has read",
-			"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.", g, len(groups) > 1)
-		delivered(&s.Context, pendingOf(g.unread), k)
+		shown, reached := tellChanges(n, "Chroniclr: files observed to change during this turn fall under decisions that nobody working in it has read",
+			"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.", g.root, g.inv, g.unread, several > 1)
+		deliveredReaching(c, pendingOf(g.unread), shown, reached)
+		tellUnreadable(n, c, g.root, c.Unshown(g.root, g.unreadable), g.inv)
+	}
+	for _, root := range t.Roots {
+		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
+			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv.Cmd()))
+		}
 	}
 	reason := n.String()
 	if reason != "" {
 		reason += "\n"
 	}
-	return &output{Decision: "block", Reason: reason + tail}
+	return &output{Decision: "block", Reason: reason + StopChecklist}
 }
 
 type pendingDecision struct {
@@ -433,6 +504,9 @@ func pending(t fileTarget) ([]pendingDecision, query.Resolution) {
 	for _, m := range res.Matches {
 		e, err := query.Explain(t.corpus, m.Decision.ID)
 		if err != nil {
+			// A decision that covers the file but cannot be explained
+			// leaves the resolution incomplete, not empty.
+			res.Complete = false
 			continue
 		}
 		out = append(out, pendingDecision{m, e.ContentHash()})
@@ -500,6 +574,19 @@ func delivered(s *session.Context, ds []pendingDecision, shown int) {
 		return
 	}
 	for i, d := range ds {
+		if i < shown {
+			s.Notify(d.Decision.ID, d.hash)
+		} else {
+			s.Count(d.Decision.ID, d.hash)
+		}
+	}
+}
+
+// deliveredReaching records what a list from listReaching delivered: the
+// first shown were shown, the rest up to reached were named; the others
+// were not told.
+func deliveredReaching(s *session.Context, ds []pendingDecision, shown, reached int) {
+	for i, d := range ds[:reached] {
 		if i < shown {
 			s.Notify(d.Decision.ID, d.hash)
 		} else {
@@ -622,16 +709,34 @@ func requiredReading(ds []pendingDecision) (required, beyond []pendingDecision) 
 
 // tellBeyond lists the binding decisions beyond the required ones that
 // cover what, which the agent did not know of. They never stop an edit.
-func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what, all string) int {
-	k := n.list(fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit; read the ones that bear on it:", len(ds), render.MaxRequired, what),
-		lines(ds), all, "")
-	delivered(c, ds, k)
-	return k
+// all lists the rest of them; without it, as when they cover several
+// files, the rest are named.
+func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what, all string) {
+	heading := fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit; read the ones that bear on it:", len(ds), render.MaxRequired, what)
+	if all != "" {
+		delivered(c, ds, n.list(heading, lines(ds), all, ""))
+		return
+	}
+	shown, reached := n.listReaching(heading, lines(ds), ids(ds), "")
+	deliveredReaching(c, ds, shown, reached)
 }
 
-// ShellChangeHeading opens the notice after a Bash command that changed
-// files under required reading the agent has not read.
-const ShellChangeHeading = "Chroniclr: files this command changed fall under decisions you have not read in the current context"
+func ids(ds []pendingDecision) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = d.Decision.ID
+	}
+	return out
+}
+
+// shellTools are the tools that run shell commands.
+var shellTools = map[string]bool{"Bash": true, "PowerShell": true}
+
+// ShellChangeHeading opens the notice after a shell command, when files
+// observed to change fall under required reading the agent has not read.
+// The hooks observe the working tree, not the command, so the notice does
+// not say who made the change.
+const ShellChangeHeading = "Chroniclr: files observed to change in the working tree fall under decisions you have not read in the current context"
 
 // beforeBash watches the working trees the command may touch before it
 // runs, so that its own changes are found afterwards.
@@ -690,9 +795,18 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 				groups = append(groups, g)
 			}
 		}
+		// Each decision is told once in a turn: a check done again, because
+		// the last one was incomplete or did not reach everything, tells
+		// only what it has not told.
+		fresh := make([][]unreadChange, len(groups))
 		several := 0
-		for _, g := range groups {
-			if len(g.unread) > 0 {
+		for i, g := range groups {
+			for _, u := range g.unread {
+				if !t.ToldOf(agent, u.Decision.ID, u.hash) {
+					fresh[i] = append(fresh[i], u)
+				}
+			}
+			if len(fresh[i]) > 0 {
 				several++
 			}
 		}
@@ -700,18 +814,20 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 		// reading not done, the binding decisions beyond it, and record
 		// files that could not be read, so that the list may be incomplete.
 		n := newNotice()
-		for _, g := range groups {
-			k := 0
-			if len(g.unread) > 0 {
-				k = tellChanges(n, ShellChangeHeading,
-					"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it; fix it if not, or say why the decision no longer holds.", g, several > 1)
-				delivered(c, pendingOf(g.unread), k)
+		for i, g := range groups {
+			us := fresh[i]
+			shown, reached := tellChanges(n, ShellChangeHeading,
+				"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change, fix it if it does not agree, or say why the decision no longer holds; if you did not make it, say so rather than change it.", g.root, g.inv, us, several > 1)
+			deliveredReaching(c, pendingOf(us), shown, reached)
+			for _, u := range us[:reached] {
+				t.TellOf(agent, u.Decision.ID, u.hash)
 			}
-			if len(g.unread) == 0 || k > 0 {
-				// A list that did not fit told nothing: checked again next time.
+			// A check is done when it was complete and all it found was
+			// told; otherwise it is done again after the next command.
+			if g.complete && reached == len(us) {
 				t.MarkChecked(agent, g.root)
 			}
-			tellBeyond(n, c, g.beyond, "files this command changed", g.inv.Cmd("resolve", "--path", "<file>"))
+			tellBeyond(n, c, g.beyond, "the files observed to change", "")
 			tellUnreadable(n, c, g.root, c.Unshown(g.root, g.unreadable), g.inv)
 		}
 		hinted := map[string]bool{}

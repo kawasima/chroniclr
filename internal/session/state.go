@@ -39,23 +39,59 @@ import (
 //   - Notified: its one-line summary was shown.
 //   - Explained: the summary printed by explain was received.
 //
-// Being shown a newer summary does not make an earlier explanation unread:
-// the difference between the two is what tells the agent that a decision
+// Each holds every content the agent received, not only the last: the
+// same decision can differ between two working trees of one repository,
+// and reading one version does not make the agent forget another. Being
+// shown a newer summary does not make an earlier explanation unread: the
+// difference between the two is what tells the agent that a decision
 // changed since it read it.
 type Seen struct {
-	Counted   string `json:"counted,omitempty"`
-	Notified  string `json:"notified,omitempty"`
-	Explained string `json:"explained,omitempty"`
+	Counted   Hashes `json:"counted,omitempty"`
+	Notified  Hashes `json:"notified,omitempty"`
+	Explained Hashes `json:"explained,omitempty"`
+}
+
+// Hashes is a set of content hashes, the most recent last.
+type Hashes []string
+
+// maxHashes bounds the versions of one decision a set keeps.
+const maxHashes = 8
+
+// Has reports whether h is in the set.
+func (hs Hashes) Has(h string) bool {
+	for _, x := range hs {
+		if x == h {
+			return true
+		}
+	}
+	return false
+}
+
+// With returns the set with h added, dropping the oldest beyond maxHashes.
+func (hs Hashes) With(h string) Hashes {
+	out := make(Hashes, 0, len(hs)+1)
+	for _, x := range hs {
+		if x != h {
+			out = append(out, x)
+		}
+	}
+	out = append(out, h)
+	if len(out) > maxHashes {
+		out = out[len(out)-maxHashes:]
+	}
+	return out
 }
 
 // Turn tracks one user prompt and the responses that follow it.
 //
-// It keeps two kinds of fact apart. What changed in a working tree belongs
-// to the turn (Trees): it is observed whoever made the change, and
-// observing it does not depend on who has read what. What an agent knows
-// belongs to its context; Checked and Explained record, per agent, how far
-// the turn's changes were checked against that knowledge and what it read
-// during the turn.
+// It keeps apart facts that do not imply each other. What changed in a
+// working tree belongs to the turn (Trees): it is observed whoever made the
+// change, and observing it does not depend on who has read what. What an
+// agent knows belongs to its context. Per agent, Checked records how far
+// the turn's changes were checked against that knowledge, Told which
+// decisions it was told the changes fall under, and Explained what it read
+// during the turn. A check is done only when it could be done completely
+// and everything it found reached the agent.
 type Turn struct {
 	Edited   bool `json:"edited"`
 	Prompted bool `json:"prompted"`
@@ -71,7 +107,65 @@ type Turn struct {
 	Checked map[string]map[string]int `json:"checked,omitempty"`
 	// Explained holds, per agent ID, the summaries the agent received during
 	// the turn and still holds, by decision ID, as content hashes.
-	Explained map[string]map[string]string `json:"explained,omitempty"`
+	Explained map[string]map[string]Hashes `json:"explained,omitempty"`
+	// Told holds, per agent ID, the decisions the agent was told during the
+	// turn that changes fall under, by decision ID, as content hashes.
+	Told map[string]map[string]Hashes `json:"told,omitempty"`
+	// Settled is the last observation whose changes the end of a turn
+	// checked. Changes observed after it, by work that went on after the
+	// turn ended, pass to the next turn.
+	Settled int `json:"settled,omitempty"`
+}
+
+// Next returns the turn that follows t when a prompt arrives. Changes
+// observed after t was settled, by background work that outlived it, pass
+// to it with what was read and told while they were made, so that the end
+// of the next turn checks them; everything else starts afresh. The working
+// trees are recorded again by the caller: what changed between turns
+// without being observed, such as the user's own edits, is not the turn's.
+func (t Turn) Next() Turn {
+	next := Turn{Seq: t.Seq, Settled: t.Settled}
+	for root, tree := range t.Trees {
+		for rel, seq := range tree.Changed {
+			if seq <= t.Settled {
+				continue
+			}
+			if next.Trees == nil {
+				next.Trees = map[string]*Tree{}
+			}
+			if next.Trees[root] == nil {
+				next.Trees[root] = &Tree{Changed: map[string]int{}}
+			}
+			next.Trees[root].Changed[rel] = seq
+		}
+	}
+	if next.Trees != nil {
+		next.Checked, next.Explained, next.Told = t.Checked, t.Explained, t.Told
+	} else {
+		next.Settled = t.Seq
+	}
+	return next
+}
+
+// TellOf records that agent was told that changes fall under the decision
+// with this hash.
+func (t *Turn) TellOf(agent, id, hash string) {
+	t.Told = addTo(t.Told, agent, id, hash)
+}
+
+// ToldOf reports whether agent was told during the turn that changes fall
+// under the decision with this hash.
+func (t *Turn) ToldOf(agent, id, hash string) bool { return t.Told[agent][id].Has(hash) }
+
+func addTo(m map[string]map[string]Hashes, agent, id, hash string) map[string]map[string]Hashes {
+	if m == nil {
+		m = map[string]map[string]Hashes{}
+	}
+	if m[agent] == nil {
+		m[agent] = map[string]Hashes{}
+	}
+	m[agent][id] = m[agent][id].With(hash)
+	return m
 }
 
 // Tree is what the turn observed of one working tree.
@@ -88,9 +182,11 @@ type Tree struct {
 
 // Meet records the working tree of the corpus at root the first time the
 // turn meets it. A directory outside Git is recorded as such, so it is not
-// tried again; any other failure is, the next time.
+// tried again; any other failure is, the next time. Changes a tree passed
+// on from the previous turn (see Next) are kept.
 func (t *Turn) Meet(root string) {
-	if t.Trees[root] != nil {
+	tree := t.Trees[root]
+	if tree != nil && (tree.Last != nil || tree.Changed == nil) {
 		return
 	}
 	snap, err := worktree.Take(root)
@@ -100,7 +196,11 @@ func (t *Turn) Meet(root string) {
 	if t.Trees == nil {
 		t.Trees = map[string]*Tree{}
 	}
-	t.Trees[root] = &Tree{Last: snap}
+	if tree == nil {
+		tree = &Tree{}
+		t.Trees[root] = tree
+	}
+	tree.Last = snap
 }
 
 // Observe compares the working tree of the corpus at root with the last
@@ -215,20 +315,14 @@ func (s *State) Agent(id string) *Context {
 func (s *State) EndAgent(id string) {
 	delete(s.Agents, id)
 	delete(s.Turn.Checked, id)
+	delete(s.Turn.Told, id)
 }
 
 // ReceiveIn records that the context of agent received the summary of an
 // explanation.
 func (s *State) ReceiveIn(agent, id, hash string) {
 	s.Agent(agent).Receive(id, hash)
-	t := &s.Turn
-	if t.Explained == nil {
-		t.Explained = map[string]map[string]string{}
-	}
-	if t.Explained[agent] == nil {
-		t.Explained[agent] = map[string]string{}
-	}
-	t.Explained[agent][id] = hash
+	s.Turn.Explained = addTo(s.Turn.Explained, agent, id, hash)
 }
 
 // ExplainedInTurn reports whether the main context holds this explanation
@@ -241,7 +335,7 @@ func (s *State) ExplainedInTurn(id, hash string) bool {
 		return true
 	}
 	for _, read := range s.Turn.Explained {
-		if read[id] == hash {
+		if read[id].Has(hash) {
 			return true
 		}
 	}
@@ -261,45 +355,49 @@ func (s *State) NextEpoch(agent string) {
 	}
 	delete(s.Turn.Explained, agent)
 	delete(s.Turn.Checked, agent)
+	delete(s.Turn.Told, agent)
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.
 func (s *Context) Notify(id, hash string) {
 	seen := s.Decisions[id]
-	seen.Notified = hash
+	seen.Notified = seen.Notified.With(hash)
 	s.Decisions[id] = seen
 }
 
 // Receive records that the summary of an explanation was received; it
 // tells everything a one-line summary does.
 func (s *Context) Receive(id, hash string) {
-	s.Decisions[id] = Seen{Notified: hash, Explained: hash}
+	seen := s.Decisions[id]
+	seen.Notified = seen.Notified.With(hash)
+	seen.Explained = seen.Explained.With(hash)
+	s.Decisions[id] = seen
 }
 
 // Count records that the decision with this hash was counted in a list cut
 // short without being shown.
 func (s *Context) Count(id, hash string) {
 	seen := s.Decisions[id]
-	seen.Counted = hash
+	seen.Counted = seen.Counted.With(hash)
 	s.Decisions[id] = seen
 }
 
 // Explained reports whether the agent received the explanation with this content hash.
 func (s *Context) Explained(id, hash string) bool {
-	return s.Decisions[id].Explained == hash
+	return s.Decisions[id].Explained.Has(hash)
 }
 
 // Notified reports whether the agent was shown this content, in a one-line
 // summary or an explanation.
 func (s *Context) Notified(id, hash string) bool {
 	seen := s.Decisions[id]
-	return seen.Notified == hash || seen.Explained == hash
+	return seen.Notified.Has(hash) || seen.Explained.Has(hash)
 }
 
 // Known reports whether the agent was told that this content exists, if
 // only as part of a count.
 func (s *Context) Known(id, hash string) bool {
-	return s.Notified(id, hash) || s.Decisions[id].Counted == hash
+	return s.Notified(id, hash) || s.Decisions[id].Counted.Has(hash)
 }
 
 // Fingerprint identifies what a diagnostic tells: its rule, the records it
@@ -386,7 +484,7 @@ func (s *Context) Forget(root string, current []corpus.Diagnostic) {
 // decision in this context with content other than hash.
 func (s *Context) ReadBefore(id, hash string) bool {
 	e := s.Decisions[id].Explained
-	return e != "" && e != hash
+	return len(e) > 0 && !e.Has(hash)
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)

@@ -44,6 +44,9 @@ type corpusChanges struct {
 	// unreadable are the record files that could not be read, so that a
 	// decision may cover a changed file without being listed.
 	unreadable []corpus.Diagnostic
+	// complete is whether every changed file was resolved completely, so
+	// that what is listed is all that covers them.
+	complete bool
 }
 
 // maxFilesNamed is the most changed files one line names.
@@ -57,7 +60,7 @@ const maxFilesNamed = 3
 // not code; any other file marks the turn as edited. It reports false when
 // the corpus could not be loaded.
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, read, known func(id, hash string) bool) (corpusChanges, bool) {
-	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root)}
+	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
 	c, err := corpus.Load(root)
 	if err != nil {
 		return g, false
@@ -80,7 +83,8 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 		}
 		markEdited(s, root)
 		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
-		ds, _ := pending(t)
+		ds, res := pending(t)
+		g.complete = g.complete && res.Complete
 		required, more := requiredReading(ds)
 		for _, d := range more {
 			if known != nil && !known(d.Decision.ID, d.hash) {
@@ -118,28 +122,29 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 	return g, true
 }
 
-// tellChanges lists g under heading, followed by how to read the decisions,
-// and returns how many it listed. The heading names the corpus when the
+// tellChanges lists us, decisions of the corpus at root, under heading,
+// followed by how to read them, and returns how many it showed and how many
+// it reached (see listReaching). The heading names the corpus when the
 // notice has several or the agent reaches it with --root.
-func tellChanges(n *notice, heading, howToRead string, g corpusChanges, several bool) int {
-	if several || g.inv.Rooted() {
-		heading += fmt.Sprintf(" (decisions recorded in %s)", g.root)
+func tellChanges(n *notice, heading, howToRead, root string, inv render.Invocation, us []unreadChange, several bool) (shown, reached int) {
+	if several || inv.Rooted() {
+		heading += fmt.Sprintf(" (decisions recorded in %s)", root)
 	}
-	lines := make([]string, len(g.unread))
-	for i, u := range g.unread {
+	lines := make([]string, len(us))
+	for i, u := range us {
 		files := u.files
 		more := ""
 		if len(files) > maxFilesNamed {
 			more = fmt.Sprintf(" and %d more", len(files)-maxFilesNamed)
 			files = files[:maxFilesNamed]
 		}
-		shown := make([]string, len(files))
+		named := make([]string, len(files))
 		for j, f := range files {
-			shown[j] = g.inv.Path(f)
+			named[j] = inv.Path(f)
 		}
-		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(shown, ", "), more)
+		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(named, ", "), more)
 	}
-	return n.list(heading+":", lines, g.inv.Cmd("resolve", "--path", "<file>"), fmt.Sprintf(howToRead, g.inv.Cmd("explain", "<ID>")))
+	return n.listReaching(heading+":", lines, ids(pendingOf(us)), fmt.Sprintf(howToRead, inv.Cmd("explain", "<ID>")))
 }
 
 func pendingOf(us []unreadChange) []pendingDecision {

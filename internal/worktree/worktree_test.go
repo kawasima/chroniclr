@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -143,14 +144,14 @@ func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	put(t, path, "x")
 	os.Chmod(path, 0)
 	defer os.Chmod(path, 0o644)
+	if m, _ := metadata(path, mustStat(t, path)); m == "" {
+		t.Skip("no change time on this file system")
+	}
 	s, err := Take(top)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := s.Dirty["unreadable"]
-	if metadata(path, mustStat(t, path)) == "" {
-		t.Skip("no change time on this file system")
-	}
 	if f.Meta == "" || f.Sum != "" {
 		t.Fatalf("file was read: %+v", f)
 	}
@@ -172,5 +173,24 @@ func TestOutsideGitWhateverTheLocale(t *testing.T) {
 	t.Setenv("LANGUAGE", "ja")
 	if _, err := Take(t.TempDir()); err != ErrNotGit {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A file that could not be examined was not observed: it is an error, not
+// a state that two different contents would share.
+func TestAFileThatCannotBeExaminedIsNotObserved(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	top := repo(t)
+	put(t, filepath.Join(top, "locked", "f"), "x")
+	os.Chmod(filepath.Join(top, "locked"), 0)
+	defer os.Chmod(filepath.Join(top, "locked"), 0o755)
+	s := &Snapshot{Top: top}
+	if _, err := s.file("locked/f"); err == nil {
+		t.Fatal("a file that could not be examined was observed")
+	}
+	if f, err := s.file("gone"); err != nil || f.Sum != "absent" {
+		t.Fatalf("a missing file is a state: %+v %v", f, err)
 	}
 }
