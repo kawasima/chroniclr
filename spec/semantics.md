@@ -142,7 +142,7 @@ A reframing relates `from` to `to` with `relation`: `broader` means `to` is broa
 
 Loading a corpus computes the lifecycle of every decision together with a list of diagnostics. Each diagnostic has a severity, a code, the records it concerns and a message. `validate` prints them all, or one page of them with `--page`, and fails if any is an error; `resolve`, `explain`, `challenge` and the hooks show the ones that concern the decisions they show.
 
-Long output of `validate`, `resolve`, `explain --section` and `challenge` is paged. It is rebuilt from the corpus for each page, and a record added in between moves the page boundaries, so a page that is not the last names the next with `--of <digest>`, the digest of the output it was cut from; when the output no longer has that digest the command fails and says to start again from page 1, instead of skipping or repeating records.
+Long output of `validate`, `resolve`, `explain --section` and `challenge` is paged. It is rebuilt from the corpus for each page, and a record added in between moves the page boundaries, so a page that is not the last names the next with `--of <digest>`, the digest of the output it was cut from; when the output no longer has that digest the command fails and says to start again from page 1, instead of skipping or repeating records. A section of `explain` is part of the explanation its summary was made from, so its digest is that explanation's content hash, the one the summary's receipt carries: the section's heading names it, the summary gives the command for the sections with `--of <content hash>`, and a section or page asked for with a content hash the explanation no longer has fails and says to read the summary again.
 
 | Code | Severity | Meaning |
 | --- | --- | --- |

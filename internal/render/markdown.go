@@ -161,10 +161,13 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	d := e.Decision
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", d.ID)
-	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">"))
+	// The sections are asked for with the content this summary was made
+	// from, so that one shown from other records says so.
+	content := e.ContentHash()
+	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">", "--of", content))
 	if len(tail) > maxTail {
 		// A repository path too long to repeat; the agent has it already.
-		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s>`.\n", d.ID, strings.Join(Sections, "|"))
+		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s> --of %s`.\n", d.ID, strings.Join(Sections, "|"), content)
 	}
 	ks := blocks(e, inv)
 	// Every block gets at least the room of its core entries, or of its
@@ -205,15 +208,26 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	b.WriteString(strings.Join(out, ""))
 	b.WriteString(tail)
 	text := b.String()
-	r := Receipt{DecisionID: d.ID, ContentHash: e.ContentHash(), PayloadHash: payloadHash(text)}
+	r := Receipt{DecisionID: d.ID, ContentHash: content, PayloadHash: payloadHash(text)}
 	return strings.TrimRight(text, " \t\r\n") + "\n\n" + FormatReceipt(r) + "\n"
 }
 
 // ExplainSection renders page n of one section of an explanation in full.
+//
+// A section is part of the explanation its summary was made from, so it is
+// named by the same content hash as the summary's receipt: its heading
+// gives it, the summary's command for the sections passes it as --of, and
+// so do the pages that continue a section. A section asked for with a
+// content hash the explanation no longer has is refused and points to the
+// summary, since what was read of it changed too.
 func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocation) (string, int, error) {
 	d := e.Decision
 	if !slices.Contains(Sections, name) {
 		return "", 0, fmt.Errorf("unknown section %q; use one of %s", name, strings.Join(Sections, ", "))
+	}
+	content := e.ContentHash()
+	if at.Of != "" && at.Of != content {
+		return "", 0, fmt.Errorf("the records about %s changed since you read its summary or an earlier page: it is now %s. Read the summary again: `%s`", d.ID, content, inv.Cmd("explain", d.ID))
 	}
 	var b strings.Builder
 	for _, k := range blocks(e, inv) {
@@ -224,8 +238,8 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 	if strings.TrimSpace(b.String()) == "" {
 		fmt.Fprintf(&b, "%s records no %s.\n", d.ID, name)
 	}
-	heading := fmt.Sprintf("# %s (section %s)", d.ID, name)
-	return Page(heading, b.String(), at, inv, "explain", d.ID, "--section", name)
+	heading := fmt.Sprintf("# %s (section %s of %s)", d.ID, name, content)
+	return pageOf(content, heading, b.String(), at, inv, "explain", d.ID, "--section", name)
 }
 
 // Document writes the whole explanation as a stand-alone Markdown document

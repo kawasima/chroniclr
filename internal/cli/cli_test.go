@@ -370,6 +370,41 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	}
 }
 
+// A section is part of the explanation its summary was made from: it names
+// the summary's content hash, the summary asks for sections with it, and a
+// section or a later page asked for with it after the records about the
+// decision changed is refused, pointing to the summary (#3).
+func TestASectionIsOfTheContentItsSummaryWasMadeFrom(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	long := strings.Repeat("A long context sentence. ", render.PageBudget/20)
+	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
+	summary := run(t, dir, "", nil, "explain", id).stdout
+	r, ok := render.ParseReceipt(summary)
+	if !ok || !strings.Contains(summary, "--section <") || !strings.Contains(summary, "> --of "+r.ContentHash+"`") {
+		t.Fatalf("the summary does not ask for sections with its content:\n%s", summary)
+	}
+	first := run(t, dir, "", nil, "explain", id, "--section", "context", "--of", r.ContentHash)
+	if first.code != 0 || !strings.Contains(first.stdout, "(section context of "+r.ContentHash+")") || !strings.Contains(first.stdout, "--page 2 --of "+r.ContentHash) {
+		t.Fatalf("section of the summary's content:\n%.600s\n%s", first.stdout, first.stderr)
+	}
+	recordJSON(t, dir, `{"target":{"decision":"`+id+`"},"text":"later","provenance":{"assertedBy":"agent","source":"test:fixture","extraction":"observation"}}`, "annotate")
+	for _, args := range [][]string{
+		{"explain", id, "--section", "claims", "--of", r.ContentHash},
+		{"explain", id, "--section", "context", "--page", "2", "--of", r.ContentHash},
+	} {
+		if got := run(t, dir, "", nil, args...); got.code == 0 || !strings.Contains(got.stderr, "changed since you read its summary") || !strings.Contains(got.stderr, "`chroniclr explain "+id+"`") {
+			t.Fatalf("%v after an annotation: code %d\n%s", args, got.code, got.stderr)
+		}
+	}
+	// Asked for without a content hash, a section says which it shows.
+	now, _ := render.ParseReceipt(run(t, dir, "", nil, "explain", id).stdout)
+	if out := run(t, dir, "", nil, "explain", id, "--section", "annotations").stdout; now.ContentHash == r.ContentHash || !strings.Contains(out, "of "+now.ContentHash+")") {
+		t.Fatalf("section without --of:\n%s", out)
+	}
+}
+
 // Review P1-2 (second round): resolve tells "nothing covers this" apart from
 // "could not check".
 func TestResolveSaysWhenItCouldNotCheckEverything(t *testing.T) {

@@ -100,14 +100,22 @@ type PageRef struct {
 // that what it is reading changed, instead of skipping or repeating
 // records unawares.
 func Page(heading, body string, at PageRef, inv Invocation, cmd ...string) (string, int, error) {
-	pages := paginate(body, PageBudget)
 	sum := sha256.Sum256([]byte(body))
 	digest := hex.EncodeToString(sum[:8])
+	first := inv.Cmd(append(slices.Clone(cmd), "--page", "1")...)
+	if at.Of != "" && at.Of != digest {
+		return "", 0, fmt.Errorf("the output changed since the earlier page you read: records were added or changed. Start again from `%s`", first)
+	}
+	return pageOf(digest, heading, body, at, inv, cmd...)
+}
+
+// pageOf renders the page at of body, made from what digest names, which
+// the caller has found to be what at asks for. A page that is not the last
+// names the next with digest.
+func pageOf(digest, heading, body string, at PageRef, inv Invocation, cmd ...string) (string, int, error) {
+	pages := paginate(body, PageBudget)
 	with := func(n int, extra ...string) string {
 		return inv.Cmd(append(append(slices.Clone(cmd), "--page", fmt.Sprint(n)), extra...)...)
-	}
-	if at.Of != "" && at.Of != digest {
-		return "", len(pages), fmt.Errorf("the output changed since the earlier page you read: records were added or changed. Start again from `%s`", with(1))
 	}
 	n := at.N
 	if n < 1 || n > len(pages) {

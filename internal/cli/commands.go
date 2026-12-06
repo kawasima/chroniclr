@@ -184,7 +184,7 @@ func runExplain(env Env, args []string) error {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--page <n>]]")
+		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--of <content hash>] [--page <n>]]")
 	}
 	c, err := loadCorpus(env)
 	if err != nil {
@@ -200,7 +200,7 @@ func runExplain(env Env, args []string) error {
 	case *section != "":
 		text, _, err = render.ExplainSection(e, *section, page(), inv)
 	case page() != render.PageRef{N: 1}:
-		err = errors.New("the summary has one page; --page applies to --section")
+		err = errors.New("the summary has one page; --page and --of apply to --section")
 	default:
 		text = render.ExplainSummary(e, inv)
 	}
