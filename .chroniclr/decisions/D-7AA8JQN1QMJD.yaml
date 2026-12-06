@@ -1,0 +1,73 @@
+id: D-7AA8JQN1QMJD
+question: Q-7XMWEGF322XF
+statement: Every hook message that asks for explain builds the request with explainCommand, which gives the command, which decisions, and that it runs as a command of its own with nothing piped or chained; a test fails when a non-test file of the hooks builds the explain command anywhere else.
+rationale: The condition was written by hand into each message, and three of six left it out. One function makes the condition part of the request itself, and the test keeps a new message from building the command by hand, which is how the three were missed.
+force: precedent
+scope:
+  include:
+  - internal/claudecode/**
+context: 'Found while dogfooding PR #13 and filed as #14: an agent told only by the notice that decisions cover a file chained explain with other commands and was not counted as having read the decision. The first fix, in PR #16, added the condition to that one notice; the SessionStart notice and the notice of decisions beyond the required ones still lacked it.'
+criteria:
+- id: K1
+  text: No message asks for explain without the condition its receipt depends on
+  priority: must
+- id: K2
+  text: A new message cannot leave the condition out unnoticed
+  priority: high
+options:
+- id: O1
+  text: One function builds every request, and a test holds the hooks' files to it
+  chosen: true
+- id: O2
+  text: Add the condition to each message that lacks it
+  chosen: false
+  rejectedBecause: The next message written by hand can leave it out again, as three did.
+- id: O3
+  text: Test each notice's output for the condition
+  chosen: false
+  rejectedBecause: A test per notice covers only the notices it knows of; a new one is unchecked.
+arguments:
+- option: O1
+  criterion: K2
+  stance: pro
+  text: The test counts the built command in every non-test file of the package, so a new message is checked without being named.
+  claims:
+  - C2
+- option: O2
+  criterion: K2
+  stance: con
+  text: Hand-written requests already drifted.
+  claims:
+  - C1
+claims:
+- id: C1
+  text: 'At b958b47, three of the six requests for explain in internal/claudecode left out that it runs as a command of its own: the SessionStart notice, the notice that decisions cover a file, and the notice of decisions beyond the required ones.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/hooks.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:b958b47
+- id: C2
+  text: TestExplainIsAskedForOnlyThroughExplainCommand counts Cmd("explain", "<ID>") in every non-test .go file of internal/claudecode and passes only when it appears once, in explainCommand.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/explain_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Every notice asking for explain says to run it as a command of its own.
+  acceptedTradeoffs:
+  - The test reads source text, so a command built another way, such as with a variable for the ID, is not caught.
+reconsiderWhen:
+- text: Reading a decision no longer depends on the receipt being the last line of a command's own output.
+recorded:
+  at: '2026-12-06T12:38:20Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 50ad6f43c3d0b611bc420c3d36ba3fc9e0066d31

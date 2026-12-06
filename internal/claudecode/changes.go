@@ -117,8 +117,11 @@ type audience struct {
 	ctx  *session.Context
 	// read reports whether the reading of a decision covering changes in
 	// the tree at root was done.
-	read               func(root, id, hash string) bool
-	heading, howToRead string
+	read    func(root, id, hash string) bool
+	heading string
+	// howToRead follows the request to run explain for each decision
+	// listed, and says what to do with what it shows.
+	howToRead string
 }
 
 // checkChanges checks every change not settled against what a has read
@@ -181,7 +184,7 @@ func tellChanges(n *notice, c *session.Context, heading, howToRead string, g cor
 		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(named, ", "), more)
 	}
 	ds := pendingOf(g.unread)
-	shown, reached := n.list(heading+inCorpus(g.root, g.inv, several)+":", lines, ids(ds), "", fmt.Sprintf(howToRead, g.inv.Cmd("explain", "<ID>")))
+	shown, reached := n.list(heading+inCorpus(g.root, g.inv, several)+":", lines, ids(ds), "", "Run "+explainCommand(g.inv, "for each one")+" "+howToRead)
 	delivered(c, ds, shown, reached)
 	return reached
 }

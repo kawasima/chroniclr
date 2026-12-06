@@ -649,7 +649,7 @@ func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
 	write(t, there, "src/hot/A.java", "x")
 	ctx := shell(t, here, nil, "gen", "")
 	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+there+")") ||
-		!strings.Contains(ctx, "Run `"+rooted(here, there).Cmd("explain", "<ID>")+"` for the ones that bear on it.") {
+		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), "for the ones that bear on it")+" and read them.") {
 		t.Fatalf("not told with its corpus:\n%s", ctx)
 	}
 	if ctx := shell(t, here, nil, "ls", ""); ctx != "" {
@@ -687,7 +687,7 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	}}}
 	s.Context.Decisions = map[string]session.Seen{}
 	h := &handler{input: &Input{Cwd: root}}
-	a := audience{told: session.EndOfTurn, ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "Run `%s`."}
+	a := audience{told: session.EndOfTurn, ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and read it."}
 	observed := map[string]bool{root: true}
 	check := func(limit int) (string, []string) {
 		n := &notice{limit: limit}

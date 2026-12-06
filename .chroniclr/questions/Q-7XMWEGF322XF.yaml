@@ -1,0 +1,8 @@
+id: Q-7XMWEGF322XF
+text: How do hook messages ask an agent to run explain?
+background: An explain summary counts as read only when its receipt is the last line of a command's own output (D-EN72A2XH9008), so a message that asks for explain without saying so lets the agent chain it and not be counted.
+recorded:
+  at: '2026-12-06T12:37:56Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 50ad6f43c3d0b611bc420c3d36ba3fc9e0066d31
