@@ -9,42 +9,47 @@ import (
 	"github.com/kawasima/chroniclr"
 )
 
-// A session started with a plugin of another release than the command is
-// told so, the agent and the person both; the same release is not
-// mentioned, nor is it when no plugin runs the hook.
-func TestSessionStartTellsWhenThePluginIsAnotherRelease(t *testing.T) {
+// A plugin of another release than the command is told, to the agent and
+// the person both, before what SessionStart had to say; the same release
+// is not mentioned, nor is it when no plugin runs the hook.
+func TestWithReleaseTellsWhenThePluginIsAnotherRelease(t *testing.T) {
 	if chroniclr.Version == "" {
 		t.Fatal("the command has no version: the plugin manifest it embeds has none")
 	}
-	dir := t.TempDir()
 	for _, tc := range []struct {
-		name, manifest string
+		name, manifest string // "-": no plugin runs the hook
 		told           bool
 	}{
-		{"same release", `{"name":"chroniclr","version":"` + chroniclr.Version + `"}`, false},
-		{"other release", `{"name":"chroniclr","version":"0.0.1"}`, true},
+		{"same release", `{"version":"` + chroniclr.Version + `"}`, false},
+		{"other release", `{"version":"0.0.1"}`, true},
 		{"no manifest", "", true},
 		{"no plugin", "-", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			plugin := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-"))
-			if err := os.MkdirAll(filepath.Join(plugin, ".claude-plugin"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if tc.manifest != "" && tc.manifest != "-" {
-				if err := os.WriteFile(filepath.Join(plugin, ".claude-plugin", "plugin.json"), []byte(tc.manifest), 0o644); err != nil {
-					t.Fatal(err)
+			plugin := ""
+			if tc.manifest != "-" {
+				plugin = t.TempDir()
+				if tc.manifest != "" {
+					os.Mkdir(filepath.Join(plugin, ".claude-plugin"), 0o755)
+					if err := os.WriteFile(filepath.Join(plugin, ".claude-plugin", "plugin.json"), []byte(tc.manifest), 0o644); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
-			if tc.manifest == "-" {
-				plugin = ""
-			}
 			t.Setenv("CLAUDE_PLUGIN_ROOT", plugin)
-			o, _ := fire(t, t.TempDir(), map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
-			told := strings.Contains(o.SystemMessage, "version "+chroniclr.Version)
-			agentToo := o.SystemMessage != "" && strings.Contains(o.HookSpecificOutput.AdditionalContext, o.SystemMessage)
-			if told != tc.told || agentToo != tc.told {
-				t.Errorf("told = %v, want %v; output: %+v", told, tc.told, o)
+			for _, before := range []*output{nil, addContext("SessionStart", "The rest.")} {
+				out := withRelease(before)
+				if !tc.told {
+					if out != before || (out != nil && out.SystemMessage != "") {
+						t.Errorf("told although it need not be: %+v", out)
+					}
+					continue
+				}
+				ctx := out.HookSpecificOutput.AdditionalContext
+				if !strings.Contains(out.SystemMessage, "version "+chroniclr.Version) || !strings.HasPrefix(ctx, out.SystemMessage) ||
+					(before != nil && !strings.HasSuffix(ctx, "The rest.")) {
+					t.Errorf("not told, or what SessionStart said was lost: %+v", out.HookSpecificOutput)
+				}
 			}
 		})
 	}
