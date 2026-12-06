@@ -19,7 +19,9 @@ Each decision has a scope of file globs. With the Claude Code plugin installed:
 - At session start the agent learns that the repository records decisions, and which required decisions cover the whole repository.
 - When the agent reads a file, it gets a one-line notice for each decision covering that file, once per decision.
 - When the agent edits a file covered by a `required` or `preferred` decision it has not read in its current context, the edit is refused with the decision IDs. The agent runs `chroniclr explain <ID>` and retries. What is enforced is knowing the decision, not obeying it. At most eight decisions must be read for one edit; further ones covering the file are named with the edit without stopping it.
-- When a turn that edited code ends, the agent is asked once whether it settled a question, replaced a decision, rejected an option or relied on an unverified assumption, and to record it if so.
+- Files changed in other ways, by a shell command, a script or a code generator, are found from the Git working tree after each Bash command. When a changed file falls under a decision the agent has not read, it is told so with the command's output. A Bash command that names a file gets the same notice as reading it.
+- Subagents are checked the same way, each in a context of its own.
+- When a turn that changed code ends, the agent is asked once whether it settled a question, replaced a decision, rejected an option or relied on an unverified assumption, and to record it if so. Files changed during the turn under decisions that nobody working in it has read are named first.
 
 `chroniclr challenge <ID>` lists what a decision rests on that could be questioned: unverified or inferred claims and what depends on them, broader questions found later, the options that were turned down, the criteria and their weight at the time, and the decisions it is based on.
 
@@ -106,8 +108,9 @@ A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `
 
 ## Limits
 
-- Hooks see the Read, Edit, Write, MultiEdit and NotebookEdit tools. Files changed through Bash (`sed`, scripts, code generators) are not checked.
-- Subagents are not covered. Hook events from subagents are ignored, so a subagent's edits are not checked.
+- Only the edit tools are refused before a change. A shell command's changes are found after it runs, and the end of a turn asks once; an agent that goes on without reading is not stopped again.
+- Changes outside the edit tools are found only in a Git working tree, and only in repositories the turn met: the working directory's, and those of files it read or edited. A change made by someone else during the turn is counted as the turn's. Files listed in `.gitignore` are not seen.
+- At the end of a turn, a decision read by any agent working in it counts as read, since a shell command's change cannot be traced to the agent that made it.
 - The hooks guide an agent working in good faith. They are not a security boundary: an agent that can write any file in the repository can also edit `.chroniclr/`. Use review, protected branches and CI for enforcement.
 - Scopes are file globs. Symbols, endpoints and database objects cannot be targeted yet.
 

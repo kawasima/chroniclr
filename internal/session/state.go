@@ -5,6 +5,10 @@
 // can work in several repositories, and a context reset or a new prompt
 // applies to all of them. Decisions are keyed by ID alone: IDs carry 60
 // random bits, and the content hash ties each delivery to what was shown.
+//
+// What an agent received belongs to its context. The main agent and each
+// subagent have one of their own (Context); the turn is the main agent's,
+// and what subagents do happens within it.
 package session
 
 import (
@@ -22,6 +26,7 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/filelock"
+	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 // Seen is what the agent has received for one decision in the current
@@ -48,29 +53,88 @@ type Turn struct {
 	Prompted bool `json:"prompted"`
 	// Roots are the repositories whose code the turn edited.
 	Roots []string `json:"roots,omitempty"`
+	// Trees holds, per corpus root, the working tree when the turn first
+	// met it and when it was last compared.
+	Trees map[string]*Tree `json:"trees,omitempty"`
+	// Explained holds the summaries any context received during the turn,
+	// by decision ID, as content hashes.
+	Explained map[string]string `json:"explained,omitempty"`
+}
+
+// Tree is what the turn knows of one working tree.
+type Tree struct {
+	Base *worktree.Snapshot `json:"base"`
+	Last *worktree.Snapshot `json:"last"`
+}
+
+// Context is what one agent context received.
+type Context struct {
+	Decisions map[string]Seen `json:"decisions"`
+	// Problems holds, per corpus root, how far each problem the agent was
+	// told of in this context reached it, by fingerprint (see Fingerprint).
+	Problems map[string]map[string]Reach `json:"problems,omitempty"`
 }
 
 // State is the stored state of one session.
 type State struct {
 	// Epoch counts context resets (compaction, clear). Everything the agent
 	// was told belongs to the epoch it was told in.
-	Epoch     int             `json:"epoch"`
-	Decisions map[string]Seen `json:"decisions"`
-	Turn      Turn            `json:"turn"`
-	// Problems holds, per corpus root, how far each problem the agent was
-	// told of in this context reached it, by fingerprint (see Fingerprint).
-	Problems map[string]map[string]Reach `json:"problems,omitempty"`
+	Epoch int `json:"epoch"`
+	// Context is the main agent's.
+	Context
+	// Agents holds the contexts of subagents, by agent ID.
+	Agents map[string]*Context `json:"agents,omitempty"`
+	Turn   Turn                `json:"turn"`
+}
+
+// Agent returns the context of the subagent id, or the main one for "".
+func (s *State) Agent(id string) *Context {
+	if id == "" {
+		return &s.Context
+	}
+	if s.Agents == nil {
+		s.Agents = map[string]*Context{}
+	}
+	c := s.Agents[id]
+	if c == nil {
+		c = &Context{Decisions: map[string]Seen{}}
+		s.Agents[id] = c
+	}
+	if c.Decisions == nil {
+		c.Decisions = map[string]Seen{}
+	}
+	return c
+}
+
+// EndAgent forgets the context of a subagent that finished.
+func (s *State) EndAgent(id string) { delete(s.Agents, id) }
+
+// ReceiveIn records that context c received the summary of an explanation
+// during the current turn.
+func (s *State) ReceiveIn(c *Context, id, hash string) {
+	c.Receive(id, hash)
+	if s.Turn.Explained == nil {
+		s.Turn.Explained = map[string]string{}
+	}
+	s.Turn.Explained[id] = hash
+}
+
+// ExplainedInTurn reports whether the main context holds this explanation
+// or some context received it during the turn. A change made through a
+// shell command cannot be traced to the context that made it, so the end
+// of a turn asks only whether anyone working in it read the decision.
+func (s *State) ExplainedInTurn(id, hash string) bool {
+	return s.Explained(id, hash) || s.Turn.Explained[id] == hash
 }
 
 // NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
 func (s *State) NextEpoch() {
 	s.Epoch++
-	s.Decisions = map[string]Seen{}
-	s.Problems = nil
+	s.Context = Context{Decisions: map[string]Seen{}}
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.
-func (s *State) Notify(id, hash string) {
+func (s *Context) Notify(id, hash string) {
 	seen := s.Decisions[id]
 	seen.Notified = hash
 	s.Decisions[id] = seen
@@ -78,33 +142,33 @@ func (s *State) Notify(id, hash string) {
 
 // Receive records that the summary of an explanation was received; it
 // tells everything a one-line summary does.
-func (s *State) Receive(id, hash string) {
+func (s *Context) Receive(id, hash string) {
 	s.Decisions[id] = Seen{Notified: hash, Explained: hash}
 }
 
 // Count records that the decision with this hash was counted in a list cut
 // short without being shown.
-func (s *State) Count(id, hash string) {
+func (s *Context) Count(id, hash string) {
 	seen := s.Decisions[id]
 	seen.Counted = hash
 	s.Decisions[id] = seen
 }
 
 // Explained reports whether the agent received the explanation with this content hash.
-func (s *State) Explained(id, hash string) bool {
+func (s *Context) Explained(id, hash string) bool {
 	return s.Decisions[id].Explained == hash
 }
 
 // Notified reports whether the agent was shown this content, in a one-line
 // summary or an explanation.
-func (s *State) Notified(id, hash string) bool {
+func (s *Context) Notified(id, hash string) bool {
 	seen := s.Decisions[id]
 	return seen.Notified == hash || seen.Explained == hash
 }
 
 // Known reports whether the agent was told that this content exists, if
 // only as part of a count.
-func (s *State) Known(id, hash string) bool {
+func (s *Context) Known(id, hash string) bool {
 	return s.Notified(id, hash) || s.Decisions[id].Counted == hash
 }
 
@@ -135,17 +199,17 @@ const (
 
 // Unshown returns the diagnostics among ds, problems of the corpus at
 // root, whose message the agent has not been shown in this context.
-func (s *State) Unshown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+func (s *Context) Unshown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
 	return s.problems(root, ds, func(r Reach) bool { return r != Shown })
 }
 
 // Unknown returns the diagnostics among ds that the agent has not been
 // told of at all, not even as part of a count.
-func (s *State) Unknown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+func (s *Context) Unknown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
 	return s.problems(root, ds, func(r Reach) bool { return r == "" })
 }
 
-func (s *State) problems(root string, ds []corpus.Diagnostic, keep func(Reach) bool) []corpus.Diagnostic {
+func (s *Context) problems(root string, ds []corpus.Diagnostic, keep func(Reach) bool) []corpus.Diagnostic {
 	var out []corpus.Diagnostic
 	for _, d := range ds {
 		if keep(s.Problems[root][Fingerprint(d)]) {
@@ -157,7 +221,7 @@ func (s *State) problems(root string, ds []corpus.Diagnostic, keep func(Reach) b
 
 // Reached records that d, a problem of the corpus at root, reached the
 // agent as far as r. It never lowers what was recorded before.
-func (s *State) Reached(root string, d corpus.Diagnostic, r Reach) {
+func (s *Context) Reached(root string, d corpus.Diagnostic, r Reach) {
 	if s.Problems == nil {
 		s.Problems = map[string]map[string]Reach{}
 	}
@@ -172,7 +236,7 @@ func (s *State) Reached(root string, d corpus.Diagnostic, r Reach) {
 
 // Forget drops the problems of the corpus at root that it no longer has,
 // so a problem that is fixed and comes back is told again.
-func (s *State) Forget(root string, current []corpus.Diagnostic) {
+func (s *Context) Forget(root string, current []corpus.Diagnostic) {
 	told := s.Problems[root]
 	if len(told) == 0 {
 		return
@@ -190,7 +254,7 @@ func (s *State) Forget(root string, current []corpus.Diagnostic) {
 
 // ReadBefore reports whether the agent received an explanation of the
 // decision in this context with content other than hash.
-func (s *State) ReadBefore(id, hash string) bool {
+func (s *Context) ReadBefore(id, hash string) bool {
 	e := s.Decisions[id].Explained
 	return e != "" && e != hash
 }
@@ -293,7 +357,7 @@ func Prune(age time.Duration) {
 }
 
 func read(path string) (*State, error) {
-	s := &State{Decisions: map[string]Seen{}}
+	s := &State{Context: Context{Decisions: map[string]Seen{}}}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -303,7 +367,7 @@ func read(path string) (*State, error) {
 	}
 	if err := json.Unmarshal(raw, s); err != nil {
 		// A corrupt state file costs only repeated notices and reads; start over.
-		return &State{Decisions: map[string]Seen{}}, nil
+		return &State{Context: Context{Decisions: map[string]Seen{}}}, nil
 	}
 	if s.Decisions == nil {
 		s.Decisions = map[string]Seen{}

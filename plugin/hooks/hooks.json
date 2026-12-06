@@ -15,6 +15,9 @@
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "SubagentStop": [
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ]
   }
 }

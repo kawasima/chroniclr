@@ -38,6 +38,18 @@ func (in *Input) filePath() string {
 	return t.NotebookPath
 }
 
+type bashInput struct {
+	Command string `json:"command"`
+}
+
+func (in *Input) bashCommand() string {
+	var b bashInput
+	if json.Unmarshal(in.ToolInput, &b) != nil {
+		return ""
+	}
+	return b.Command
+}
+
 type bashResponse struct {
 	Stdout      string `json:"stdout"`
 	Interrupted bool   `json:"interrupted"`

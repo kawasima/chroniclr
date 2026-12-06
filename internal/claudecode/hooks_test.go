@@ -393,7 +393,6 @@ func TestHooksStayQuietWhereTheyDoNotApply(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "Other.java")
 	cases := map[string]map[string]any{
 		"outside repository": {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": map[string]any{"file_path": outside}},
-		"subagent":           {"hook_event_name": "PreToolUse", "tool_name": "Edit", "agent_id": "a1", "tool_input": map[string]any{"file_path": filepath.Join(root, "src/ast/N.java")}},
 		"corpus file":        {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": map[string]any{"file_path": filepath.Join(root, ".chroniclr/decisions/x.yaml")}},
 	}
 	for name, f := range cases {
@@ -578,7 +577,7 @@ func TestAcceptanceSummaryPhrasesMatchHookOutput(t *testing.T) {
 		t.Fatal("no counted phrases found in summarize.sh")
 	}
 	root := fixture(t)
-	outputs := edit(t, root, "src/ast/Node.java").HookSpecificOutput.PermissionDecisionReason + "\n" + StopChecklist
+	outputs := edit(t, root, "src/ast/Node.java").HookSpecificOutput.PermissionDecisionReason + "\n" + StopChecklist + "\n" + ShellChangeHeading
 	for _, p := range phrases {
 		if !strings.Contains(outputs, p[1]) {
 			t.Errorf("summarize.sh counts %q, which no hook output contains", p[1])
