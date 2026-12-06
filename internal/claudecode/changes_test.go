@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/render"
 )
 
 // gitFixture is fixture in a Git repository with src/ast/Node.java and
@@ -179,6 +180,9 @@ func TestStopAcceptsWhatASubagentReadInTheTurn(t *testing.T) {
 	}
 }
 
+// rooted is how an agent in cwd reaches the corpus at root.
+func rooted(cwd, root string) render.Invocation { return render.NewInvocation(cwd, root, true) }
+
 // preShell fires PreToolUse for a Bash command.
 func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
 	f := map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": map[string]any{"command": command}}
@@ -218,7 +222,7 @@ func TestARepositoryNamedInACommandIsWatchedFromThatCommand(t *testing.T) {
 	preShell(t, here, nil, cmd)
 	write(t, there, "src/ast/Node.java", "class Rewritten {}\n")
 	ctx := shell(t, here, nil, cmd, "")
-	if !strings.Contains(ctx, ShellChangeHeading) || !strings.Contains(ctx, "--root "+there+" explain <ID>") {
+	if !strings.Contains(ctx, ShellChangeHeading) || !strings.Contains(ctx, rooted(here, there).Cmd("explain", "<ID>")) {
 		t.Fatalf("change in the other repository not told with its corpus:\n%s", ctx)
 	}
 	// The same command named the file, so it was told as read too.
@@ -252,7 +256,7 @@ func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
 			t.Fatalf("each corpus needs its own explain command:\n%s", ctx)
 		}
 	}
-	if !strings.Contains(ctx, "--root "+there+" explain <ID>") || !strings.Contains(ctx, "(changed: "+filepath.ToSlash(filepath.Join(there, "src/ast/Node.java"))+")") ||
+	if !strings.Contains(ctx, rooted(here, there).Cmd("explain", "<ID>")) || !strings.Contains(ctx, "(changed: "+filepath.ToSlash(filepath.Join(there, "src/ast/Node.java"))+")") ||
 		!strings.Contains(ctx, "(changed: src/ast/Node.java)") {
 		t.Fatalf("commands or files do not reach their corpus:\n%s", ctx)
 	}
@@ -336,7 +340,7 @@ func TestManyUnreadDecisionsAreCountedWithTheirCorpusCommand(t *testing.T) {
 		write(t, there, fmt.Sprintf("src/hot/F%d.java", i), "x")
 	}
 	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, "and 5 more: `chroniclr --root "+there+" resolve --path <file>`") {
+	if !strings.Contains(ctx, "and 5 more: `"+rooted(here, there).Cmd("resolve", "--path", "<file>")+"`") {
 		t.Fatalf("rest not reachable:\n%s", ctx)
 	}
 }
