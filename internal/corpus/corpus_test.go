@@ -164,14 +164,28 @@ func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
 	}
 }
 
-func TestLoadFailsOnAFileWhereRecordsBelong(t *testing.T) {
+func TestAFileWhereRecordsBelongIsAnUnreadableKind(t *testing.T) {
 	t.Parallel()
 	// Windows reports a file read as a directory as missing, which read as
-	// a corpus with no records of that kind.
+	// a corpus with no records of that kind. The kind is unknown instead,
+	// as a file that cannot be read is, and the rest loads.
 	root := newRoot(t)
-	os.WriteFile(filepath.Join(root, DirName, "reframings"), []byte("x"), 0o644)
-	if _, err := Load(root); err == nil {
-		t.Fatal("loaded a corpus whose reframings are a file")
+	os.WriteFile(filepath.Join(root, DirName, "withdrawals"), []byte("x"), 0o644)
+	c, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := c.Unreadable(decision.KindWithdrawal); len(u) != 1 || !strings.Contains(u[0].Message, ".chroniclr/withdrawals could not be read") {
+		t.Errorf("unreadable withdrawals: %+v", u)
+	}
+	// Any ID may be among decisions that could not be listed.
+	root = newRoot(t)
+	os.WriteFile(filepath.Join(root, DirName, "decisions"), []byte("x"), 0o644)
+	if c, err = Load(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Lookup("D-00"); err == nil || !strings.Contains(err.Error(), "may exist but could not be read") {
+		t.Errorf("Lookup among unlisted decisions: %v", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kawasima/chroniclr"
+	"github.com/kawasima/chroniclr/internal/decision"
 )
 
 // plugin makes a plugin directory whose manifest is manifest ("": none)
@@ -54,18 +56,55 @@ func TestReleaseNotice(t *testing.T) {
 	}
 }
 
-// A session whose start fails is still told that the releases differ.
-func TestAFailedStartStillTellsTheRelease(t *testing.T) {
+// A hook that fails says so to the agent and the person, and what it
+// decided before failing still goes out: the release notice of a session
+// whose state cannot be kept, and a refusal decided before the state could
+// be saved.
+func TestAHookThatFailsSaysSoAndKeepsWhatItDecided(t *testing.T) {
 	plugin(t, `{"version":"0.0.1"}`)
-	root := t.TempDir()
-	// A file where the directory of decisions belongs: the records cannot
-	// be loaded.
-	os.Mkdir(filepath.Join(root, ".chroniclr"), 0o755)
-	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions"), nil, 0o644)
-	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
-	if ctx := o.HookSpecificOutput.AdditionalContext; !strings.Contains(ctx, "version 0.0.1") || !strings.Contains(ctx, "could not start") {
-		t.Errorf("not told: %q", ctx)
+	notADir := filepath.Join(t.TempDir(), "state")
+	os.WriteFile(notADir, nil, 0o644)
+	t.Setenv("CHRONICLR_STATE_DIR", notADir)
+	o := failing(t, t.TempDir(), map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	if ctx := o.HookSpecificOutput.AdditionalContext; !strings.Contains(ctx, "version 0.0.1") || !strings.Contains(ctx, "could not finish its SessionStart hook") {
+		t.Errorf("start: %q", ctx)
 	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // a read-only directory is what makes saving fail here
+	}
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	state := t.TempDir()
+	t.Setenv("CHRONICLR_STATE_DIR", state)
+	root := repo(t)
+	mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "src/ast/**"))
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	os.Chmod(state, 0o500)
+	defer os.Chmod(state, 0o700)
+	o = failing(t, root, map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src/ast/Node.java")}})
+	if o.HookSpecificOutput.PermissionDecision != "deny" || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "could not finish its PreToolUse hook") {
+		t.Errorf("edit: %+v", o.HookSpecificOutput)
+	}
+}
+
+// failing fires a hook that is to fail, and returns what it printed.
+func failing(t *testing.T, root string, fields map[string]any) hookOut {
+	t.Helper()
+	in := map[string]any{"session_id": sessionID(t), "cwd": root}
+	for k, v := range fields {
+		in[k] = v
+	}
+	raw, _ := json.Marshal(in)
+	var out bytes.Buffer
+	if err := Handle(bytes.NewReader(raw), &out); err == nil {
+		t.Fatalf("the hook did not fail: %s", out.String())
+	}
+	var o hookOut
+	if err := json.Unmarshal(out.Bytes(), &o); err != nil {
+		t.Fatalf("hook printed no valid JSON: %q", out.String())
+	}
+	return o
 }
 
 func hooksJSON(t *testing.T) map[string][]struct {

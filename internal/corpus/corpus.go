@@ -113,9 +113,18 @@ func loadKind[T any, PT interface {
 	*T
 	Record
 }](c *Corpus, k decision.Kind, into map[string]PT) error {
-	paths, err := recordFiles(filepath.Join(c.Root, DirName, KindDir(k)))
+	dir := filepath.Join(c.Root, DirName, KindDir(k))
+	paths, err := recordFiles(dir)
 	if err != nil {
-		return err
+		// Every record of the kind is then unknown: a problem like a file
+		// that cannot be read, which every reader already handles, not a
+		// failure that leaves the reader with no corpus to check against.
+		rel := filepath.ToSlash(filepath.Join(DirName, KindDir(k)))
+		c.loadProblems = append(c.loadProblems, Diagnostic{Severity: SeverityError, Code: "unreadable", Path: dir,
+			Violations: []string{key("unreadable", rel)},
+			Message:    fmt.Sprintf("%s could not be read, so none of its records are known: %v", rel, err),
+			kind:       k, cause: err})
+		return nil
 	}
 	type result struct {
 		path string
@@ -251,7 +260,8 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 	// prefix is only unique if it is unique among both.
 	var unreadable []Diagnostic
 	for _, d := range c.Unreadable(decision.KindDecision) {
-		if strings.HasPrefix(d.Subjects[0], ref) {
+		// A directory that could not be read may hold any ID.
+		if len(d.Subjects) == 0 || strings.HasPrefix(d.Subjects[0], ref) {
 			unreadable = append(unreadable, d)
 		}
 	}
@@ -260,6 +270,9 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 		return found[0], nil
 	case len(found) == 0 && len(unreadable) == 1:
 		d := unreadable[0]
+		if len(d.Subjects) == 0 {
+			return nil, fmt.Errorf("decision %s may exist but could not be read: %w", ref, d.cause)
+		}
 		return nil, fmt.Errorf("decision %s exists but could not be read: %w", d.Subjects[0], d.cause)
 	case len(found) == 0:
 		return nil, fmt.Errorf("decision %s not found", ref)

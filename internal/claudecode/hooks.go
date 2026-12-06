@@ -41,10 +41,41 @@ func Handle(in io.Reader, out io.Writer) error {
 	}
 	h := &handler{input: &input}
 	result, err := h.dispatch()
-	if err != nil || result == nil {
-		return err
+	if err != nil {
+		result = withFailure(result, input.HookEventName, err)
 	}
-	return json.NewEncoder(out).Encode(result)
+	if result != nil {
+		if werr := json.NewEncoder(out).Encode(result); werr != nil {
+			return werr
+		}
+	}
+	return err
+}
+
+// contextEvents are the events whose output can add to the agent's
+// context.
+var contextEvents = map[string]bool{"SessionStart": true, "UserPromptSubmit": true, "PreToolUse": true, "PostToolUse": true, "PostToolUseFailure": true}
+
+// withFailure tells the agent and the person that a hook could not do its
+// work. A hook never stops the agent's work, but it must not let the work
+// go on as if it had been checked: what it decided before failing, such as
+// a refusal decided before the session's state could be saved, still goes
+// out, since telling something twice is safer than not at all.
+func withFailure(out *output, event string, err error) *output {
+	msg := fmt.Sprintf("Chroniclr could not finish its %s hook: %v. Decisions covering this work may not have been applied to it; tell the person you work for.", event, err)
+	if out == nil {
+		out = &output{}
+	}
+	out.SystemMessage = strings.TrimSpace(out.SystemMessage + " " + msg)
+	switch {
+	case out.HookSpecificOutput != nil && out.HookSpecificOutput.PermissionDecision != "":
+		out.HookSpecificOutput.PermissionDecisionReason += "\n\n" + msg
+	case out.HookSpecificOutput != nil:
+		out.HookSpecificOutput.AdditionalContext = strings.TrimSpace(msg + "\n\n" + out.HookSpecificOutput.AdditionalContext)
+	case contextEvents[event]:
+		out.HookSpecificOutput = &specificOutput{HookEventName: event, AdditionalContext: msg}
+	}
+	return out
 }
 
 type handler struct {
@@ -54,6 +85,8 @@ type handler struct {
 // ctx is the context of the agent the event comes from.
 func (h *handler) ctx(s *session.State) *session.Context { return s.Agent(h.input.AgentID) }
 
+// update runs fn on the session's state and saves it. Its output is
+// returned even when saving failed, with the error.
 func (h *handler) update(create bool, fn func(*session.State) *output) (*output, error) {
 	var result *output
 	err := session.Update(h.input.SessionID, create, func(s *session.State) error {
@@ -70,11 +103,7 @@ func (h *handler) dispatch() (*output, error) {
 		// Whether the releases match does not depend on the records or the
 		// session's state, and a start that failed is when it matters most.
 		out, err := h.sessionStart()
-		msg := releaseNotice()
-		if err != nil && msg != "" {
-			return tell(nil, fmt.Sprintf("%s Chroniclr could not start the session either: %v.", msg, err)), nil
-		}
-		return tell(out, msg), err
+		return tell(out, releaseNotice()), err
 	case "UserPromptSubmit":
 		// It also arrives when a background subagent reports back: work
 		// not settled stays (session.Work).

@@ -66,9 +66,10 @@ var decisionIDs = regexp.MustCompile(`D-[0-9A-Z]{12}`)
 const (
 	// brokenRecord is a record file that cannot be read when present.
 	brokenRecord = ".chroniclr/decisions/D-0000000000X1.yaml"
-	// unloadable, when present, is a file where a directory of records
-	// belongs, so that the corpus cannot be loaded.
-	unloadable = ".chroniclr/reframings"
+	// unloadable, when present, is a file where the directory of
+	// withdrawals belongs: no withdrawal is known, so neither is whether a
+	// decision found is in effect.
+	unloadable = ".chroniclr/withdrawals"
 )
 
 var modelFiles = []string{"src/ast/Node.java", "src/util/Strings.java", "src/hot0/A.java", "src/hot1/A.java", "src/hot2/A.java"}
@@ -297,7 +298,7 @@ func (m *model) incomplete() bool {
 // checks changes reads the records, and so sees them fixed.
 func (m *model) problems(agent, out string) {
 	if m.content[unloadable] != "" {
-		return // the records were not read
+		return // told with the broken file; the promise is checked for that file alone
 	}
 	if len(m.changed) > 0 && m.content[brokenRecord] == "" {
 		m.fixSeen = true
@@ -378,9 +379,6 @@ func add(m map[string]map[string]bool, k, v string) {
 
 func (m *model) shell(agent, explain string) {
 	stdout := ""
-	if m.content[unloadable] != "" {
-		explain = "" // explain fails: the records cannot be loaded
-	}
 	if explain != "" {
 		stdout = summary(m.t, m.root, explain)
 		add(m.live, agent, explain)
