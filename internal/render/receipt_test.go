@@ -239,7 +239,7 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 		t.Fatalf("summary is %d bytes", len(summary))
 	}
 	named := map[string]bool{}
-	for _, m := range regexp.MustCompile(`in full: --section (\w+)`).FindAllStringSubmatch(summary, -1) {
+	for _, m := range regexp.MustCompile(`(?:it is|they are|all of it is) in section (\w+)`).FindAllStringSubmatch(summary, -1) {
 		named[m[1]] = true
 	}
 	var restored strings.Builder
@@ -403,7 +403,7 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 		set(e, text(field))
 		summary := ExplainSummary(e, DefaultInvocation)
 		restored := summary
-		for _, m := range regexp.MustCompile(`in full: --section (\w+)`).FindAllStringSubmatch(summary, -1) {
+		for _, m := range regexp.MustCompile(`(?:it is|they are|all of it is) in section (\w+)`).FindAllStringSubmatch(summary, -1) {
 			out, _, err := ExplainSection(e, m[1], PageRef{N: 1}, DefaultInvocation)
 			if err != nil {
 				t.Fatal(err)
@@ -436,7 +436,7 @@ func TestSummaryNeverCutsText(t *testing.T) {
 	if cut := regexp.MustCompile(`\S…`).FindString(out); cut != "" {
 		t.Errorf("text cut at %q:\n%s", cut, out)
 	}
-	if !strings.Contains(out, "Rationale: left out for space; in full: --section context.") {
+	if !strings.Contains(out, "Rationale: left out for space; it is in section context.") {
 		t.Errorf("the rationale is not named:\n%s", out)
 	}
 }
@@ -474,7 +474,7 @@ func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(out, "Rationale: left out for space; in full: --section context.") {
+	if !strings.Contains(out, "Rationale: left out for space; it is in section context.") {
 		t.Error("the rationale is not named")
 	}
 }
