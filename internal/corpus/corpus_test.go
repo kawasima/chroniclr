@@ -164,6 +164,17 @@ func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
 	}
 }
 
+func TestLoadFailsOnAFileWhereRecordsBelong(t *testing.T) {
+	t.Parallel()
+	// Windows reports a file read as a directory as missing, which read as
+	// a corpus with no records of that kind.
+	root := newRoot(t)
+	os.WriteFile(filepath.Join(root, DirName, "reframings"), []byte("x"), 0o644)
+	if _, err := Load(root); err == nil {
+		t.Fatal("loaded a corpus whose reframings are a file")
+	}
+}
+
 func TestMatchScope(t *testing.T) {
 	t.Parallel()
 	s := decision.Scope{Include: []string{"src/**"}, Exclude: []string{"src/internal/**"}}
