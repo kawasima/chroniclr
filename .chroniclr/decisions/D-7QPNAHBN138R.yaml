@@ -1,6 +1,6 @@
-id: D-WTW7Z155TF01
+id: D-7QPNAHBN138R
 question: Q-WXB3X2Z42W1Q
-statement: Keep what each agent received in a context of its own, the main agent's and one per subagent ID, forgotten at SubagentStop; record what a hook tells, SessionStart included, in the context of the agent it is told to; at the end of a turn, count a decision as read if the main context holds it or any agent received it since the changes were last settled and has not lost it since. A context keeps the last 8 versions it received of each decision, and a context reset forgets only the context it was reported for.
+statement: Keep what each agent received in a context of its own, the main agent's and one per subagent ID, forgotten at SubagentStop; record what a hook tells, SessionStart included, in the context of the agent it is told to; at the end of a turn, count a decision as read if a context that still exists holds it, or an agent that has ended received it since the changes of that tree were last settled. A context keeps the last 8 versions it received of each decision, and a context reset forgets only the context it was reported for.
 rationale: 'A subagent does not see what the main agent read, so its edits are gated by its own reading. A change made through a shell command cannot be traced to the context that made it, so the end of a turn asks only whether anyone working in it read the decision. A main-agent compaction loses what it read, so its reading in the turn stops counting. Two working trees of one repository can hold different versions of a decision, so a context keeps more than the last one, but not without bound: a session state is rewritten by every hook.'
 force: precedent
 scope:
@@ -9,7 +9,7 @@ scope:
   - internal/claudecode/hooks.go
 options:
 - id: O1
-  text: A context per agent, and readings since the changes were last settled counted at the end of a turn
+  text: A context per agent; at the end of a turn, readings held by a context or received since the tree was last settled count
   chosen: true
 - id: O2
   text: Ignore subagents and hold the main agent responsible at the end of the turn
@@ -81,7 +81,7 @@ relations:
 - type: refines
   target: D-WRCDVC3FAT37
 recorded:
-  at: '2026-12-06T08:03:50Z'
+  at: '2026-12-06T08:22:35Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: 38cfc55a4b5d85838222775f018cee0748337e3c
+  baseCommit: d2d55682ee40d3a913e3bdc7d0f374d661f7eb42

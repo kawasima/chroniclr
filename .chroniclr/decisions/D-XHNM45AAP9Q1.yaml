@@ -1,16 +1,16 @@
-id: D-6H36KZ2BR7BY
+id: D-XHNM45AAP9Q1
 question: Q-E78E1ADY1DKG
 statement: 'Find changes from the Git working tree between observations held by the session''s work, not by a turn or a command: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, else by a hash of its content; a file that cannot be examined fails the observation. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
-rationale: 'What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the work, not around each command, do not depend on knowing which command or agent made a change. Metadata with the change time is the stat data Git itself relies on for tracked files: it finds what Git would find without reading any file, and misses only a change that leaves size, times and mode as they were, which takes a program setting the times back on purpose. A file that could not be examined is not a state of the file: recording it as one would make two different contents look the same.'
+rationale: 'What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the work, not around each command, do not depend on knowing which command or agent made a change. Metadata with the change time follows the stat data Git uses as a cue, as a cheap best effort without reading any file: it misses a change that leaves size, times and mode as they were, which takes a program setting the times back. It is not as strong as Git''s own check, which also reads a file when its stat data cannot be trusted. A file that could not be examined is not a state of the file: recording it as one would make two different contents look the same.'
 force: precedent
 scope:
   include:
   - internal/worktree/**
   - internal/session/state.go
-context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The first review of PR #10 separated two properties that an earlier draft of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give. It also found that metadata without the change time misses rewrites that keep size and modification time; hashing every dirty file instead made the first observation of each turn read every untracked file. The second review found that files that could not be read were recorded as a state, and pointed out that Claude Code now reports the files a Bash command changed. The third review found that the decision claimed no program could set a file''s change time back, which NTFS allows, and asked that the guarantee be stated as best effort.'
+context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The first review of PR #10 separated two properties that an earlier draft of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give. It also found that metadata without the change time misses rewrites that keep size and modification time; hashing every dirty file instead made the first observation of each turn read every untracked file. The second review found that files that could not be read were recorded as a state, and pointed out that Claude Code now reports the files a Bash command changed. The third review found that the decision claimed no program could set a file''s change time back, which NTFS allows, and asked that the guarantee be stated as best effort. The fourth review pointed out that using the same kind of stat data does not make the check as strong as Git''s.'
 criteria:
 - id: K1
-  text: 'A change is found whatever made it: an edit tool, a shell command, a script that chooses its files at run time, or a subagent, as far as the file''s stat data shows it, no worse than Git''s own check'
+  text: 'A change is found whatever made it: an edit tool, a shell command, a script that chooses its files at run time, or a subagent, as far as the file''s stat data shows it'
   priority: must
 - id: K2
   text: Works with parallel tool calls and with background work, as far as some hook observes the working tree after the work changed it
@@ -104,7 +104,7 @@ arguments:
 - option: O1
   criterion: K1
   stance: con
-  text: A program that sets the times back after writing hides its change, as it would from Git.
+  text: A program that sets the times back after writing hides its change.
   claims:
   - C7
   - C10
@@ -199,7 +199,7 @@ claims:
     recordedBy: agent:claude-code
     extraction: summary
 - id: C10
-  text: Git decides whether a tracked file may have changed from the stat data it cached in the index, such as change and modification times, size and mode, and reads the file only when they differ.
+  text: Git decides whether a tracked file may have changed from the stat data it cached in the index, such as change and modification times, size and mode, and also reads the file when that data cannot be trusted, as for a file changed in the same second the index was written.
   kind: fact
   status: unverified
   provenance:
@@ -219,7 +219,7 @@ consequences:
   - A change someone else makes to the working tree during the turn counts as the turn's.
   - A background shell command that changes files between turns, with no hook in between, is taken for the user's edit.
   - Ignored files are not seen.
-  - A change that leaves size, times and mode as they were, made by setting the times back on purpose, is not seen, as Git would not see it.
+  - A change that leaves size, times and mode as they were, made by setting the times back, is not seen.
 reconsiderWhen:
 - text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
   claims:
@@ -231,7 +231,7 @@ reconsiderWhen:
   claims:
   - C4
 recorded:
-  at: '2026-12-06T08:03:12Z'
+  at: '2026-12-06T08:22:35Z'
   by: agent:claude-code
   session: 93e0646c-38f9-4111-893b-4e1143c38935
-  baseCommit: 38cfc55a4b5d85838222775f018cee0748337e3c
+  baseCommit: d2d55682ee40d3a913e3bdc7d0f374d661f7eb42
