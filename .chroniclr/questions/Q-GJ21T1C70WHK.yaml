@@ -1,0 +1,8 @@
+id: Q-GJ21T1C70WHK
+text: How are the promises the hooks make about changes and notices tested?
+background: 'Four reviews of PR #10 each found new instances of the same kinds of defect after the previous instances were fixed with one test each.'
+recorded:
+  at: '2026-12-06T08:36:41Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 3c43775d37c3ee4605b95fa11b4a7ae0bd092d0d
