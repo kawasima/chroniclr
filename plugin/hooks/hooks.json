@@ -8,12 +8,18 @@
       { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ],
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+      { "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ],
     "PostToolUse": [
-      { "matcher": "Read|Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+      { "matcher": "Read|Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ],
     "Stop": [
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "SubagentStop": [
       { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ]
   }

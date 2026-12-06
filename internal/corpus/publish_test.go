@@ -22,6 +22,7 @@ func answer(c *Corpus, id string) (Record, error) {
 
 // Review P2-6: concurrent writers cannot both answer the same question.
 func TestConcurrentPublishGivesOneAnswerPerQuestion(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	var wg sync.WaitGroup
@@ -52,6 +53,7 @@ func TestConcurrentPublishGivesOneAnswerPerQuestion(t *testing.T) {
 }
 
 func TestPublishRefusesNewInconsistencyButNotOldOnes(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	// An existing problem, e.g. from a merge, must not block unrelated work.
 	mustCreate(t, root, successor("D-0000000000A1", "D-0000000000Z9"))
@@ -83,6 +85,7 @@ func answerTo(id, q string) *decision.Decision {
 // Review P2-1 (second round): a record that shrinks an inconsistency left by
 // a merge is a repair and is accepted; one that enlarges it is not.
 func TestPublishAcceptsRepairsThatShrinkAnInconsistency(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	for _, id := range []string{"D-0000000000D1", "D-0000000000D2", "D-0000000000D3"} {
@@ -120,6 +123,7 @@ func TestPublishAcceptsRepairsThatShrinkAnInconsistency(t *testing.T) {
 }
 
 func TestPublishAcceptsPartialMergeOfAFork(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000D0", "src/**"))
 	for _, id := range []string{"D-0000000000F1", "D-0000000000F2", "D-0000000000F3"} {
@@ -140,6 +144,7 @@ func TestPublishAcceptsPartialMergeOfAFork(t *testing.T) {
 }
 
 func TestCurrentSuccessorsOfALongHistory(t *testing.T) {
+	t.Parallel()
 	c := &Corpus{Decisions: map[string]*decision.Decision{}, Questions: map[string]*decision.Question{},
 		Withdrawals: map[string]*decision.Withdrawal{}, Annotations: map[string]*decision.Annotation{}, Reframings: map[string]*decision.Reframing{}}
 	prev := ""
@@ -166,6 +171,7 @@ func TestCurrentSuccessorsOfALongHistory(t *testing.T) {
 // cannot be read (here: an unfinished merge), a second answer would pass
 // the check and leave two answers once the file is fixed.
 func TestPublishRefusesWhileTheCorpusCannotBeReadWhole(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	first := sampleDecision("D-0000000000D1", "src/**")
@@ -187,6 +193,7 @@ func TestPublishRefusesWhileTheCorpusCannotBeReadWhole(t *testing.T) {
 }
 
 func TestLookupCountsDecisionsThatCouldNotBeRead(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	os.WriteFile(filepath.Join(root, DirName, "decisions", "D-0000000000A2.yaml"), []byte("id: [\n"), 0o644)
@@ -208,6 +215,7 @@ func TestLookupCountsDecisionsThatCouldNotBeRead(t *testing.T) {
 // A message is one readable line however many records a problem binds;
 // Subjects, and so the violation's size, keep them all.
 func TestDiagnosticMessagesNameABoundedNumberOfRecords(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	for i := range 40 { // as left by merging many branches

@@ -38,7 +38,7 @@ func TestExplainedIsTiedToContent(t *testing.T) {
 	if !s.Explained("D-1", "h1") || s.Explained("D-1", "h2") {
 		t.Fatal("explained state does not follow the content hash")
 	}
-	Update("s1", true, func(s *State) error { s.NextEpoch(); return nil })
+	Update("s1", true, func(s *State) error { s.NextEpoch(""); return nil })
 	if s := load(t, "s1"); s.Notified("D-1", "h1") || s.Epoch != 1 {
 		t.Fatal("epoch reset did not forget deliveries")
 	}
@@ -84,7 +84,7 @@ func TestProblemsAreToldByContent(t *testing.T) {
 	if got := s.Unshown("/r", []corpus.Diagnostic{ab}); len(got) != 1 {
 		t.Fatal("Unshown marked something")
 	}
-	s.NextEpoch()
+	s.NextEpoch("")
 	if got := s.Unshown("/r", []corpus.Diagnostic{ac}); len(got) != 1 {
 		t.Fatal("problem not told again after a context reset")
 	}
@@ -192,5 +192,60 @@ func TestRejectsUnsafeSessionID(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil.json")); err == nil {
 		t.Fatal("wrote outside the state directory")
+	}
+}
+
+// Review of PR #10, second round: reading one version of a decision does
+// not make the agent forget another, as two working trees of one
+// repository can hold.
+func TestReadingOneVersionKeepsAnother(t *testing.T) {
+	s := &State{Context: Context{Decisions: map[string]Seen{}}}
+	s.ReceiveIn("", "D-1", "h1")
+	s.ReceiveIn("", "D-1", "h2")
+	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedByAnyone("", "D-1", "h1") || s.ReadBefore("D-1", "h1") {
+		t.Fatalf("%+v", s.Decisions["D-1"])
+	}
+	if !s.ReadBefore("D-1", "h3") {
+		t.Fatal("a version not read is not told as changed since read")
+	}
+}
+
+// Review of PR #10, third and fourth rounds: what an agent that has ended
+// read and was told counts for a tree until its changes are settled, and
+// only for that tree: settling one tree keeps what concerns another.
+func TestSettlingATreeDropsOnlyWhatConcernsIt(t *testing.T) {
+	s := &State{Work: Work{Trees: map[string]*Tree{
+		"a": {Met: true, Changed: map[string]bool{"x": true}},
+		"b": {Met: true, Changed: map[string]bool{"y": true}},
+	}}}
+	s.ReceiveIn("sub", "D-1", "h")
+	s.Work.TellOf("a", "", "D-2", "h")
+	s.Work.TellOf("b", "", "D-2", "h")
+	s.EndAgent("sub")
+	if !s.ExplainedByAnyone("a", "D-1", "h") {
+		t.Fatal("what an ended agent read before settling did not count")
+	}
+	s.Work.Settle("a")
+	if s.ExplainedByAnyone("a", "D-1", "h") || s.Work.ToldOf("a", "", "D-2", "h") || len(s.Work.Changed("a")) != 0 {
+		t.Fatal("what concerned the settled tree still counts")
+	}
+	if !s.ExplainedByAnyone("b", "D-1", "h") || !s.Work.ToldOf("b", "", "D-2", "h") || len(s.Work.Changed("b")) != 1 {
+		t.Fatal("settling one tree dropped what concerns another")
+	}
+}
+
+// Review of PR #10, fourth round: a new turn records every tree again,
+// with or without changes, since work in it may still be going on; a tree
+// that is not recorded is not observed and keeps its changes.
+func TestANewTurnKeepsEveryTree(t *testing.T) {
+	clean := t.TempDir() // outside Git: recorded with nothing to compare
+	w := Work{Trees: map[string]*Tree{clean: {Met: true}}}
+	w.Restart()
+	if tree := w.Trees[clean]; tree == nil || !tree.Met {
+		t.Fatal("a tree without changes stopped being watched")
+	}
+	w.Trees["kept"] = &Tree{Changed: map[string]bool{"x": true}} // as left by a failed record
+	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
+		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
 	}
 }

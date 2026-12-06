@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/corpustest"
 	"github.com/kawasima/chroniclr/internal/decision"
 )
 
@@ -16,9 +17,7 @@ var rec = decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent:claude-code"}
 
 func mustCreate(t *testing.T, root, id string, v corpus.Record) {
 	t.Helper()
-	if _, err := corpus.Create(root, id, v); err != nil {
-		t.Fatal(err)
-	}
+	corpustest.Write(t, root, id, v)
 }
 
 func newDecision(id, statement string) *decision.Decision {
@@ -78,6 +77,7 @@ func review(ch *Challenge, id string) ClaimReview {
 // Review P2-4: every claim is listed with what to weigh, including a
 // confirmed statement made by a person and summarized by an agent.
 func TestChallengeReviewsEveryClaim(t *testing.T) {
+	t.Parallel()
 	ch, err := ChallengeDecision(fixture(t), "D-0000000000D1")
 	if err != nil {
 		t.Fatal(err)
@@ -115,6 +115,7 @@ func TestChallengeReviewsEveryClaim(t *testing.T) {
 
 // Review P2-3.
 func TestChallengeFindsBroaderQuestionsPastRelatedLinks(t *testing.T) {
+	t.Parallel()
 	ch, err := ChallengeDecision(fixture(t), "D-0000000000D1")
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +133,7 @@ func TestChallengeFindsBroaderQuestionsPastRelatedLinks(t *testing.T) {
 }
 
 func TestClaimNotesFlagUnpinnedMutableSources(t *testing.T) {
+	t.Parallel()
 	cl := decision.Claim{Kind: "fact", Status: "confirmed",
 		Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: "code:src/A.java"}}
 	notes := strings.Join(ClaimNotes(cl, corpus.Verdicts{Statuses: []string{"confirmed"}}), "; ")
@@ -143,6 +145,7 @@ func TestClaimNotesFlagUnpinnedMutableSources(t *testing.T) {
 // Review P2-4 (second round): a problem in a record a query was built from
 // is shown with the result, not only with that record.
 func TestQuestionCycleIsShownWithTheDecision(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.Mkdir(filepath.Join(root, corpus.DirName), 0o755)
 	for _, q := range []string{"Q-0000000000Q1", "Q-0000000000Q2", "Q-0000000000Q3"} {

@@ -1,0 +1,8 @@
+id: Q-EZS6HVTW63FW
+text: Which turn do changes belong to when work goes on after the turn that started it ended?
+background: Claude Code submits a prompt when a background subagent reports back, so the hooks see a new turn start while changes made after the last one ended have not been checked at any turn's end.
+recorded:
+  at: '2026-12-06T07:08:19Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: fb30a6873b657cca2cb43cf9bb5651444d811ce4

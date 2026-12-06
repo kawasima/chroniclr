@@ -1,0 +1,15 @@
+id: A-M764P7TFCPKA
+target:
+  decision: D-WRCDVC3FAT37
+text: A list in a notice is now delivered only together with what the reader is to do with it, such as the explain command; before, a list could fit while its instructions did not, and its items were recorded as notified without the command that acts on them.
+provenance:
+  source: code:internal/claudecode/hooks.go notice.list
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:3c22106
+recorded:
+  at: '2026-12-06T06:17:11Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 3c221064c2a09d2a9bd390c49429a8a56355386a

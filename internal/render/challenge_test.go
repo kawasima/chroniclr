@@ -11,6 +11,7 @@ import (
 
 // Review P2-4: annotations in a challenge show where they came from.
 func TestChallengeShowsAnnotationProvenance(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep.", "")
 	ch := &query.Challenge{Decision: e.Decision, Status: e.Status, Annotations: []*decision.Annotation{{
 		ID: "A-0000000000A1", Target: decision.Target{Decision: e.Decision.ID}, Text: "Found later.",
@@ -29,6 +30,7 @@ func TestChallengeShowsAnnotationProvenance(t *testing.T) {
 // Review P3-1 (second round): a long challenge is paged, and every part of
 // it, down to the last annotation, can be read.
 func TestLongChallengeIsPaged(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep.", "")
 	ch := &query.Challenge{Decision: e.Decision, Status: e.Status}
 	long := strings.Repeat("A long claim text. ", 200)

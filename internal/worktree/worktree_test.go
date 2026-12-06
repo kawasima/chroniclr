@@ -1,0 +1,249 @@
+package worktree
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func run(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	// No maintenance in the background: a fixture is copied while it runs.
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+		"-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func put(t *testing.T, path, text string) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// repo is a working tree with sub/a, sub/b and other committed. It is made
+// once and copied: Git would take three processes per test.
+func repo(t *testing.T) string {
+	t.Helper()
+	template.once.Do(func() {
+		dir, err := os.MkdirTemp("", "worktree-fixture-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		template.dir = dir
+		put(t, filepath.Join(dir, "sub", "a"), "a\n")
+		put(t, filepath.Join(dir, "sub", "b"), "b\n")
+		put(t, filepath.Join(dir, "other"), "o\n")
+		run(t, dir, "init", "-q", "--template=")
+		run(t, dir, "add", ".")
+		run(t, dir, "commit", "-qm", "init")
+	})
+	top, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.CopyFS(top, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
+	return top
+}
+
+var template struct {
+	once sync.Once
+	dir  string
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if template.dir != "" {
+		os.RemoveAll(template.dir)
+	}
+	os.Exit(code)
+}
+
+func since(t *testing.T, dir string, before *Snapshot) ([]string, *Snapshot) {
+	t.Helper()
+	changed, now, err := Since(dir, before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return changed, now
+}
+
+func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	sub := filepath.Join(top, "sub")
+	put(t, filepath.Join(sub, "dirty"), "untracked before\n")
+	before, err := Take(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, _ := since(t, sub, before); len(changed) != 0 {
+		t.Fatalf("nothing changed, got %v", changed)
+	}
+	put(t, filepath.Join(sub, "a"), "changed\n")
+	os.Remove(filepath.Join(sub, "b"))
+	put(t, filepath.Join(sub, "new"), "n\n")
+	put(t, filepath.Join(top, "other"), "outside sub\n")
+	changed, now := since(t, sub, before)
+	want := []string{"sub/a", "sub/b", "sub/new"}
+	if !slices.Equal(changed, want) {
+		t.Fatalf("got %v, want %v", changed, want)
+	}
+	// A file dirty before the turn that changes again is seen; one that
+	// stays as it was is not.
+	put(t, filepath.Join(sub, "dirty"), "changed again\n")
+	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"sub/dirty"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+func TestSinceSeesCommitsAndResets(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	before, _ := Take(top)
+	put(t, filepath.Join(top, "sub", "a"), "committed\n")
+	run(t, top, "commit", "-qam", "c")
+	changed, after := since(t, top, before)
+	if !slices.Equal(changed, []string{"sub/a"}) {
+		t.Fatalf("commit: got %v", changed)
+	}
+	// A commit that no longer exists is compared as an empty tree.
+	run(t, top, "reset", "-q", "--hard", "HEAD~1")
+	after.Head = "0123456789012345678901234567890123456789"
+	if changed, _ := since(t, top, after); len(changed) != 3 {
+		t.Fatalf("lost commit: got %v", changed)
+	}
+}
+
+func TestTakeBeforeTheFirstCommit(t *testing.T) {
+	t.Parallel()
+	// Review of PR #10, fifth round: the first commit is compared with no
+	// commit at all, whatever the repository's object format.
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			top, _ := filepath.EvalSymlinks(t.TempDir())
+			run(t, top, "init", "-q", "--template=", "--object-format="+format)
+			put(t, filepath.Join(top, "with space"), "x\n")
+			s, err := Take(top)
+			if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
+				t.Fatalf("initial: %+v %v", s, err)
+			}
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "first")
+			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "with space" {
+				t.Fatalf("after the first commit: %v %v", changed, err)
+			}
+		})
+	}
+}
+
+// A file in conflict is recorded. The conflict is written into the index
+// as a merge leaves it, without merging.
+func TestTakeWithAConflict(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "with space"), "<<<<<<< ours\n")
+	cmd := exec.Command("git", "-C", top, "update-index", "--index-info")
+	cmd.Stdin = strings.NewReader("100644 " + blobA + " 1\twith space\n100644 " + blobA + " 2\twith space\n100644 " + blobA + " 3\twith space\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if s, err := Take(top); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
+		t.Fatalf("conflict not recorded: %+v %v", s, err)
+	}
+}
+
+// blobA is the blob of sub/a in repo, so it exists in the object store.
+const blobA = "78981922613b2afb6025042ff6bd878ac1994e85"
+
+func TestTakeOutsideGit(t *testing.T) {
+	t.Parallel()
+	if _, err := Take(t.TempDir()); err != ErrNotGit {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// Review of PR #10, P2-1: a dirty file rewritten with the same size and
+// times is seen.
+func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	path := filepath.Join(top, "sub", "a")
+	put(t, path, "one\n")
+	fi, _ := os.Stat(path)
+	before, _ := Take(top)
+	put(t, path, "two\n")
+	os.Chtimes(path, fi.ModTime(), fi.ModTime())
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// Where the file system keeps a change time, files are not read: a large
+// untracked file costs nothing to record.
+func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	path := filepath.Join(top, "unreadable")
+	put(t, path, "x")
+	os.Chmod(path, 0)
+	defer os.Chmod(path, 0o644)
+	if m, _ := metadata(path, mustStat(t, path)); m == "" {
+		t.Skip("no change time on this file system")
+	}
+	s, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := s.Dirty["unreadable"]
+	if f.Meta == "" || f.Sum != "" {
+		t.Fatalf("file was read: %+v", f)
+	}
+}
+
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+// Whether Git can be used is told by how it failed, not by its message,
+// which follows the locale.
+func TestOutsideGitWhateverTheLocale(t *testing.T) {
+	t.Setenv("LC_ALL", "ja_JP.UTF-8")
+	t.Setenv("LANGUAGE", "ja")
+	if _, err := Take(t.TempDir()); err != ErrNotGit {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A file that could not be examined was not observed: it is an error, not
+// a state that two different contents would share.
+func TestAFileThatCannotBeExaminedIsNotObserved(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not stop this user")
+	}
+	top := repo(t)
+	put(t, filepath.Join(top, "locked", "f"), "x")
+	os.Chmod(filepath.Join(top, "locked"), 0)
+	defer os.Chmod(filepath.Join(top, "locked"), 0o755)
+	s := &Snapshot{Top: top}
+	if _, err := s.file("locked/f"); err == nil {
+		t.Fatal("a file that could not be examined was observed")
+	}
+	if f, err := s.file("gone"); err != nil || f.Sum != "absent" {
+		t.Fatalf("a missing file is a state: %+v %v", f, err)
+	}
+}

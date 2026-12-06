@@ -9,14 +9,47 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/claudecode"
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/corpustest"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 )
+
+// TestMain keeps hook state in one directory for the package; each test
+// names sessions of its own (sessionID), so tests run in parallel.
+func TestMain(m *testing.M) {
+	state, err := os.MkdirTemp("", "chroniclr-state-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("CHRONICLR_STATE_DIR", state)
+	code := m.Run()
+	os.RemoveAll(state)
+	os.Exit(code)
+}
+
+var (
+	sessions   sync.Map // test and name to session ID
+	sessionSeq atomic.Int64
+)
+
+// sessionID is the session of test t named name, its own even when the test
+// runs again in the same process.
+func sessionID(t *testing.T, name string) string {
+	type key struct {
+		t    *testing.T
+		name string
+	}
+	id, _ := sessions.LoadOrStore(key{t, name}, fmt.Sprintf("%d-%s", sessionSeq.Add(1),
+		regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(t.Name()+"-"+name, "_")))
+	return id.(string)
+}
 
 type result struct {
 	code           int
@@ -30,6 +63,8 @@ func run(t *testing.T, dir, stdin string, env map[string]string, args ...string)
 		Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb, Dir: dir,
 		Getenv: func(k string) string { return env[k] },
 		Now:    func() time.Time { return time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC) },
+		// No test directory is a Git repository: git would only fail.
+		Git: func(string, ...string) string { return "" },
 	}
 	code := Run(e, args)
 	return result{code, out.String(), errb.String()}
@@ -317,7 +352,7 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
-	long := strings.Repeat("A long context sentence. ", 3000)
+	long := strings.Repeat("A long context sentence. ", render.PageBudget/20) // longer than a page
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
 	summary := run(t, dir, "", nil, "explain", id)
 	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "(Abridged; in full: --section context.)") {
@@ -361,7 +396,7 @@ func TestResolveSaysWhenItCouldNotCheckEverything(t *testing.T) {
 // Review P2-2 (second round): an edit refused from another working
 // directory can be resumed by running exactly what the refusal says.
 func TestRefusedEditCanBeResumedFromAnotherDirectory(t *testing.T) {
-	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	t.Parallel()
 	workspace := t.TempDir()
 	repo := filepath.Join(workspace, "project-a")
 	os.MkdirAll(repo, 0o755)
@@ -369,7 +404,7 @@ func TestRefusedEditCanBeResumedFromAnotherDirectory(t *testing.T) {
 	q := recordJSON(t, repo, `{"text":"How?"}`, "question", "record")
 	id := recordJSON(t, repo, `{`+grounds+`"question":"`+q+`","statement":"Keep it","force":"required","scope":{"include":["src/**"]}}`, "record")
 	hook := func(event map[string]any) string {
-		event["session_id"], event["cwd"] = "s1", workspace
+		event["session_id"], event["cwd"] = sessionID(t, "resume"), workspace
 		raw, _ := json.Marshal(event)
 		var out bytes.Buffer
 		claudecode.Handle(bytes.NewReader(raw), &out)
@@ -455,18 +490,21 @@ func TestAnnotateStoresTheFullDecisionID(t *testing.T) {
 // the agent is in. Review of the second review: a repository-relative path
 // was read relative to the working directory.
 func TestSuggestedResolveWorksFromWhereTheAgentIs(t *testing.T) {
-	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	t.Parallel()
 	workspace := t.TempDir()
 	repo := filepath.Join(workspace, "project-a")
 	os.MkdirAll(filepath.Join(repo, "src", "deep"), 0o755)
 	run(t, repo, "", nil, "init")
 	for i := range 12 { // more than one notice lists
-		recordJSON(t, repo, fmt.Sprintf(`{`+grounds+`"statement":"Decision %d","scope":{"include":["src/**"]}}`, i), "record")
+		id := fmt.Sprintf("D-00000000%04d", i)
+		corpustest.Write(t, repo, id, &decision.Decision{ID: id, Statement: fmt.Sprintf("Decision %d", i), Rationale: "r",
+			Force: decision.ForcePrecedent, Scope: decision.Scope{Include: []string{"src/**"}},
+			ReconsiderWhen: []decision.Reconsideration{{Text: "x"}}, Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}})
 	}
 	target := filepath.Join(repo, "src", "A.java")
 	suggested := regexp.MustCompile("`(chroniclr [^`]*resolve --path [^`]*)`")
 	for _, cwd := range []string{workspace, filepath.Join(repo, "src", "deep"), repo} {
-		raw, _ := json.Marshal(map[string]any{"session_id": "s-" + filepath.Base(cwd), "cwd": cwd, "hook_event_name": "PostToolUse",
+		raw, _ := json.Marshal(map[string]any{"session_id": sessionID(t, filepath.Base(cwd)), "cwd": cwd, "hook_event_name": "PostToolUse",
 			"tool_name": "Read", "tool_input": map[string]any{"file_path": target}})
 		var out bytes.Buffer
 		claudecode.Handle(bytes.NewReader(raw), &out)
@@ -482,6 +520,7 @@ func TestSuggestedResolveWorksFromWhereTheAgentIs(t *testing.T) {
 }
 
 func TestInitHonoursRoot(t *testing.T) {
+	t.Parallel()
 	cwd, target := t.TempDir(), t.TempDir()
 	if r := run(t, cwd, "", nil, "--root", target, "init"); r.code != 0 {
 		t.Fatal(r.stderr)
@@ -674,14 +713,14 @@ func TestSupersedeKeepsForceUnlessInputWeakensIt(t *testing.T) {
 // The harm in issue #2 was that later edits no longer had to read the
 // replaced decision. This checks that through the hook, not only the force.
 func TestSupersededPreferredDecisionStillBlocksUnreadEdits(t *testing.T) {
-	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	t.Parallel()
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	q := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
 	old := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q+`","statement":"Two types","force":"preferred","scope":{"include":["src/**"]}}`, "record")
 	next := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"One generic type","scope":{"include":["src/**"]}}`, "supersede", old)
 
-	ev, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+	ev, _ := json.Marshal(map[string]any{"session_id": sessionID(t, "edit"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
 		"tool_input": map[string]any{"file_path": filepath.Join(dir, "src", "A.java")}})
 	r := run(t, dir, string(ev), nil, "hook")
 	if r.code != 0 {

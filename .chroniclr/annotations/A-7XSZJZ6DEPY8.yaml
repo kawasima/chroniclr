@@ -1,0 +1,15 @@
+id: A-7XSZJZ6DEPY8
+target:
+  decision: D-V5MG3DD4JZ31
+text: Forgetting fixed problems was done only by the hooks that read one file (Read, an edit, session start) and only in the context of the agent that ran them, so a problem fixed through a shell command and broken again was not told. Since git:6ea0540 every hook that reads a corpus, the check after a shell command and at the end of a turn included, forgets in every context the problems the corpus no longer has (session.State.Loaded).
+provenance:
+  source: 'review of PR #10 (fifth round) pasted into a Claude Code session'
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:6ea0540
+recorded:
+  at: '2026-12-06T08:48:36Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 6ea0540e40f796333e444fa632b55760b2d49c15

@@ -32,6 +32,7 @@ func page(t *testing.T, e *query.Explanation, _ int) string {
 func lines(s string) []string { return strings.Split(strings.TrimRight(s, "\n"), "\n") }
 
 func TestReceiptFromCompletePage(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep separate types.", "ctx")
 	got, ok := ParseReceipt(page(t, e, 1))
 	if !ok || got.DecisionID != e.Decision.ID || got.ContentHash != e.ContentHash() {
@@ -41,6 +42,7 @@ func TestReceiptFromCompletePage(t *testing.T) {
 
 // Review P2-1: only the page exactly as printed carries a receipt.
 func TestNoReceiptFromAlteredOutput(t *testing.T) {
+	t.Parallel()
 	out := page(t, explanation("Keep separate types.", "Line one.\nLine two."), 1)
 	ls := lines(out)
 	cases := map[string]string{
@@ -62,6 +64,7 @@ func TestNoReceiptFromAlteredOutput(t *testing.T) {
 }
 
 func TestReceiptInRecordTextDoesNotCount(t *testing.T) {
+	t.Parallel()
 	other := explanation("Other.", "")
 	other.Decision.ID = "D-0000000000B2"
 	forged := lines(page(t, other, 1))
@@ -76,6 +79,7 @@ func TestReceiptInRecordTextDoesNotCount(t *testing.T) {
 // fixed size, however large the decision; the rest is in sections, which
 // are paged and carry no receipt.
 func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("A sentence of a long text that keeps going. ", 400)
 	e := explanation(long, long+"\n"+strings.Repeat("x", 3*PageBudget))
 	d := e.Decision
@@ -119,6 +123,7 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 }
 
 func TestCommandsNameTheCorpus(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep.", strings.Repeat("y", 3*PageBudget))
 	inv := NewInvocation("/elsewhere", "/work/my project", true)
 	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section") {
@@ -132,6 +137,7 @@ func TestCommandsNameTheCorpus(t *testing.T) {
 // A path in a suggested command is read by the command relative to the
 // directory it runs in, not to the repository.
 func TestCommandPathsWorkFromTheWorkingDirectory(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		inv  Invocation
 		want string
@@ -156,6 +162,7 @@ func TestCommandPathsWorkFromTheWorkingDirectory(t *testing.T) {
 }
 
 func TestSectionsHaveNoReceipt(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep.", "")
 	e.Decision.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact", Status: "confirmed",
 		Provenance: decision.Provenance{AssertedBy: "human:maintainer", RecordedBy: "agent", Extraction: "summary", Source: "github:issue:1", Revision: "git:abc", Excerpt: "quoted"}}}
@@ -173,6 +180,7 @@ func TestSectionsHaveNoReceipt(t *testing.T) {
 
 // Review P3-2: why a decision was withdrawn is part of its explanation.
 func TestWithdrawalReasonIsShown(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep.", "")
 	before := e.ContentHash()
 	e.Status = corpus.Status{Lifecycle: corpus.Withdrawn, WithdrawnBy: []string{"W-0000000000W1"}}
@@ -192,6 +200,7 @@ func TestWithdrawalReasonIsShown(t *testing.T) {
 // list longer than the summary shows; each must appear in full in a
 // section the summary points to.
 func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
+	t.Parallel()
 	n := 0
 	text := func() string {
 		n++
@@ -256,13 +265,15 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 // Review 3, P3-1: long fields do not crowd out the parts that matter most;
 // each part keeps its share of the budget.
 func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
-	huge := strings.Repeat("x", 100_000)
+	t.Parallel()
+	// Each part alone is over the budget, and so is the number of claims.
+	huge := strings.Repeat("x", 2*SummaryBudget)
 	e := explanation(huge, huge)
 	d := e.Decision
 	d.Rationale = "RATIONALE-START " + huge
 	d.Recorded.By = "agent:" + huge
 	d.ReconsiderWhen = []decision.Reconsideration{{Text: "RECONSIDER-START " + huge, Claims: []string{huge}}}
-	for i := range 500 {
+	for i := range SummaryBudget / 100 {
 		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: huge, Kind: "fact", Status: "unverified",
 			Provenance: decision.Provenance{AssertedBy: huge, RecordedBy: "agent", Extraction: "inference"}})
 		e.Diagnostics = append(e.Diagnostics, corpus.Diagnostic{Severity: corpus.SeverityError, Message: huge})
@@ -281,6 +292,7 @@ func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
 // No part of a summary disappears without a trace, however long the
 // repository path in its commands and however long every part is.
 func TestEveryPartLeavesATrace(t *testing.T) {
+	t.Parallel()
 	huge := strings.Repeat("x", 5000)
 	e := explanation(huge, huge)
 	d := e.Decision
@@ -309,6 +321,7 @@ func TestEveryPartLeavesATrace(t *testing.T) {
 // holds a short text of two lines, the second of which a one-line label
 // drops; the summary must then name a section that has it whole.
 func TestShortOmissionsAreRestoredToo(t *testing.T) {
+	t.Parallel()
 	const second = "but only for one deployment."
 	text := func(field string) string { return "The " + field + " held.\n" + second }
 	prov := func(source string) decision.Provenance {
@@ -398,6 +411,7 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 // A summary cuts text only between words, or between characters of a text
 // without spaces, and never leaves a broken character.
 func TestSummaryCutsOnlyBetweenWords(t *testing.T) {
+	t.Parallel()
 	words := strings.Repeat("alpha beta gamma ", 300)
 	e := explanation(words, words)
 	d := e.Decision
@@ -428,6 +442,7 @@ func TestSummaryCutsOnlyBetweenWords(t *testing.T) {
 // whose provenance is too long to show are cut to their heads, and the
 // bytes their share then leaves go to the long field too.
 func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
+	t.Parallel()
 	e := explanation("Keep separate types.", "")
 	d := e.Decision
 	d.Rationale = "RATIONALE " + strings.Repeat("because of this and that ", 2000)

@@ -27,12 +27,15 @@ type Env struct {
 	Root   string
 	Getenv func(string) string
 	Now    func() time.Time
+	// Git runs git in a directory and returns its trimmed output, or ""
+	// when it fails. Nil runs git.
+	Git func(dir string, args ...string) string
 }
 
 // OSEnv returns an Env bound to the real process.
 func OSEnv() Env {
 	wd, _ := os.Getwd()
-	return Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Dir: wd, Getenv: os.Getenv, Now: time.Now}
+	return Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Dir: wd, Getenv: os.Getenv, Now: time.Now, Git: gitOutput}
 }
 
 type command struct {
@@ -139,12 +142,19 @@ func recorded(env Env, root string) decision.Recorded {
 		r.Session = env.Getenv("CLAUDE_CODE_SESSION_ID")
 	} else {
 		r.By = "human"
-		if name := gitOutput(root, "config", "user.name"); name != "" {
+		if name := env.git(root, "config", "user.name"); name != "" {
 			r.By = "human:" + name
 		}
 	}
-	r.BaseCommit = gitOutput(root, "rev-parse", "HEAD")
+	r.BaseCommit = env.git(root, "rev-parse", "HEAD")
 	return r
+}
+
+func (env Env) git(dir string, args ...string) string {
+	if env.Git == nil {
+		return gitOutput(dir, args...)
+	}
+	return env.Git(dir, args...)
 }
 
 func gitOutput(dir string, args ...string) string {

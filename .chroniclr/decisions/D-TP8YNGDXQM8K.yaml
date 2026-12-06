@@ -1,0 +1,35 @@
+id: D-TP8YNGDXQM8K
+question: Q-F1F6NX1JZBNH
+statement: Key everything the hooks keep per repository by the corpus root in one canonical spelling, symbolic links resolved and names as the file system stores them (corpus.Canonical), and show paths relative to the working directory in the same spelling; the CLI keeps the root as given.
+rationale: 'State keyed by the root as each path spelled it made one repository two when it was reached through a symbolic link or, on macOS, through /var and /private/var: its working tree was watched twice and its changes told twice. Canonicalizing where the hooks take a root in is one place; the CLI keeps no state per repository, so it keeps the path the user gave.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/hooks.go
+  - internal/corpus/scope.go
+options:
+- id: O1
+  text: Canonicalize roots where the hooks find them
+  chosen: true
+- id: O2
+  text: Canonicalize in corpus.FindRoot
+  chosen: false
+  rejectedBecause: The CLI would show the canonical spelling against a working directory in another, so paths it prints relative to the working directory would turn absolute.
+claims:
+- id: C1
+  text: Reading a file through a symbolic link to the repository and then changing a file made one Bash notice list the repository twice.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: temporary probe test run on git:e4714b6; kept as TestTwoPathsToOneRepositoryAreOne in code:internal/claudecode/changes_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3c22106
+reconsiderWhen:
+- text: The CLI keeps state per repository.
+recorded:
+  at: '2026-12-06T06:17:20Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 3c221064c2a09d2a9bd390c49429a8a56355386a

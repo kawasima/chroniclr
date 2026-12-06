@@ -5,6 +5,10 @@
 // can work in several repositories, and a context reset or a new prompt
 // applies to all of them. Decisions are keyed by ID alone: IDs carry 60
 // random bits, and the content hash ties each delivery to what was shown.
+//
+// What an agent received belongs to its context. The main agent and each
+// subagent have one of their own (Context); the turn is the main agent's,
+// and what subagents do happens within it.
 package session
 
 import (
@@ -17,11 +21,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/filelock"
+	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 // Seen is what the agent has received for one decision in the current
@@ -33,16 +39,52 @@ import (
 //   - Notified: its one-line summary was shown.
 //   - Explained: the summary printed by explain was received.
 //
-// Being shown a newer summary does not make an earlier explanation unread:
-// the difference between the two is what tells the agent that a decision
+// Each holds the contents the agent received, not only the last (up to
+// maxHashes): the same decision can differ between two working trees of
+// one repository, and reading one version does not make the agent forget
+// another. Being
+// shown a newer summary does not make an earlier explanation unread: the
+// difference between the two is what tells the agent that a decision
 // changed since it read it.
 type Seen struct {
-	Counted   string `json:"counted,omitempty"`
-	Notified  string `json:"notified,omitempty"`
-	Explained string `json:"explained,omitempty"`
+	Counted   Hashes `json:"counted,omitempty"`
+	Notified  Hashes `json:"notified,omitempty"`
+	Explained Hashes `json:"explained,omitempty"`
 }
 
-// Turn tracks one user prompt and the responses that follow it.
+// Hashes is a set of content hashes, the most recent last. It keeps the
+// last maxHashes: an older version may be asked to be read, or told, again.
+type Hashes []string
+
+// maxHashes bounds the versions of one decision a set keeps.
+const maxHashes = 8
+
+// Has reports whether h is in the set.
+func (hs Hashes) Has(h string) bool {
+	for _, x := range hs {
+		if x == h {
+			return true
+		}
+	}
+	return false
+}
+
+// With returns the set with h added, dropping the oldest beyond maxHashes.
+func (hs Hashes) With(h string) Hashes {
+	out := make(Hashes, 0, len(hs)+1)
+	for _, x := range hs {
+		if x != h {
+			out = append(out, x)
+		}
+	}
+	out = append(out, h)
+	if len(out) > maxHashes {
+		out = out[len(out)-maxHashes:]
+	}
+	return out
+}
+
+// Turn tracks one prompt and the responses that follow it.
 type Turn struct {
 	Edited   bool `json:"edited"`
 	Prompted bool `json:"prompted"`
@@ -50,62 +92,340 @@ type Turn struct {
 	Roots []string `json:"roots,omitempty"`
 }
 
-// State is the stored state of one session.
-type State struct {
-	// Epoch counts context resets (compaction, clear). Everything the agent
-	// was told belongs to the epoch it was told in.
-	Epoch     int             `json:"epoch"`
+// Work is what was changed in working trees and not yet settled, and what
+// agents read and were told while it was, per tree.
+//
+// It is not progress through a list of things to do: every check derives
+// what to tell from these facts, and tells an agent what has not reached
+// it yet. A check that could not be done, or did not fit in a notice, so
+// leaves nothing behind: what it missed has still not reached the agent.
+//
+// A fact here is dropped only when it stops being true or is settled,
+// never because a hook event came: a tree stays watched for the session,
+// its changes stay until the end of a turn checked them to the end
+// (Settle), and what was read and told about a tree stays with them.
+type Work struct {
+	// Trees holds, per corpus root, the working trees met in the session.
+	Trees map[string]*Tree `json:"trees,omitempty"`
+}
+
+// Tree is what was observed of one working tree and what agents received
+// since its changes were last settled.
+type Tree struct {
+	// Met is whether the tree was recorded in this turn, or found not to be
+	// in a Git working tree.
+	Met bool `json:"met,omitempty"`
+	// Last is the working tree at the last observation, or nil when there
+	// is none: outside Git, or not recorded yet.
+	Last *worktree.Snapshot `json:"last,omitempty"`
+	// Changed holds the files observed to change and not settled, relative
+	// to the corpus root. A file changed and restored between two
+	// observations is not in it.
+	Changed map[string]bool `json:"changed,omitempty"`
+	// Explained holds, per agent ID ("" for the main agent), the summaries
+	// it received since and still holds.
+	Explained map[string]map[string]Hashes `json:"explained,omitempty"`
+	// Told holds, per agent ID or EndOfTurn, the decisions it was told
+	// that changes of this tree fall under.
+	Told map[string]map[string]Hashes `json:"told,omitempty"`
+}
+
+// EndOfTurn is the key in Tree.Told of what the end of a turn told the
+// main agent. It is kept apart from what the main agent was told after its
+// commands: the end of a turn names what nobody read, even if the agent
+// was told of it before.
+const EndOfTurn = "end of turn"
+
+// Restart is the start of a turn: every tree is recorded again, so that
+// what changed between turns without being observed, such as the user's
+// own edits, is not the work's. Changes not settled, and what was read and
+// told about them, stay.
+func (w *Work) Restart() {
+	for root, tree := range w.Trees {
+		tree.Met, tree.Last = false, nil
+		w.Meet(root)
+	}
+}
+
+// Settle drops the changes of the tree at root, which the end of a turn
+// checked to the end, and what agents read and were told while they were
+// made: from now on only what is read and told afterwards counts for it.
+func (w *Work) Settle(root string) {
+	if tree := w.Trees[root]; tree != nil {
+		tree.Changed, tree.Explained, tree.Told = nil, nil, nil
+	}
+}
+
+// Meet records the working tree of the corpus at root if it was not
+// recorded in this turn. A directory outside Git is recorded as such, so it
+// is not tried again; any other failure is, the next time.
+func (w *Work) Meet(root string) {
+	tree := w.Trees[root]
+	if tree != nil && tree.Met {
+		return
+	}
+	if tree == nil {
+		tree = &Tree{}
+		if w.Trees == nil {
+			w.Trees = map[string]*Tree{}
+		}
+		w.Trees[root] = tree
+	}
+	snap, err := worktree.Take(root)
+	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
+		return
+	}
+	tree.Met, tree.Last = true, snap
+}
+
+// ErrNotMet is returned by Observe for a tree that had not been recorded
+// in this turn, so that what changed in it until now is not known.
+var ErrNotMet = errors.New("working tree not recorded")
+
+// Observe compares the working tree of the corpus at root with the last
+// observation and records the files that changed. Only a comparison that
+// succeeded moves the last observation on. A tree outside Git has nothing
+// to observe. A tree that could not be recorded is recorded now, if it can
+// be, so that it is compared from now on, whatever hook comes next.
+func (w *Work) Observe(root string) error {
+	tree := w.Trees[root]
+	switch {
+	case tree == nil:
+		return ErrNotMet
+	case !tree.Met:
+		w.Meet(root)
+		return ErrNotMet
+	case tree.Last == nil:
+		return nil
+	}
+	changed, now, err := worktree.Since(root, tree.Last)
+	if err != nil {
+		return err
+	}
+	// Git names files from the top of the working tree; they are kept
+	// relative to the corpus, which needs no snapshot to read them.
+	prefix := ""
+	if rs := corpus.RelPaths(now.Top, root); len(rs) > 0 {
+		prefix = rs[0] + "/"
+	}
+	for _, rel := range changed {
+		if strings.HasPrefix(rel, prefix) {
+			if tree.Changed == nil {
+				tree.Changed = map[string]bool{}
+			}
+			tree.Changed[strings.TrimPrefix(rel, prefix)] = true
+		}
+	}
+	tree.Last = now
+	return nil
+}
+
+// ObserveAll observes every tree and returns the roots of those observed.
+func (w *Work) ObserveAll() map[string]bool {
+	observed := map[string]bool{}
+	for root := range w.Trees {
+		observed[root] = w.Observe(root) == nil
+	}
+	return observed
+}
+
+// Roots returns the roots of the trees, sorted.
+func (w *Work) Roots() []string {
+	roots := make([]string, 0, len(w.Trees))
+	for root := range w.Trees {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	return roots
+}
+
+// Changed returns the changes of the tree at root, relative to the corpus
+// root, sorted.
+func (w *Work) Changed(root string) []string {
+	var out []string
+	if tree := w.Trees[root]; tree != nil {
+		for rel := range tree.Changed {
+			out = append(out, rel)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TellOf records that agent was told that changes of the tree at root fall
+// under the decision with this hash.
+func (w *Work) TellOf(root, agent, id, hash string) {
+	if tree := w.Trees[root]; tree != nil {
+		tree.Told = addTo(tree.Told, agent, id, hash)
+	}
+}
+
+// ToldOf reports whether agent was told so.
+func (w *Work) ToldOf(root, agent, id, hash string) bool {
+	tree := w.Trees[root]
+	return tree != nil && tree.Told[agent][id].Has(hash)
+}
+
+func addTo(m map[string]map[string]Hashes, agent, id, hash string) map[string]map[string]Hashes {
+	if m == nil {
+		m = map[string]map[string]Hashes{}
+	}
+	if m[agent] == nil {
+		m[agent] = map[string]Hashes{}
+	}
+	m[agent][id] = m[agent][id].With(hash)
+	return m
+}
+
+// forget drops what agent read and was told in every tree. The end of a
+// turn tells the main agent.
+func (w *Work) forget(agent string, read bool) {
+	for _, tree := range w.Trees {
+		if read {
+			delete(tree.Explained, agent)
+		}
+		delete(tree.Told, agent)
+		if agent == "" {
+			delete(tree.Told, EndOfTurn)
+		}
+	}
+}
+
+// Context is what one agent context received.
+type Context struct {
 	Decisions map[string]Seen `json:"decisions"`
-	Turn      Turn            `json:"turn"`
 	// Problems holds, per corpus root, how far each problem the agent was
 	// told of in this context reached it, by fingerprint (see Fingerprint).
 	Problems map[string]map[string]Reach `json:"problems,omitempty"`
 }
 
-// NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
-func (s *State) NextEpoch() {
-	s.Epoch++
-	s.Decisions = map[string]Seen{}
-	s.Problems = nil
+// State is the stored state of one session.
+type State struct {
+	// Epoch counts context resets (compaction, clear). Everything the agent
+	// was told belongs to the epoch it was told in.
+	Epoch int `json:"epoch"`
+	// Context is the main agent's.
+	Context
+	// Agents holds the contexts of subagents, by agent ID.
+	Agents map[string]*Context `json:"agents,omitempty"`
+	Turn   Turn                `json:"turn"`
+	Work   Work                `json:"work"`
+}
+
+// Agent returns the context of the subagent id, or the main one for "".
+func (s *State) Agent(id string) *Context {
+	if id == "" {
+		return &s.Context
+	}
+	if s.Agents == nil {
+		s.Agents = map[string]*Context{}
+	}
+	c := s.Agents[id]
+	if c == nil {
+		c = &Context{Decisions: map[string]Seen{}}
+		s.Agents[id] = c
+	}
+	if c.Decisions == nil {
+		c.Decisions = map[string]Seen{}
+	}
+	return c
+}
+
+// EndAgent forgets the context of a subagent that finished. What it read
+// still counts at the end of the turn.
+func (s *State) EndAgent(id string) {
+	delete(s.Agents, id)
+	s.Work.forget(id, false)
+}
+
+// ReceiveIn records that the context of agent received the summary of an
+// explanation.
+func (s *State) ReceiveIn(agent, id, hash string) {
+	s.Agent(agent).Receive(id, hash)
+	// It counts for changes made in any tree since, however they were made.
+	for _, tree := range s.Work.Trees {
+		tree.Explained = addTo(tree.Explained, agent, id, hash)
+	}
+}
+
+// ExplainedByAnyone reports whether a context that still exists holds this
+// explanation, or an agent that has ended received it since the changes of
+// the tree at root were last settled. A change made through a shell
+// command cannot be traced to the context that made it, so the end of a
+// turn asks only whether anyone working on it read the decision.
+func (s *State) ExplainedByAnyone(root, id, hash string) bool {
+	if s.Explained(id, hash) {
+		return true
+	}
+	for _, c := range s.Agents {
+		if c.Explained(id, hash) {
+			return true
+		}
+	}
+	if tree := s.Work.Trees[root]; tree != nil {
+		for _, read := range tree.Explained {
+			if read[id].Has(hash) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NextEpoch forgets every delivery to the context of agent ("" for the
+// main agent): after compaction it may no longer hold them, including what
+// it read and was told while the work was done. Other contexts keep
+// theirs.
+func (s *State) NextEpoch(agent string) {
+	if agent == "" {
+		s.Epoch++
+		s.Context = Context{Decisions: map[string]Seen{}}
+	} else {
+		delete(s.Agents, agent)
+	}
+	s.Work.forget(agent, true)
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.
-func (s *State) Notify(id, hash string) {
+func (s *Context) Notify(id, hash string) {
 	seen := s.Decisions[id]
-	seen.Notified = hash
+	seen.Notified = seen.Notified.With(hash)
 	s.Decisions[id] = seen
 }
 
 // Receive records that the summary of an explanation was received; it
 // tells everything a one-line summary does.
-func (s *State) Receive(id, hash string) {
-	s.Decisions[id] = Seen{Notified: hash, Explained: hash}
+func (s *Context) Receive(id, hash string) {
+	seen := s.Decisions[id]
+	seen.Notified = seen.Notified.With(hash)
+	seen.Explained = seen.Explained.With(hash)
+	s.Decisions[id] = seen
 }
 
 // Count records that the decision with this hash was counted in a list cut
 // short without being shown.
-func (s *State) Count(id, hash string) {
+func (s *Context) Count(id, hash string) {
 	seen := s.Decisions[id]
-	seen.Counted = hash
+	seen.Counted = seen.Counted.With(hash)
 	s.Decisions[id] = seen
 }
 
 // Explained reports whether the agent received the explanation with this content hash.
-func (s *State) Explained(id, hash string) bool {
-	return s.Decisions[id].Explained == hash
+func (s *Context) Explained(id, hash string) bool {
+	return s.Decisions[id].Explained.Has(hash)
 }
 
 // Notified reports whether the agent was shown this content, in a one-line
 // summary or an explanation.
-func (s *State) Notified(id, hash string) bool {
+func (s *Context) Notified(id, hash string) bool {
 	seen := s.Decisions[id]
-	return seen.Notified == hash || seen.Explained == hash
+	return seen.Notified.Has(hash) || seen.Explained.Has(hash)
 }
 
 // Known reports whether the agent was told that this content exists, if
 // only as part of a count.
-func (s *State) Known(id, hash string) bool {
-	return s.Notified(id, hash) || s.Decisions[id].Counted == hash
+func (s *Context) Known(id, hash string) bool {
+	return s.Notified(id, hash) || s.Decisions[id].Counted.Has(hash)
 }
 
 // Fingerprint identifies what a diagnostic tells: its rule, the records it
@@ -135,17 +455,17 @@ const (
 
 // Unshown returns the diagnostics among ds, problems of the corpus at
 // root, whose message the agent has not been shown in this context.
-func (s *State) Unshown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+func (s *Context) Unshown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
 	return s.problems(root, ds, func(r Reach) bool { return r != Shown })
 }
 
 // Unknown returns the diagnostics among ds that the agent has not been
 // told of at all, not even as part of a count.
-func (s *State) Unknown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+func (s *Context) Unknown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
 	return s.problems(root, ds, func(r Reach) bool { return r == "" })
 }
 
-func (s *State) problems(root string, ds []corpus.Diagnostic, keep func(Reach) bool) []corpus.Diagnostic {
+func (s *Context) problems(root string, ds []corpus.Diagnostic, keep func(Reach) bool) []corpus.Diagnostic {
 	var out []corpus.Diagnostic
 	for _, d := range ds {
 		if keep(s.Problems[root][Fingerprint(d)]) {
@@ -157,7 +477,7 @@ func (s *State) problems(root string, ds []corpus.Diagnostic, keep func(Reach) b
 
 // Reached records that d, a problem of the corpus at root, reached the
 // agent as far as r. It never lowers what was recorded before.
-func (s *State) Reached(root string, d corpus.Diagnostic, r Reach) {
+func (s *Context) Reached(root string, d corpus.Diagnostic, r Reach) {
 	if s.Problems == nil {
 		s.Problems = map[string]map[string]Reach{}
 	}
@@ -170,9 +490,19 @@ func (s *State) Reached(root string, d corpus.Diagnostic, r Reach) {
 	}
 }
 
+// Loaded drops, in every context, the problems of the corpus at root that
+// it no longer has. A fixed problem is fixed for every agent, whichever
+// hook read the corpus, so it is told again if it comes back.
+func (s *State) Loaded(root string, current []corpus.Diagnostic) {
+	s.Context.Forget(root, current)
+	for _, c := range s.Agents {
+		c.Forget(root, current)
+	}
+}
+
 // Forget drops the problems of the corpus at root that it no longer has,
 // so a problem that is fixed and comes back is told again.
-func (s *State) Forget(root string, current []corpus.Diagnostic) {
+func (s *Context) Forget(root string, current []corpus.Diagnostic) {
 	told := s.Problems[root]
 	if len(told) == 0 {
 		return
@@ -190,9 +520,9 @@ func (s *State) Forget(root string, current []corpus.Diagnostic) {
 
 // ReadBefore reports whether the agent received an explanation of the
 // decision in this context with content other than hash.
-func (s *State) ReadBefore(id, hash string) bool {
+func (s *Context) ReadBefore(id, hash string) bool {
 	e := s.Decisions[id].Explained
-	return e != "" && e != hash
+	return len(e) > 0 && !e.Has(hash)
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -293,7 +623,7 @@ func Prune(age time.Duration) {
 }
 
 func read(path string) (*State, error) {
-	s := &State{Decisions: map[string]Seen{}}
+	s := &State{Context: Context{Decisions: map[string]Seen{}}}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return s, nil
@@ -302,8 +632,9 @@ func read(path string) (*State, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, s); err != nil {
-		// A corrupt state file costs only repeated notices and reads; start over.
-		return &State{Decisions: map[string]Seen{}}, nil
+		// A corrupt state file cannot be repaired: start over. It costs
+		// repeated notices and reads, and the changes this turn observed.
+		return &State{Context: Context{Decisions: map[string]Seen{}}}, nil
 	}
 	if s.Decisions == nil {
 		s.Decisions = map[string]Seen{}
