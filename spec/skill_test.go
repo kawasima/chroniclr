@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/spec"
 )
 
@@ -223,5 +224,26 @@ func leaves(v any, path string, f func(string, any)) {
 		}
 	default:
 		f(path, v)
+	}
+}
+
+// The skill and the spec tell which section holds what; every section the
+// command prints is among them.
+func TestTheSkillAndSpecNameEverySection(t *testing.T) {
+	skill, err := os.ReadFile("../plugin/skills/chroniclr/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	semantics, err := os.ReadFile("semantics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range render.Sections {
+		if !strings.Contains(string(skill), "`"+name+"`") {
+			t.Errorf("the skill does not name section %s", name)
+		}
+		if !strings.Contains(string(semantics), "| `"+name+"` |") {
+			t.Errorf("semantics.md does not list section %s", name)
+		}
 	}
 }

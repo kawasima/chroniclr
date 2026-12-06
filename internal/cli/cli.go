@@ -130,8 +130,10 @@ func loadCorpus(env Env) (*corpus.Corpus, error) {
 
 // invocation is how the output should tell the reader to run chroniclr on
 // the same corpus: with --root if the command was given one.
-func invocation(env Env, c *corpus.Corpus) render.Invocation {
-	return render.NewInvocation(env.Dir, c.Root, env.Root != "")
+func invocation(env Env, c *corpus.Corpus) render.Invocation { return invocationAt(env, c.Root) }
+
+func invocationAt(env Env, root string) render.Invocation {
+	return render.NewInvocation(env.Dir, root, env.Root != "")
 }
 
 // recorded fills provenance of the write from the environment, never from input,

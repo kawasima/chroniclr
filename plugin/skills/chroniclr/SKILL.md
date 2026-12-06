@@ -13,7 +13,7 @@ Run `chroniclr explain <ID>` and read the whole output. Run it as a command of i
 
 Use the command exactly as a notice or refusal gives it. When your working directory is outside the repository, it includes `--root <repository>`, and the commands you run for that decision need it too.
 
-The summary abridges long fields and lists. For the full text, run `chroniclr explain <ID> --section <name>` with `context` (question, statement, rationale, context), `reconsider`, `arguments` (criteria, options, arguments), `claims`, `consequences`, `annotations` or `related` (status, problems, reframings, related decisions). When a part of the summary says it is abridged, the section it names has all of it. Sections carry no receipt. A long section, a long `challenge` and a long `resolve` are split into pages; when the output ends with `Continued: run ...`, run that to read on. If it fails because the output changed, records were added while you read: start again from page 1. Read the sections when the summary is not enough to judge the decision.
+The summary leaves out what does not fit, never part of a sentence, and names the section that has it. For the full text, run `chroniclr explain <ID> --section <name>` with `context` (question, statement, rationale, context), `reconsider`, `arguments` (criteria, options, arguments), `claims`, `consequences`, `annotations` or `related` (status, problems, reframings, related decisions). Sections carry no receipt. A long section, a long `challenge` and a long `resolve` are split into pages; when the output ends with `Continued: run ...`, run that to read on. If it fails because the output changed, records were added while you read: start again from page 1. Read the sections when the summary is not enough to judge the decision.
 
 Problems in the records, such as two current decisions that conflict, a cycle among the questions or a decision resting on one that was withdrawn, are shown at the top of the summary and in the notices. Take them into account: a decision marked as conflicting with another does not settle the question on its own. If you are told that record files could not be read, the decisions listed for a file may not be all of them; fix the file if you can, or tell the person you are working for.
 
@@ -32,7 +32,7 @@ You are asked to know a decision, not to obey it blindly. After reading it, do o
 - Solve the problem in a way that respects it. Rejecting the obvious change is often not the end: there may be another way to get what you want without breaking what the decision protects.
 - Conclude that it no longer holds. Name what changed: a claim that turned out false, a criterion whose weight changed, a condition from `reconsiderWhen` that is now met, or a broader question that makes the original framing wrong. Run `chroniclr challenge <ID>` to see every claim with what to weigh about it, the broader and narrower questions, rejected options and criteria in one place.
 
-For a `required` decision, departing from it means revisiting the decision itself, with the person you are working for. For `preferred`, state your reason. A `precedent` binds nothing.
+What departing from a decision takes depends on its force, and the summary says it: for a `required` decision, revisiting the decision itself with the person you are working for.
 
 Do not fill gaps with guesses. If a decision does not say why, do not invent a reason and treat it as the original one. Check the code, history or the person you are working for, and record what you learn as an annotation.
 

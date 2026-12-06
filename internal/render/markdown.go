@@ -5,8 +5,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -33,14 +31,6 @@ const maxTail = 1024
 // receiptRoom is the most bytes the receipt line and the blank line
 // before it take.
 const receiptRoom = 256
-
-// minEntry is the fewest bytes the summary gives an entry it shortens. An
-// entry that would get less is left out and counted instead, since a few
-// words of it say nothing.
-const minEntry = 100
-
-// clipTitle is the most bytes of the first line that labels a record.
-const clipTitle = 300
 
 // Sections names the sections, for `explain --section`.
 var Sections = []string{"context", "reconsider", "arguments", "claims", "consequences", "annotations", "related"}
@@ -100,40 +90,26 @@ func (k block) size() int {
 }
 
 // abridge renders the block in at most room bytes: whole if it fits,
-// otherwise the heads of as many of its first entries as can each have all
-// they ask or at least minEntry bytes, with the room shared fairly among
-// them. If not even the first entry fits, it renders the stub.
+// otherwise the heads of the entries that fit whole, in order, and a note
+// of the rest. Text is never cut: what does not fit is left out and
+// named, so a condition is never lost from the end of a sentence. If no
+// head fits, it renders the stub.
 func (k block) abridge(room int) string {
 	if k.size() <= room {
 		return k.full()
 	}
-	// A fair share gives each entry at least min(ask, minEntry) exactly when
-	// the room holds the sum of those, so the entries to keep are the
-	// longest run from the first for which it does.
-	n, least := 0, 0
-	for i, en := range k.entries {
-		least += min(len(en.head), minEntry)
-		if least > room-len(k.heading)-len(k.note(len(k.entries)-i-1)) {
-			break
+	var heads strings.Builder
+	shown := 0
+	for _, en := range k.entries {
+		if len(k.heading)+heads.Len()+len(en.head)+len(k.note(len(k.entries)-shown-1)) <= room {
+			heads.WriteString(en.head)
+			shown++
 		}
-		n = i + 1
 	}
-	if n == 0 {
+	if shown == 0 {
 		return k.stub()
 	}
-	asks := make([]int, n)
-	for i, en := range k.entries[:n] {
-		asks[i] = len(en.head)
-	}
-	note := k.note(len(k.entries) - n)
-	share := fair(asks, room-len(k.heading)-len(note))
-	var b strings.Builder
-	b.WriteString(k.heading)
-	for i, en := range k.entries[:n] {
-		b.WriteString(clip(en.head, share[i]))
-	}
-	b.WriteString(note)
-	return b.String()
+	return k.heading + heads.String() + k.note(len(k.entries)-shown)
 }
 
 // fair shares total among demands so that each gets all it asks or an
@@ -163,7 +139,9 @@ func fair(demands []int, total int) []int {
 func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	d := e.Decision
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s: %s\n", d.ID, FirstLine(d.Statement))
+	// The statement is the Decision block, which the budget may leave
+	// out whole, never in part.
+	fmt.Fprintf(&b, "# %s\n", d.ID)
 	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">"))
 	if len(tail) > maxTail {
 		// A repository path too long to repeat; the agent has it already.
@@ -225,7 +203,7 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 	if strings.TrimSpace(b.String()) == "" {
 		fmt.Fprintf(&b, "%s records no %s.\n", d.ID, name)
 	}
-	heading := fmt.Sprintf("# %s: %s (section %s)", d.ID, FirstLine(d.Statement), name)
+	heading := fmt.Sprintf("# %s (section %s)", d.ID, name)
 	return Page(heading, b.String(), at, inv, "explain", d.ID, "--section", name)
 }
 
@@ -233,7 +211,7 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 // for people, in the spirit of an architecture decision record.
 func Document(w io.Writer, e *query.Explanation) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, FirstLine(e.Decision.Statement))
+	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, OneLine(e.Decision.Statement))
 	for _, k := range blocks(e, DefaultInvocation) {
 		b.WriteString(k.full())
 	}
@@ -341,7 +319,7 @@ func annotationsBlock(as []*decision.Annotation) block {
 
 // decisionEntry labels another decision by how it relates to this one.
 func decisionEntry(typ string, d *decision.Decision, lifecycle string) entry {
-	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, FirstLine(d.Statement))}
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, OneLine(d.Statement))}
 }
 
 // statusEntries are how the decision stands: force, scope, lifecycle,
@@ -353,12 +331,12 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 	if len(d.Scope.Exclude) > 0 {
 		scope += " (excluding " + strings.Join(d.Scope.Exclude, ", ") + ")"
 	}
-	ls := []string{"Force: " + string(d.Force), "Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By, "Status: " + string(e.Status.Lifecycle)}
+	ls := []string{"Force: " + string(d.Force) + ". " + d.Force.Meaning(), "Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By, "Status: " + string(e.Status.Lifecycle)}
 	if n := len(e.Unreadable); n > 0 {
 		ls = append(ls, incomplete(n, "this explanation", inv))
 	}
 	for _, s := range e.Successors {
-		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, FirstLine(s.Statement)))
+		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, OneLine(s.Statement)))
 	}
 	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
 		ls = append(ls, "Now in effect instead: "+strings.Join(e.InEffect, ", "))
@@ -507,42 +485,9 @@ func incompleteNote(b *strings.Builder, n int, what string, inv Invocation) {
 	}
 }
 
-// FirstLine returns the first line of s, at most clipTitle bytes, marking
-// that more follows. It is the label of a record in every list.
-func FirstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i] + " …"
-	}
-	return clip(s, clipTitle)
-}
-
-// clip shortens s to at most n bytes, ending it with "…" and the line
-// break s ends with. It cuts after the last whole word that fits, inside a
-// word only when that would keep less than half, and never inside a
-// character.
-func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	end := ""
-	if strings.HasSuffix(s, "\n") {
-		end = "\n"
-	}
-	cut := n - len("…") - len(end)
-	if cut <= 0 {
-		return ""
-	}
-	for !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	if r, _ := utf8.DecodeRuneInString(s[cut:]); !unicode.IsSpace(r) {
-		if i := strings.LastIndexFunc(s[:cut], unicode.IsSpace); i > cut/2 {
-			cut = i
-		}
-	}
-	return strings.TrimRightFunc(s[:cut], unicode.IsSpace) + "…" + end
-}
+// OneLine returns s whole on one line. It labels a record in every list;
+// a list that runs out of room leaves out items, never words.
+func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // para is a text as a block of lines ending with a line break.
 func para(s string) string { return strings.TrimRight(s, "\n") + "\n" }

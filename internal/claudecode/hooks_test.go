@@ -606,9 +606,14 @@ func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 	r1 := newDecision("D-0000000000R1", decision.ForceRequired, "**")
 	r1.Question = "Q-0000000000Q9"
 	mustCreate(t, root, r1.ID, r1)
+	// A scope that leaves files out does not cover the whole repository.
+	mustCreate(t, root, "Q-0000000000Q8", &decision.Question{ID: "Q-0000000000Q8", Text: "Which build?", Recorded: rec})
+	r2 := newDecision("D-0000000000R2", decision.ForceRequired, "**")
+	r2.Question, r2.Scope.Exclude = "Q-0000000000Q8", []string{"docs/**"}
+	mustCreate(t, root, r2.ID, r2)
 	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	ctx := o.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 [required] statement D-0000000000R1") || strings.Contains(ctx, "- "+preferredID) {
+	if !strings.Contains(ctx, "(4 in effect)") || !strings.Contains(ctx, "D-0000000000R1 [required] statement D-0000000000R1") || strings.Contains(ctx, "D-0000000000R2") || strings.Contains(ctx, "- "+preferredID) {
 		t.Fatalf("unexpected session context: %q", ctx)
 	}
 }

@@ -37,7 +37,7 @@ func (e *IncompleteError) Error() string {
 	fmt.Fprintf(&b, "the record cannot be checked against the corpus: %d record file(s) could not be read, and one of them may hold a record it conflicts with:", len(e.Unreadable))
 	for i, d := range e.Unreadable {
 		if i == 10 {
-			fmt.Fprintf(&b, "\n- … and %d more (`chroniclr validate --page 1` lists them)", len(e.Unreadable)-i)
+			fmt.Fprintf(&b, "\n- … and %d more", len(e.Unreadable)-i)
 			break
 		}
 		b.WriteString("\n- " + d.Message)

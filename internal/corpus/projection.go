@@ -143,6 +143,7 @@ func (c *Corpus) project() {
 	c.checkDerivationCycles()
 	c.checkQuestionHierarchy()
 	c.checkClaims()
+	c.checkScopes()
 
 	sort.SliceStable(c.Diagnostics, func(i, j int) bool {
 		a, b := c.Diagnostics[i], c.Diagnostics[j]
@@ -245,6 +246,23 @@ func stronglyConnected(nodes []string, next func(string) []string) map[string]in
 		}
 	}
 	return comp
+}
+
+// checkScopes reports a current decision whose scope names files under
+// .chroniclr/, which no scope covers: the decision would never be told
+// where its author meant it to be.
+func (c *Corpus) checkScopes() {
+	for _, id := range sortedIDs(c.Decisions) {
+		if c.lifecycle[id] != Current {
+			continue
+		}
+		for _, p := range c.Decisions[id].Scope.Include {
+			if InCorpusDir(p) {
+				c.report(SeverityError, "scope-in-corpus", c.RecordPath(id), []string{id}, []string{key("scope-in-corpus", id, p)},
+					"%s's scope includes %s, but files under %s/ are in no scope; supersede it with a scope that names the code it is about", id, p, DirName)
+			}
+		}
+	}
 }
 
 func (c *Corpus) checkReferences() {

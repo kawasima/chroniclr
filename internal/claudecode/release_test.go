@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -50,9 +48,12 @@ func TestReleaseNotice(t *testing.T) {
 	if msg := releaseNotice(); msg != "" {
 		t.Errorf("no plugin: notice %q", msg)
 	}
-	if out := tell(addContext("SessionStart", "The rest."), "Notice."); out.SystemMessage != "Notice." ||
+	if out := tell("SessionStart", addContext("SessionStart", "The rest."), "Notice."); out.SystemMessage != "Notice." ||
 		out.HookSpecificOutput.AdditionalContext != "Notice.\n\nThe rest." {
 		t.Errorf("tell: %+v", out.HookSpecificOutput)
+	}
+	if out := tell("UserPromptSubmit", nil, "Notice."); out.HookSpecificOutput.HookEventName != "UserPromptSubmit" {
+		t.Errorf("tell at a prompt: %+v", out.HookSpecificOutput)
 	}
 }
 
@@ -107,110 +108,36 @@ func failing(t *testing.T, root string, fields map[string]any) hookOut {
 	return o
 }
 
-func hooksJSON(t *testing.T) map[string][]struct {
-	Matcher string
-	Hooks   []struct{ Command string }
-} {
-	b, err := os.ReadFile("../../plugin/hooks/hooks.json")
+// The plugin runs `chroniclr hook` for exactly the events the code
+// handles, for every tool: an event missing there is never checked, and
+// which tools are handled is decided in the code alone.
+func TestThePluginRegistersWhatTheHooksHandle(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "plugin", "hooks", "hooks.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var f struct {
-		Hooks map[string][]struct {
-			Matcher string
-			Hooks   []struct{ Command string }
-		}
+		Hooks map[string][]json.RawMessage
 	}
-	if err := json.Unmarshal(b, &f); err != nil {
+	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	return f.Hooks
-}
-
-// The plugin registers the hook for exactly the events and tools the code
-// handles: an event or tool missing there is never checked.
-func TestThePluginRegistersWhatTheHooksHandle(t *testing.T) {
-	tools := func(sets ...map[string]bool) []string {
-		var out []string
-		for _, s := range sets {
-			for k := range s {
-				out = append(out, k)
-			}
-		}
-		return out
-	}
-	want := map[string][]string{
-		"SessionStart": nil, "UserPromptSubmit": nil, "Stop": nil, "SubagentStop": nil,
-		"PreToolUse":         tools(shellTools, editTools),
-		"PostToolUse":        tools(shellTools, editTools, map[string]bool{"Read": true}),
-		"PostToolUseFailure": tools(shellTools),
-	}
-	all := tools(shellTools, editTools, map[string]bool{"Read": true, "Grep": true, "Glob": true})
-	hooks := hooksJSON(t)
-	for ev, ts := range want {
-		var m *regexp.Regexp
-		for _, h := range hooks[ev] {
-			for _, c := range h.Hooks {
-				if c.Command == "chroniclr hook" {
-					m = regexp.MustCompile("^(" + h.Matcher + ")$")
-				}
-			}
-		}
-		if m == nil {
-			t.Errorf("%s: chroniclr hook is not registered", ev)
-			continue
-		}
-		if ts == nil {
-			continue
-		}
-		for _, tool := range all {
-			if want := strings.Contains(" "+strings.Join(ts, " ")+" ", " "+tool+" "); m.MatchString(tool) != want {
-				t.Errorf("%s: matcher %q matches %s: %v, want %v", ev, m, tool, !want, want)
-			}
-		}
-	}
-	for ev := range hooks {
-		if _, ok := want[ev]; !ok {
+	const one = `{"hooks":[{"type":"command","command":"chroniclr hook"}]}`
+	for ev, hs := range f.Hooks {
+		if events[ev] == nil {
 			t.Errorf("%s is registered but not handled", ev)
 		}
-	}
-}
-
-// The plugin's probe at the start of a session says nothing when the
-// command knows its release, and tells the agent when the command is
-// older than the release check or missing.
-func TestThePluginsProbeCatchesACommandOlderThanTheCheck(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the stubs are shell scripts")
-	}
-	var probe string
-	for _, h := range hooksJSON(t)["SessionStart"] {
-		for _, c := range h.Hooks {
-			if strings.Contains(c.Command, "version -q") {
-				probe = c.Command
-			}
+		var b bytes.Buffer
+		if len(hs) == 1 {
+			json.Compact(&b, hs[0])
+		}
+		if b.String() != one {
+			t.Errorf("%s: registered as %s, want %s", ev, hs, one)
 		}
 	}
-	if probe == "" {
-		t.Fatal("no probe at SessionStart")
-	}
-	for _, tc := range []struct {
-		name, stub string // stub: the chroniclr on PATH ("": none)
-		told       bool
-	}{
-		{"knows its release", "#!/bin/sh\nexit 0\n", false},
-		{"older: version is an unknown command", "#!/bin/sh\necho 'unknown command' >&2\nexit 2\n", true},
-		{"missing", "", true},
-	} {
-		bin := t.TempDir()
-		if tc.stub != "" {
-			os.WriteFile(filepath.Join(bin, "chroniclr"), []byte(tc.stub), 0o755)
-		}
-		cmd := exec.Command("/bin/sh", "-c", probe)
-		cmd.Env = []string{"PATH=" + bin}
-		out, err := cmd.Output()
-		if err != nil || strings.Contains(string(out), "older than this plugin") != tc.told {
-			t.Errorf("%s: err %v, output %q", tc.name, err, out)
+	for ev := range events {
+		if f.Hooks[ev] == nil {
+			t.Errorf("%s is handled but not registered", ev)
 		}
 	}
 }

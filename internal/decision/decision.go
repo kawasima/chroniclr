@@ -21,6 +21,19 @@ const (
 // What is enforced is knowing about the decision, not obeying it.
 func (f Force) MustExplain() bool { return f == ForceRequired || f == ForcePreferred }
 
+// Meaning says what f asks of later work inside the scope. Every
+// explanation of a decision carries it; the spec's table of forces says
+// the same, and a test holds the two together.
+func (f Force) Meaning() string {
+	switch f {
+	case ForceRequired:
+		return "Must hold inside the scope. Departing from it means revisiting the decision itself, with the person you work for."
+	case ForcePreferred:
+		return "The default inside the scope. Departing from it needs a stated reason."
+	}
+	return "A past choice, recorded for reference. It binds nothing."
+}
+
 func (f Force) Valid() bool {
 	return f == ForceRequired || f == ForcePreferred || f == ForcePrecedent
 }

@@ -222,3 +222,20 @@ func TestQuestionHierarchy(t *testing.T) {
 		t.Fatal("hierarchy cycle not reported")
 	}
 }
+
+// A current decision whose scope names the record directory is never told
+// there; one already replaced is history and is left alone.
+func TestAScopeInTheRecordDirectoryIsAnError(t *testing.T) {
+	t.Parallel()
+	root := newRoot(t)
+	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**", ".chroniclr/**"))
+	if !hasDiagnostic(mustLoad(t, root).Errors(), "scope-in-corpus", ".chroniclr/**") {
+		t.Error("a current scope under .chroniclr/ is not reported")
+	}
+	next := sampleDecision("D-0000000000A2", "src/**")
+	next.Supersedes = []string{"D-0000000000A1"}
+	mustCreate(t, root, next)
+	if hasDiagnostic(mustLoad(t, root).Errors(), "scope-in-corpus", "") {
+		t.Error("a replaced decision's scope is reported")
+	}
+}

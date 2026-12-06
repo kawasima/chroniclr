@@ -73,7 +73,7 @@ A decision answers at most one question. A decision without a question is allowe
 
 | Force | Meaning | Hook behavior |
 | --- | --- | --- |
-| `required` | Must hold inside the scope. Departing from it means revisiting the decision itself, openly. | An edit in scope is refused until the agent has read the decision in its current context. |
+| `required` | Must hold inside the scope. Departing from it means revisiting the decision itself, with the person you work for. | An edit in scope is refused until the agent has read the decision in its current context. |
 | `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
 | `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
 
@@ -151,6 +151,7 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 | `supersedes-cycle` | error | Decisions supersede each other in a cycle. |
 | `derivation-cycle` | error | `based_on` and `refines` form a cycle. |
 | `question-cycle` | error | The question hierarchy has a cycle. |
+| `scope-in-corpus` | error | A current decision's scope includes a pattern under `.chroniclr/`, where no scope applies. |
 | `fork` | error | A decision has more than one current successor. |
 | `competing-answers` | error | More than one current decision answers the same question. |
 | `conflict` | error | Two current decisions `conflicts_with` each other. |
@@ -179,7 +180,7 @@ A query shows the diagnostics of every record it was built from, not only of the
 | `annotations` | what was added after the decision, with provenance |
 | `related` | force, scope, lifecycle, successors, withdrawals, every diagnostic, reframings of the question and related decisions |
 
-An explanation is one list of blocks: how the decision stands, its question, statement, rationale, conditions for reconsidering, criteria, options, claims, consequences, annotations (newest first), reframed questions, related decisions and context. The summary, the sections and the documents `render` writes are all made from that list. Each block belongs to one section, which prints it in full. Each entry of a block has a head, which the summary shows, and may have detail, such as provenance or arguments, which only the full form has. The summary shows a block whole when it fits. Otherwise it shows the heads of the block's first entries and names the block's section, which has all of it; a block that cannot show even one entry is reduced to a line naming it and its section. Text is cut only between words, or between characters of text without spaces. Every block is sure of the room for that line. The rest of the 8 KiB is shared among the blocks by what each lacks to be whole, with max-min fairness: a block that needs little gets all it needs, and no block gets more than another that is still cut. What a block shown in part leaves unused is shared again in the same way. Within a block, entries share its room the same way, and each entry that is shortened keeps at least 100 bytes; entries that would get less are left out and counted. The summary ends with the receipt. `challenge` and `resolve` are paged like sections. A page that is not the last one says how to get the next.
+An explanation is one list of blocks: how the decision stands, its question, statement, rationale, conditions for reconsidering, criteria, options, claims, consequences, annotations (newest first), reframed questions, related decisions and context. The summary, the sections and the documents `render` writes are all made from that list. Each block belongs to one section, which prints it in full. Each entry of a block has a head, which the summary shows, and may have detail, such as provenance or arguments, which only the full form has. The summary shows a block whole when it fits. Otherwise it shows the heads of the block's entries that fit whole, in order, and names the block's section, which has all of it; a block that cannot show one entry is reduced to a line naming it and its section. Text is never cut: the end of a sentence often holds its conditions, so what does not fit is left out and named instead. Every block is sure of the room for that line. The rest of the 8 KiB is shared among the blocks by what each lacks to be whole, with max-min fairness: a block that needs little gets all it needs, and no block gets more than another that is still shown in part. What a block shown in part leaves unused is shared again in the same way. The summary's heading names the decision by its ID; the statement is the Decision block. Every list that labels a decision with its statement shows the statement whole, and a list that runs out of room leaves out items, never words. The summary ends with the receipt. `challenge` and `resolve` are paged like sections. A page that is not the last one says how to get the next.
 
 The summary ends with a receipt line:
 

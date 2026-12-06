@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -96,59 +97,75 @@ func (h *handler) update(create bool, fn func(*session.State) *output) (*output,
 	return result, err
 }
 
-func (h *handler) dispatch() (*output, error) {
-	in := h.input
-	switch in.HookEventName {
-	case "SessionStart":
-		// Whether the releases match does not depend on the records or the
-		// session's state, and a start that failed is when it matters most.
+// events maps each hook event the plugin registers to what handles it.
+// The plugin registers every tool for the tool events; which tools are
+// handled is decided here alone.
+var events = map[string]func(*handler) (*output, error){
+	// Whether the releases match does not depend on the records or the
+	// session's state, and a start that failed is when it matters most. A
+	// prompt asks again, since either may be updated during a session.
+	"SessionStart": func(h *handler) (*output, error) {
 		out, err := h.sessionStart()
-		return tell(out, releaseNotice()), err
-	case "UserPromptSubmit":
+		return tell("SessionStart", out, releaseNotice()), err
+	},
+	"UserPromptSubmit": func(h *handler) (*output, error) {
 		// It also arrives when a background subagent reports back: work
 		// not settled stays (session.Work).
-		root, err := findRoot(in.Cwd)
-		return h.update(false, func(s *session.State) *output {
+		root, rerr := findRoot(h.input.Cwd)
+		out, err := h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
 			s.Work.Restart()
-			if err == nil {
+			if rerr == nil {
 				s.Work.Meet(root)
 			}
 			return nil
 		})
-	case "Stop":
-		return h.update(false, h.beforeStop)
-	case "SubagentStop":
+		return tell("UserPromptSubmit", out, releaseNotice()), err
+	},
+	"Stop": func(h *handler) (*output, error) { return h.update(false, h.beforeStop) },
+	"SubagentStop": func(h *handler) (*output, error) {
 		// What the subagent changed is observed before its context goes, so
 		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
 			s.Work.ObserveAll() // what fails is found by the next observation
-			if in.AgentID != "" {
-				s.EndAgent(in.AgentID)
+			if h.input.AgentID != "" {
+				s.EndAgent(h.input.AgentID)
 			}
 			return nil
 		})
-	case "PostToolUseFailure":
-		// A command that failed may still have changed files.
-		if shellTools[in.ToolName] {
-			return h.afterBash(false)
-		}
-	case "PostToolUse":
-		switch {
-		case shellTools[in.ToolName]:
-			return h.afterBash(true)
-		case in.ToolName == "Read":
-			return h.withFile(h.afterRead)
-		case editTools[in.ToolName]:
-			return h.withFile(h.afterEdit)
-		}
-	case "PreToolUse":
-		switch {
-		case shellTools[in.ToolName]:
+	},
+	"PreToolUse": func(h *handler) (*output, error) {
+		switch t := h.input.ToolName; {
+		case shellTools[t]:
 			return h.beforeBash()
-		case editTools[in.ToolName]:
+		case editTools[t]:
 			return h.withFile(h.beforeEdit)
 		}
+		return nil, nil
+	},
+	"PostToolUse": func(h *handler) (*output, error) {
+		switch t := h.input.ToolName; {
+		case shellTools[t]:
+			return h.afterBash(true)
+		case t == "Read":
+			return h.withFile(h.afterRead)
+		case editTools[t]:
+			return h.withFile(h.afterEdit)
+		}
+		return nil, nil
+	},
+	// A command that failed may still have changed files.
+	"PostToolUseFailure": func(h *handler) (*output, error) {
+		if shellTools[h.input.ToolName] {
+			return h.afterBash(false)
+		}
+		return nil, nil
+	},
+}
+
+func (h *handler) dispatch() (*output, error) {
+	if handle := events[h.input.HookEventName]; handle != nil {
+		return handle(h)
 	}
 	return nil, nil
 }
@@ -282,7 +299,7 @@ func (h *handler) sessionStart() (*output, error) {
 				continue
 			}
 			current++
-			if d.Force == "required" && coversRepository(d.Scope.Include) {
+			if d.Force == "required" && coversRepository(d.Scope) {
 				if e, err := query.Explain(c, id); err == nil && !ctx.Notified(id, e.ContentHash()) {
 					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d}, e.ContentHash()})
 				}
@@ -290,7 +307,7 @@ func (h *handler) sessionStart() (*output, error) {
 		}
 		n := newNotice()
 		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
-			"When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. " +
+			fmt.Sprintf("When a decision covers code you read or edit you will be told; run `%s` to read why it was made before changing that code. ", inv.Cmd("explain", "<ID>")) +
 			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
 		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path", "<file>"), "")
 		delivered(ctx, repoWide, shown, reached)
@@ -299,8 +316,13 @@ func (h *handler) sessionStart() (*output, error) {
 	})
 }
 
-func coversRepository(include []string) bool {
-	for _, p := range include {
+// coversRepository reports whether s covers every file: an exclusion
+// leaves some out.
+func coversRepository(s decision.Scope) bool {
+	if len(s.Exclude) > 0 {
+		return false
+	}
+	for _, p := range s.Include {
 		if p == "**" || p == "**/*" {
 			return true
 		}
@@ -462,7 +484,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 		ctx:       &s.Context,
 		read:      s.ExplainedByAnyone,
 		heading:   StopChangeHeading,
-		howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.",
+		howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
 	}) {
 		s.Work.Settle(root)
 	}
@@ -521,7 +543,7 @@ func (p pendingDecision) line() string {
 	if n := len(p.Diagnostics); n > 0 {
 		note = fmt.Sprintf(" (%d problem(s) reported; explain shows them)", n)
 	}
-	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.FirstLine(p.Decision.Statement), note)
+	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.OneLine(p.Decision.Statement), note)
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
@@ -641,7 +663,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 		// MaxRequired lines of bounded length always fit.
 		shown, reached := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, ids(missing), all,
 			fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>"))+
-				"You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
+				"You are asked to know these decisions, not to obey them blindly; each says what departing from it takes.")
 		delivered(s, missing, shown, reached)
 	}
 	tellBeyond(n, s, unknownBeyond, t.display(), t.inv, all)
@@ -668,7 +690,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diagnostic, inv render.Invocation, several bool) int {
 	var ls []string
 	for _, d := range ds {
-		ls = append(ls, "- "+render.FirstLine(d.Message))
+		ls = append(ls, "- "+render.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
@@ -765,7 +787,7 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
 			heading:   ShellChangeHeading,
-			howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change, fix it if it does not agree, or say why the decision no longer holds; if you did not make it, say so rather than change it.",
+			howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
 		})
 		hinted := map[string]bool{}
 		for _, target := range targets {
@@ -790,7 +812,7 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 	untold := s.Unshown(c.Root, c.Errors())
 	var ls []string
 	for _, d := range untold {
-		ls = append(ls, "- "+render.FirstLine(d.Message))
+		ls = append(ls, "- "+render.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been shown%s:", len(untold), inCorpus(c.Root, inv, false)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Decisions involved say so when explained.")
@@ -801,15 +823,16 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 // the command was built from, or "" when it is or no plugin runs the hook:
 // the skill and hook settings then describe another program than the one
 // the hooks run. The plugin's directory is known only to a hook the plugin
-// runs. A command older than this check is caught by the plugin itself,
-// which runs `chroniclr version -q` at the start of a session.
+// runs. A command older than this check, 0.2.0, cannot tell.
 func releaseNotice() string {
 	dir := os.Getenv("CLAUDE_PLUGIN_ROOT")
 	if dir == "" {
 		return ""
 	}
-	b, _ := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json"))
-	plugin := chroniclr.ManifestVersion(b)
+	plugin := ""
+	if b, err := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json")); err == nil {
+		plugin, _ = chroniclr.ManifestVersion(b)
+	}
 	if plugin == chroniclr.Version() {
 		return ""
 	}
@@ -822,14 +845,14 @@ func releaseNotice() string {
 		"Install the same release of both: update the chroniclr plugin from /plugin and run /reload-plugins, and run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`.", plugin, chroniclr.Version())
 }
 
-// tell puts msg, for the agent and the person, before what a SessionStart
-// output already says.
-func tell(out *output, msg string) *output {
+// tell puts msg, for the agent and the person, before what the output of
+// event already says.
+func tell(event string, out *output, msg string) *output {
 	if msg == "" {
 		return out
 	}
 	if out == nil {
-		out = addContext("SessionStart", "")
+		out = addContext(event, "")
 	}
 	out.SystemMessage = msg
 	out.HookSpecificOutput.AdditionalContext = strings.TrimSpace(msg + "\n\n" + out.HookSpecificOutput.AdditionalContext)

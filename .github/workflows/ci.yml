@@ -29,7 +29,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CHRONICLR_MODEL_RUNS: 80x60
-        run: go test -run TestHooksKeepTheirPromisesOverRandomWork ./internal/claudecode
+        run: go test ./internal/claudecode
 
   cross:
     runs-on: ubuntu-latest

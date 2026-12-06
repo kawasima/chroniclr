@@ -163,7 +163,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Decisions covering %s:\n", rel)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.FirstLine(m.Decision.Statement), m.MatchedBy)
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), m.MatchedBy)
 		for _, d := range m.Diagnostics {
 			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, d.Message)
 		}
@@ -211,19 +211,12 @@ func runExplain(env Env, args []string) error {
 	return err
 }
 
-// runVersion prints the release. With -q it prints nothing: the plugin
-// runs it at the start of a session only to learn that the command exists
-// and knows its release, which a command older than the release check
-// does not.
+// runVersion prints the release the command was built from.
 func runVersion(env Env, args []string) error {
-	fl := newFlags("version", env.Stderr)
-	quiet := fl.Bool("q", false, "print nothing; succeed only if this command knows its release")
-	if err := fl.Parse(args); err != nil {
+	if err := newFlags("version", env.Stderr).Parse(args); err != nil {
 		return err
 	}
-	if !*quiet {
-		fmt.Fprintf(env.Stdout, "chroniclr %s\n", chroniclr.Version())
-	}
+	fmt.Fprintf(env.Stdout, "chroniclr %s\n", chroniclr.Version())
 	return nil
 }
 
