@@ -1,0 +1,15 @@
+id: A-KT3YR9GBKSXM
+target:
+  decision: D-VSAPP1XWZ84B
+  claim: C6
+text: 'One case from dogfooding, not scenario W. Recording D-7AA8JQN1QMJD from the skill''s example, the agent kept the quotes of "chosen": "true|false" and wrote "true" and "false" as strings. The schema refused the input with "at /options/0/chosen: got string, want boolean", and the next attempt, with JSON booleans, was recorded. The agent picked one of the listed values and did not give up; the refusal named what to change. The claim''s status is left as it was.'
+provenance:
+  source: Claude Code session that recorded D-7AA8JQN1QMJD (local, not in Git)
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-06T12:38:42Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: ec00e5c3fd1d90657937ee22fdcb3fb7ae3c77af

@@ -322,7 +322,7 @@ func (h *handler) sessionStart() (*output, error) {
 		}
 		n := newNotice()
 		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
-			fmt.Sprintf("When a decision covers code you read or edit you will be told; run `%s` to read why it was made before changing that code. ", inv.Cmd("explain", "<ID>")) +
+			"When a decision covers code you read or edit you will be told; run " + explainCommand(inv, "") + " to read why it was made before changing that code. " +
 			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
 		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path", "<file>"), "")
 		delivered(ctx, repoWide, shown, reached)
@@ -499,7 +499,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 		ctx:       &s.Context,
 		read:      s.ExplainedByAnyone,
 		heading:   StopChangeHeading,
-		howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
+		howToRead: "and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
 	}) {
 		s.Work.Settle(root)
 	}
@@ -602,7 +602,19 @@ func tellCovering(n *notice, c *session.Context, t fileTarget, hint string) bool
 }
 
 func explainHint(inv render.Invocation) string {
-	return fmt.Sprintf("Run `%s` to see why a decision was made, what was rejected and what would justify revisiting it.", inv.Cmd("explain", "<ID>"))
+	return "Run " + explainCommand(inv, "") + " to see why a decision was made, what was rejected and what would justify revisiting it."
+}
+
+// explainCommand is how every hook message asks for explain: the command,
+// for which decisions, and the condition on which its receipt counts, which
+// an agent told only part of it chains the command and is not counted as
+// having read the decision. which is "" or says which decisions, such as
+// "for each one".
+func explainCommand(inv render.Invocation, which string) string {
+	if which != "" {
+		which += " "
+	}
+	return fmt.Sprintf("`%s` %sas a command of its own, with nothing piped or chained,", inv.Cmd("explain", "<ID>"), which)
 }
 
 // delivered records what a list of decisions delivered: the first shown
@@ -677,7 +689,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 		}
 		// MaxRequired lines of bounded length always fit.
 		shown, reached := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, ids(missing), all,
-			fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>"))+
+			"Run "+explainCommand(t.inv, "for each one")+" and read it; then retry the edit. "+
 				"You are asked to know these decisions, not to obey them blindly; each says what departing from it takes.")
 		delivered(s, missing, shown, reached)
 	}
@@ -733,7 +745,7 @@ func requiredReading(ds []pendingDecision) (required, beyond []pendingDecision) 
 // cover several files, those not shown are named.
 func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what string, inv render.Invocation, all string) int {
 	heading := fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit:", len(ds), render.MaxRequired, what)
-	shown, reached := n.list(heading, lines(ds), ids(ds), all, fmt.Sprintf("Run `%s` for the ones that bear on it.", inv.Cmd("explain", "<ID>")))
+	shown, reached := n.list(heading, lines(ds), ids(ds), all, "Run "+explainCommand(inv, "for the ones that bear on it")+" and read them.")
 	delivered(c, ds, shown, reached)
 	return reached
 }
@@ -802,7 +814,7 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
 			heading:   ShellChangeHeading,
-			howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
+			howToRead: "and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
 		})
 		hinted := map[string]bool{}
 		for _, target := range targets {
