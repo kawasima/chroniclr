@@ -2,11 +2,12 @@ package render
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -172,10 +173,19 @@ func TestAWordIsReadBackAsTheName(t *testing.T) {
 		t.Skip("no bash")
 	}
 	names := []string{"src/a/X.java", "", "My File.java", "it's $HOME;", "`x`.java", "a\nb", "a\\b", "tab\there", "é\u2028x", "'", "$'x'", "\xff\xfe"}
+	// And names of any bytes but NUL, which no name holds.
+	r := rand.New(rand.NewPCG(5, 6))
+	for range 300 {
+		b := make([]byte, r.IntN(8))
+		for i := range b {
+			b[i] = byte(1 + r.IntN(255))
+		}
+		names = append(names, string(b)+strings.ReplaceAll(recordPieces[r.IntN(len(recordPieces))], "\x00", ""))
+	}
 	var script strings.Builder
 	for _, name := range names {
 		w := Word(name)
-		if strings.ContainsAny(w, "`\n\r") || strings.ContainsRune(w, '\u2028') {
+		if strings.ContainsFunc(w, func(c rune) bool { return c == '`' || unicode.IsControl(c) || c == '\u2028' || c == '\u2029' }) {
 			t.Errorf("Word(%q) = %q", name, w)
 		}
 		fmt.Fprintf(&script, "printf '%%s\\0' %s\n", w)
@@ -188,8 +198,14 @@ func TestAWordIsReadBackAsTheName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); !slices.Equal(got, names) {
-		t.Fatalf("read back %q, want %q", got, names)
+	got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(got) != len(names) {
+		t.Fatalf("read back %d names, want %d", len(got), len(names))
+	}
+	for i := range names {
+		if got[i] != names[i] {
+			t.Errorf("Word(%q) = %s, read back as %q", names[i], Word(names[i]), got[i])
+		}
 	}
 }
 

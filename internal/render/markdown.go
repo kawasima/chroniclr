@@ -270,6 +270,7 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 // Document writes the whole explanation as a stand-alone Markdown document
 // for people, in the spirit of an architecture decision record.
 func Document(w io.Writer, e *query.Explanation) error {
+	e = readable(e)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, OneLine(e.Decision.Statement))
 	for _, k := range blocks(e, DefaultInvocation) {
@@ -280,7 +281,11 @@ func Document(w io.Writer, e *query.Explanation) error {
 }
 
 // blocks lays out an explanation, most important first.
+//
+// It starts from a readable copy of e, so the receipt's content hash, which
+// the caller takes from e, is of what was recorded.
 func blocks(e *query.Explanation, inv Invocation) []block {
+	e = readable(e)
 	d := e.Decision
 	var ks []block
 	add := func(k block) {
@@ -419,7 +424,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 		ls = append(ls, "Supersedes: "+strings.Join(d.Supersedes, ", "))
 	}
 	for _, dg := range e.Diagnostics {
-		ls = append(ls, diagnosticLabel(dg)+": "+dg.Message)
+		ls = append(ls, diagnosticLabel(dg)+": "+indent(dg.Message, "  "))
 	}
 	for _, l := range ls {
 		es = append(es, entry{head: l + "\n"})
@@ -476,7 +481,7 @@ func claimEntry(c decision.Claim, v corpus.Verdicts) entry {
 
 // ClaimLine renders one claim with its status and full provenance.
 func ClaimLine(c decision.Claim) string {
-	en := claimEntry(c, corpus.Verdicts{})
+	en := claimEntry(readable(c), corpus.Verdicts{})
 	return en.head + en.detail
 }
 
@@ -487,10 +492,10 @@ func provenanceLine(p decision.Provenance, at string) string {
 	}
 	s += " (" + p.Extraction
 	if p.Source != "" {
-		s += " of " + p.Source
+		s += " of " + indent(p.Source, "    ")
 	}
 	if p.Revision != "" {
-		s += " at " + p.Revision
+		s += " at " + indent(p.Revision, "    ")
 	}
 	return s + ")"
 }
@@ -540,7 +545,7 @@ func diagnosticLabel(d corpus.Diagnostic) string {
 // diagnostics writes corpus problems that concern a decision.
 func diagnostics(b *strings.Builder, ds []corpus.Diagnostic) {
 	for _, d := range ds {
-		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), d.Message)
+		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), indent(d.Message, "  "))
 	}
 }
 
@@ -554,10 +559,6 @@ func incompleteNote(b *strings.Builder, n int, what string, inv Invocation) {
 		b.WriteString(incomplete(n, what, inv) + "\n")
 	}
 }
-
-// OneLine returns s whole on one line. It labels a record in every list;
-// a list that runs out of room leaves out items, never words.
-func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // para is a text as a block of lines ending with a line break.
 func para(s string) string { return strings.TrimRight(s, "\n") + "\n" }

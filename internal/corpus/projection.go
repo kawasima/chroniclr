@@ -32,7 +32,7 @@ type Diagnostic struct {
 	// Subjects are the records the problem concerns, in ID order. A
 	// decision's explanation shows every diagnostic it is a subject of.
 	Subjects []string `json:"subjects"`
-	Message  string   `json:"message"`
+	Message  string   `json:"message" render:"text"`
 	// Path is the file the problem is reported at. It is not part of the
 	// JSON form, so content hashes do not depend on where the repository is.
 	Path string `json:"-"`

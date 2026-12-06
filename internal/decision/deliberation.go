@@ -7,16 +7,16 @@ import "fmt"
 // even when facts and options stay the same.
 type Criterion struct {
 	ID       string `json:"id" yaml:"id"`
-	Text     string `json:"text" yaml:"text"`
+	Text     string `json:"text" yaml:"text" render:"text"`
 	Priority string `json:"priority,omitempty" yaml:"priority,omitempty"` // must | high | medium | low
 }
 
 // Option is one answer that was considered.
 type Option struct {
 	ID              string `json:"id" yaml:"id"`
-	Text            string `json:"text" yaml:"text"`
+	Text            string `json:"text" yaml:"text" render:"text"`
 	Chosen          bool   `json:"chosen" yaml:"chosen"`
-	RejectedBecause string `json:"rejectedBecause,omitempty" yaml:"rejectedBecause,omitempty"`
+	RejectedBecause string `json:"rejectedBecause,omitempty" yaml:"rejectedBecause,omitempty" render:"text"`
 }
 
 // Argument is a reason for (pro) or against (con) an option, optionally
@@ -25,7 +25,7 @@ type Argument struct {
 	Option    string   `json:"option" yaml:"option"`
 	Criterion string   `json:"criterion,omitempty" yaml:"criterion,omitempty"`
 	Stance    string   `json:"stance" yaml:"stance"` // pro | con
-	Text      string   `json:"text" yaml:"text"`
+	Text      string   `json:"text" yaml:"text" render:"text"`
 	Claims    []string `json:"claims,omitempty" yaml:"claims,omitempty"`
 }
 
@@ -33,36 +33,36 @@ type Argument struct {
 // thing that can be checked, confirmed or refuted on its own.
 type Claim struct {
 	ID         string     `json:"id" yaml:"id"`
-	Text       string     `json:"text" yaml:"text"`
+	Text       string     `json:"text" yaml:"text" render:"text"`
 	Kind       string     `json:"kind" yaml:"kind"`     // fact | assumption | requirement | preference | decision
 	Status     string     `json:"status" yaml:"status"` // unverified | confirmed | refuted
 	Assumed    bool       `json:"assumed,omitempty" yaml:"assumed,omitempty"`
 	Provenance Provenance `json:"provenance" yaml:"provenance"`
-	VerifyBy   string     `json:"verifyBy,omitempty" yaml:"verifyBy,omitempty"`
+	VerifyBy   string     `json:"verifyBy,omitempty" yaml:"verifyBy,omitempty" render:"text"`
 }
 
 // Provenance separates who asserted a claim from who wrote it down, and how
 // the written text relates to its source.
 type Provenance struct {
-	Source     string `json:"source,omitempty" yaml:"source,omitempty"`
+	Source     string `json:"source,omitempty" yaml:"source,omitempty" render:"text"`
 	AssertedBy string `json:"assertedBy" yaml:"assertedBy"`
 	RecordedBy string `json:"recordedBy" yaml:"recordedBy"`
 	Extraction string `json:"extraction" yaml:"extraction"` // quote | summary | inference | observation
 	// Revision pins the version of a source that can change, such as git:<commit>.
-	Revision string `json:"revision,omitempty" yaml:"revision,omitempty"`
+	Revision string `json:"revision,omitempty" yaml:"revision,omitempty" render:"text"`
 	// Excerpt is the part of the source the claim was taken from, as it read then.
-	Excerpt string `json:"excerpt,omitempty" yaml:"excerpt,omitempty"`
+	Excerpt string `json:"excerpt,omitempty" yaml:"excerpt,omitempty" render:"text"`
 }
 
 // Consequences expected at the time of the decision.
 type Consequences struct {
-	Expected          []string `json:"expected,omitempty" yaml:"expected,omitempty"`
-	AcceptedTradeoffs []string `json:"acceptedTradeoffs,omitempty" yaml:"acceptedTradeoffs,omitempty"`
+	Expected          []string `json:"expected,omitempty" yaml:"expected,omitempty" render:"text"`
+	AcceptedTradeoffs []string `json:"acceptedTradeoffs,omitempty" yaml:"acceptedTradeoffs,omitempty" render:"text"`
 }
 
 // Reconsideration states what would justify revisiting the decision.
 type Reconsideration struct {
-	Text   string   `json:"text" yaml:"text"`
+	Text   string   `json:"text" yaml:"text" render:"text"`
 	Claims []string `json:"claims,omitempty" yaml:"claims,omitempty"`
 }
 

@@ -164,7 +164,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Decisions covering %s:\n", shown)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), m.MatchedBy)
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), render.Line(m.MatchedBy))
 		for _, d := range m.Diagnostics {
 			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, render.OneLine(d.Message))
 		}
