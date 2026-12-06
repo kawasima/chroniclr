@@ -42,6 +42,8 @@ The hooks call `chroniclr` from `PATH`. Then, in Claude Code:
 /plugin install chroniclr@chroniclr
 ```
 
+The command and the plugin are one release: the plugin's skill and hook settings describe the command the hooks run. Update them together, with `go install` as above and `claude plugin marketplace update chroniclr` followed by `claude plugin update chroniclr@chroniclr`; a running session picks them up with `/reload-plugins`. Claude Code replaces an installed plugin only when its version changes, so every change to either raises the version in `plugin/.claude-plugin/plugin.json`, which the command is built with; CI checks this. When a session starts with a plugin of another release than the command, the hook says so.
+
 In the repository you want to record decisions for:
 
 ```sh

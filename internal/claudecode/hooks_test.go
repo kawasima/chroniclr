@@ -72,6 +72,7 @@ type hookOut struct {
 		PermissionDecision       string `json:"permissionDecision"`
 		PermissionDecisionReason string `json:"permissionDecisionReason"`
 	} `json:"hookSpecificOutput"`
+	SystemMessage string `json:"systemMessage"`
 }
 
 var (

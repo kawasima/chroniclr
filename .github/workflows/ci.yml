@@ -81,3 +81,33 @@ jobs:
           else
             scripts/check-published-records.sh "origin/$CANONICAL" "$PUSH_BEFORE" HEAD
           fi
+
+  # The command and the plugin are installed separately, and Claude Code
+  # replaces an installed plugin only when its version changes, so a change
+  # to either is a new release. The version is written once, in the
+  # plugin's manifest, which the command embeds (version.go).
+  release:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A change to the command or the plugin has a new version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          manifest=plugin/.claude-plugin/plugin.json
+          if git diff --quiet "$BASE" HEAD -- plugin cmd internal version.go go.mod go.sum ':(exclude,glob)**/*_test.go' ':(exclude)internal/**/testdata/**'; then
+            echo "Neither the command nor the plugin changed."
+            exit 0
+          fi
+          before=$(git show "$BASE:$manifest" | jq -er .version)
+          after=$(jq -er .version "$manifest")
+          if [ "$before" = "$after" ]; then
+            echo "The command or the plugin changed, but $manifest still has version $after." >&2
+            echo "Raise it, or installed plugins keep the old skill and hook settings." >&2
+            exit 1
+          fi
+          echo "Version $before -> $after."

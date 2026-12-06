@@ -68,6 +68,7 @@ type output struct {
 	HookSpecificOutput *specificOutput `json:"hookSpecificOutput,omitempty"`
 	Decision           string          `json:"decision,omitempty"`
 	Reason             string          `json:"reason,omitempty"`
+	SystemMessage      string          `json:"systemMessage,omitempty"`
 }
 
 type specificOutput struct {
