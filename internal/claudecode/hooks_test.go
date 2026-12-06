@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -561,5 +562,26 @@ func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 	ctx := o.HookSpecificOutput.AdditionalContext
 	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 statement D-0000000000R1") || strings.Contains(ctx, "- "+preferredID) {
 		t.Fatalf("unexpected session context: %q", ctx)
+	}
+}
+
+// tests/acceptance/summarize.sh counts refused edits and Stop checks by
+// phrases of the hook's output; a reworded message would make it count
+// zero without failing.
+func TestAcceptanceSummaryPhrasesMatchHookOutput(t *testing.T) {
+	script, err := os.ReadFile("../../tests/acceptance/summarize.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	phrases := regexp.MustCompile(`grep -c '([^']+)'`).FindAllStringSubmatch(string(script), -1)
+	if len(phrases) == 0 {
+		t.Fatal("no counted phrases found in summarize.sh")
+	}
+	root := fixture(t)
+	outputs := edit(t, root, "src/ast/Node.java").HookSpecificOutput.PermissionDecisionReason + "\n" + StopChecklist
+	for _, p := range phrases {
+		if !strings.Contains(outputs, p[1]) {
+			t.Errorf("summarize.sh counts %q, which no hook output contains", p[1])
+		}
 	}
 }

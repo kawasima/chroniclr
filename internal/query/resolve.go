@@ -17,12 +17,6 @@ type Match struct {
 	Diagnostics []corpus.Diagnostic
 }
 
-var forceRank = map[decision.Force]int{
-	decision.ForceRequired:  0,
-	decision.ForcePreferred: 1,
-	decision.ForcePrecedent: 2,
-}
-
 // Resolution is the answer to which decisions apply to a path, together
 // with whether the corpus could be searched completely.
 type Resolution struct {
@@ -60,8 +54,8 @@ func Resolve(c *corpus.Corpus, rels ...string) Resolution {
 	}
 	sort.Slice(res.Matches, func(i, j int) bool {
 		a, b := res.Matches[i].Decision, res.Matches[j].Decision
-		if forceRank[a.Force] != forceRank[b.Force] {
-			return forceRank[a.Force] < forceRank[b.Force]
+		if a.Force != b.Force {
+			return a.Force.Stronger(b.Force) // stronger first
 		}
 		return a.ID < b.ID
 	})
