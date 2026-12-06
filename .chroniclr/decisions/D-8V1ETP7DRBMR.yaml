@@ -1,0 +1,128 @@
+id: D-8V1ETP7DRBMR
+question: Q-GZWSAZZ7GFY4
+statement: 'A change is a file holding something else than at the earlier observation, and Git''s state is only how what a file holds is found: a file dirty then is compared by its identity; a file clean then held the earlier HEAD''s, so it changed if, clean now, the commits in between changed it, or, dirty now, if the status shows it differs from HEAD while HEAD stayed, and otherwise if Git, comparing it with the earlier HEAD through a throwaway index of just those files, says so.'
+rationale: 'Every false change found came from reading a change of Git''s state as a change of a file: committing an observed edit, reset --soft or --mixed, rm --cached, and staging then restoring all moved HEAD or the index without touching a file. Deciding against what a file holds removes the class rather than one Git operation at a time. Git''s own comparison handles filters, modes and symbolic links. Ordinary edits are settled by the status that is already taken, so they cost nothing more; only a file that becomes dirty after HEAD moved, or whose status is not conclusive, costs three Git processes.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+context: 'Issue #15: a turn that only committed changes an earlier turn was asked about was asked again. PR #18 first stopped counting commits for files dirty at the earlier observation. Its review, pasted into the session without an author, found the symmetric case, a file clean then and dirty now after reset --soft, and named the cause as confusing the means of observation with what is observed. A table of Git operations then showed five cases counted wrongly at git:248da11: reset --soft, reset --mixed, reset --mixed leaving an added file untracked, rm --cached, and staging then restoring.'
+criteria:
+- id: K1
+  text: No operation that leaves every file's content as it was is reported as a change
+  priority: must
+- id: K2
+  text: Every change a file's content shows is reported, as far as D-XHNM45AAP9Q1's identity finds it
+  priority: must
+- id: K3
+  text: An observation after an ordinary edit costs no more Git processes
+  priority: high
+- id: K4
+  text: New Git operations need no case of their own
+  priority: high
+options:
+- id: O1
+  text: Decide by what files hold; settle a newly dirty file from the status when HEAD stayed and the status is conclusive, else have Git compare it with the earlier HEAD through a throwaway index of those files
+  chosen: true
+- id: O2
+  text: Leave out of the commits only the files dirty at the earlier observation
+  chosen: false
+  rejectedBecause: It fixes the commit of observed edits but still reads reset, rm --cached and staging as changes.
+- id: O3
+  text: Have Git compare every newly dirty file with the earlier HEAD
+  chosen: false
+  rejectedBecause: Three more Git processes, about 25 ms, at every observation where a file is first edited.
+- id: O4
+  text: Read the whole earlier HEAD into a throwaway index with read-tree and compare
+  chosen: false
+  rejectedBecause: An index without stat data makes Git read every file of the working tree.
+- id: O5
+  text: Compare with git diff against the earlier HEAD using the real index
+  chosen: false
+  rejectedBecause: A file removed from the index but still in the working tree, as rm --cached leaves it, is reported as deleted.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: All operations in the table that leave contents as they were report nothing.
+  claims:
+  - C1
+- option: O1
+  criterion: K3
+  stance: pro
+  text: Edits, staged edits and commits of observed edits take as long as before.
+  claims:
+  - C2
+- option: O2
+  criterion: K1
+  stance: con
+  text: Five operations in the table were still reported.
+  claims:
+  - C1
+- option: O3
+  criterion: K3
+  stance: con
+  text: Each Git process costs about 8 ms to start.
+  claims:
+  - C3
+- option: O5
+  criterion: K1
+  stance: con
+  text: rm --cached is reported as a change.
+  claims:
+  - C4
+claims:
+- id: C1
+  text: TestSinceReportsWhatFilesHoldNotWhatGitSays passes with O1 and, with Since as at git:248da11, fails for reset --soft, reset --mixed, reset --mixed leaving an added file untracked, rm --cached, and staging then restoring.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:248da11
+- id: C2
+  text: On a clone of this repository, the median PostToolUse Bash hook took 26.0 ms after an edit, 46.5 ms after committing an observed edit and 25.3 ms after a staged edit with O1, against 25.7, 46.1 and 24.8 ms before.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing of the chroniclr binary built from the working tree, 15 runs per case on an Apple silicon Mac
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: git --version takes a median of 7.7 ms, and ls-tree, update-index and diff on a one-entry index about 9 ms each, on this repository.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing on a clone of this repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: After git rm --cached of a file whose content is unchanged, git diff --name-only against HEAD lists the file.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Commits, resets and index operations that leave contents as they were are not reported.
+  - A turn that only commits or reorganizes commits is not asked to record.
+  acceptedTradeoffs:
+  - A file that becomes dirty after HEAD moved, or whose status is not conclusive, costs three Git processes.
+  - A file dirty at the earlier observation is still compared by D-XHNM45AAP9Q1's identity, so rewriting it with the same bytes still counts.
+reconsiderWhen:
+- text: A Git status code that this rule takes as conclusive turns out to allow a working-tree file equal to HEAD.
+- text: Observations after HEAD moved become common enough that three more Git processes are noticed.
+  claims:
+  - C3
+recorded:
+  at: '2026-12-06T13:08:25Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 248da11aaa3191e016aec3c1fb37a4f90340ab94

@@ -1,0 +1,8 @@
+id: Q-GZWSAZZ7GFY4
+text: How does comparing two observations of a working tree tell whether a file changed, when Git's state of the file may change without the file?
+background: A snapshot keeps HEAD and an identity for each dirty file. Being dirty is relative to HEAD, which a commit or reset moves, and to the index, which git add or rm --cached changes, without touching the file.
+recorded:
+  at: '2026-12-06T13:08:02Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 248da11aaa3191e016aec3c1fb37a4f90340ab94

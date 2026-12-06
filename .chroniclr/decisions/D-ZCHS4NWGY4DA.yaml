@@ -1,0 +1,234 @@
+id: D-ZCHS4NWGY4DA
+question: Q-GZWSAZZ7GFY4
+statement: 'A change is a file holding something else than at the earlier observation, and Git''s state is only how what a file holds is found: a file dirty then is compared by its identity; a file clean then held the earlier HEAD''s, so it changed if, clean now, the commits in between changed it, or, dirty now, if the status shows it differs from HEAD while HEAD stayed, and otherwise if Git compares it with the earlier HEAD and says so, through a throwaway index of just those files that takes the repository''s settings of what a file holds (modes, symbolic links, line endings, filters) and none of how an index is kept (core.ignoreStat, core.splitIndex, core.fsmonitor, core.untrackedCache, index.sparse). At the boundary with Git, a path is a file and never a pattern, and a commit is gone only when Git says it does not hold it; Git failing to answer is an error, never an answer.'
+rationale: 'Every false change and missed change found so far came from reading something of Git''s as something of the files: its state as a change of a file, its index settings as ours, a file name as a pattern, and a failing command as a missing commit. Deciding against what a file holds removes the first class; splitting settings into what a file holds, which is what Git compares by, and how an index is kept, which belongs to the repository''s index and not ours, removes the second; passing every path literally and taking only Git''s explicit answer as absence remove the last two, for every Git call of the package at once rather than at the call that was found. Ordinary edits are settled by the status already taken and cost nothing more.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+context: 'D-Y49QQM79RDVH, on the same branch, named the files it compared to ls-tree, which Git read as pathspecs, and took any failure of ls-tree, as of cat-file in between, for the earlier commit being gone. A third review of PR #18, pasted into the session without an author, showed that a file named :(glob)foo made ls-tree fail, after which every file compared with it was taken as new and a deleted file was missed; that the symbolic link cases did not go through the throwaway index; that three of the index settings kept out were not shown to matter; and that the decision''s promise of leaving the Git directory as it was went beyond what reading a split index does.'
+criteria:
+- id: K1
+  text: For files clean at the earlier observation, no operation that leaves their content as it was is reported as a change
+  priority: must
+- id: K2
+  text: Every change of a file's content is reported, as far as D-XHNM45AAP9Q1's identity and Git's comparison find it, and what cannot be established is an error rather than an answer
+  priority: must
+- id: K3
+  text: An observation after an ordinary edit costs no more Git processes
+  priority: high
+- id: K4
+  text: New Git operations, settings and file names need no case of their own
+  priority: high
+- id: K5
+  text: The comparison through the throwaway index leaves the repository's index and Git directory as they were
+  priority: must
+options:
+- id: O1
+  text: Decide by what files hold; settle a newly dirty file from the status when HEAD stayed and it is conclusive, else compare it with the earlier HEAD in a throwaway index that takes what-a-file-holds settings and none of how an index is kept; pass every path to Git literally, and take a commit as gone only on Git's explicit answer
+  chosen: true
+- id: O2
+  text: Leave out of the commits only the files dirty at the earlier observation
+  chosen: false
+  rejectedBecause: It still reads reset, rm --cached and staging as changes.
+- id: O3
+  text: Have Git compare every newly dirty file with the earlier HEAD
+  chosen: false
+  rejectedBecause: Three more Git processes, about 25 ms, at every observation where a file is first edited.
+- id: O4
+  text: Read the whole earlier HEAD into a throwaway index with read-tree
+  chosen: false
+  rejectedBecause: An index without stat data makes Git read every file of the working tree.
+- id: O5
+  text: Compare with git diff against the earlier HEAD using the real index
+  chosen: false
+  rejectedBecause: A file removed from the index but still in the working tree, as rm --cached leaves it, is reported as deleted.
+- id: O6
+  text: Give the throwaway index every setting of the repository
+  chosen: false
+  rejectedBecause: core.ignoreStat marks its entries as assumed unchanged, so a change is missed, and core.splitIndex writes shared index files into the repository.
+- id: O7
+  text: Give the throwaway index no setting of the repository
+  chosen: false
+  rejectedBecause: File modes, symbolic links, line endings and filters decide what Git takes a file to hold; without them the comparison is not Git's.
+- id: O8
+  text: Pass --literal-pathspecs only to the ls-tree that names files
+  chosen: false
+  rejectedBecause: The next Git call given a path would have to remember it; setting GIT_LITERAL_PATHSPECS for every call of the package makes a path a file everywhere.
+- id: O9
+  text: Take any failure to read the earlier commit as the commit being gone
+  chosen: false
+  rejectedBecause: A failure that is not absence, such as a path Git rejects or an object it cannot read, then makes every compared file look new and hides real changes.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: All operations in the table that leave contents as they were report nothing.
+  claims:
+  - C1
+- option: O1
+  criterion: K3
+  stance: pro
+  text: Edits, staged edits and commits of observed edits take as long as before.
+  claims:
+  - C2
+- option: O1
+  criterion: K5
+  stance: pro
+  text: Every compared case, run again with the index settings on, reports the same and leaves the Git directory and the index as they were.
+  claims:
+  - C6
+- option: O1
+  criterion: K4
+  stance: pro
+  text: Files named like pathspecs are compared as files.
+  claims:
+  - C9
+- option: O3
+  criterion: K3
+  stance: con
+  text: Each Git process costs about 8 ms to start.
+  claims:
+  - C3
+- option: O5
+  criterion: K1
+  stance: con
+  text: rm --cached is reported as a change.
+  claims:
+  - C4
+- option: O6
+  criterion: K2
+  stance: con
+  text: A change after rm --cached is missed under core.ignoreStat.
+  claims:
+  - C5
+- option: O9
+  criterion: K2
+  stance: con
+  text: A file named :(glob)foo made ls-tree fail and a deleted file was missed.
+  claims:
+  - C9
+claims:
+- id: C1
+  text: TestSinceReportsWhatFilesHoldNotWhatGitSays fails, with Since as at git:248da11, for reset --soft, reset --mixed, reset --mixed leaving an added file untracked, rm --cached, and staging then restoring.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:248da11
+- id: C2
+  text: On a clone of this repository, the median PostToolUse Bash hook took 26.0 ms after an edit, 46.5 ms after committing an observed edit and 25.3 ms after a staged edit, against 25.7, 46.1 and 24.8 ms before the change.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing of the chroniclr binary built from git:3665700, 15 runs per case on an Apple silicon Mac
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: git --version takes a median of 7.7 ms, and ls-tree, update-index and diff on a one-entry index about 9 ms each, on this repository.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing on a clone of this repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: After git rm --cached of a file whose content is unchanged, git diff --name-only against HEAD lists the file.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: With core.ignoreStat set, update-index --index-info into a throwaway index marks the entry assumed unchanged and diff then lists nothing for a changed file; with -c core.ignoreStat=false on both commands it lists the file.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C6
+  text: Every case of TestSinceReportsWhatFilesHoldNotWhatGitSays that Git compares with the earlier HEAD passes again with core.ignoreStat, core.splitIndex, core.untrackedCache and index.sparse set for the observation, results and Git directory unchanged; with none of the settings kept from the throwaway index, ten of those runs fail.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C7
+  text: git status reports no change to a file whose entry in the repository's index is marked assumed unchanged or skip-worktree.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C8
+  text: Git freshens the modification time of a shared index file whenever it reads a split index, git status with GIT_OPTIONAL_LOCKS=0 included.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C9
+  text: Without GIT_LITERAL_PATHSPECS, the table case with files named :(glob)g and :x fails because ls-tree exits 128; with it, only the deleted file is reported.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C10
+  text: git cat-file -e on a full object name that is not in the repository exits 1 with nothing on stderr; outside a repository it exits 128.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0, and TestHeldTellsAGoneCommitFromAFailure
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Commits, resets and index operations that leave contents as they were are not reported.
+  - A turn that only commits or reorganizes commits is not asked to record.
+  - The comparison through the throwaway index reports the same, and writes nothing into the repository, whatever its settings of how an index is kept.
+  - A file name is never read as a pattern by any Git call of the package.
+  - When Git cannot say whether the earlier commit is there, the observation fails rather than reporting.
+  acceptedTradeoffs:
+  - A file that becomes dirty after HEAD moved, or whose status is not conclusive, costs three Git processes.
+  - A file dirty at the earlier observation is still compared by D-XHNM45AAP9Q1's identity, so rewriting it with the same bytes still counts.
+  - 'What Git''s comparison takes as the same is the same: a difference a clean filter or line-ending conversion removes is no change, and where core.fileMode is false a mode change is none.'
+  - 'The status that starts every observation reads the repository''s own index as Git does: a file it marks assumed unchanged or skip-worktree is not seen to change, like an ignored file, and reading a split index freshens its shared index file''s time.'
+  - core.fsmonitor is kept from the throwaway index without a test, since one needs a running monitor.
+reconsiderWhen:
+- text: A Git status code this rule takes as conclusive turns out to allow a working-tree file equal to HEAD.
+- text: Observations after HEAD moved become common enough that three more Git processes are noticed.
+  claims:
+  - C3
+- text: Git gains another setting of how an index is kept that changes what a fresh index compares or writes outside it.
+- text: Files marked assumed unchanged or skip-worktree turn out to be edited in sessions and their decisions missed.
+  claims:
+  - C7
+- text: git cat-file -e changes how it reports a missing object.
+  claims:
+  - C10
+supersedes:
+- D-Y49QQM79RDVH
+recorded:
+  at: '2026-12-06T13:54:30Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 618fa97112d842fb8a9a1f0551bc72017272701a

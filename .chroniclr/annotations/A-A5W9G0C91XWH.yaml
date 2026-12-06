@@ -1,0 +1,14 @@
+id: A-A5W9G0C91XWH
+target:
+  decision: D-XHNM45AAP9Q1
+text: 'A change is a difference in what a file holds between two observations, and a commit is how the content of a clean file is known. Until git:f75c653 every file in the commits between two observations counted as changed, including files already dirty at the first observation, whose content Since had just compared and found the same; so committing changes an earlier turn was asked about made a turn that wrote no code be asked again (issue #15), and committing the user''s own edits from before the turn counted as the agent''s. Now the commits speak only for files clean at the first observation; a file dirty then is judged by what it holds, so one changed again as it is committed is still found. TestSinceSeesCommitsAndResets and TestCommittingChangesAlreadyAskedAboutIsNotAskedAgain fail without this and pass with it.'
+provenance:
+  source: code:internal/worktree/worktree.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-06T12:57:13Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: f75c653cc85b55f189f4ec1720e6ab6bfb219df2

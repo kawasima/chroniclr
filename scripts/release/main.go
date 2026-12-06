@@ -27,6 +27,7 @@ import (
 	"github.com/kawasima/chroniclr"
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/gitcmd"
 )
 
 const (
@@ -135,7 +136,7 @@ func ruleAt(at string) (*decision.Decision, error) {
 			objects.WriteString(f[2] + "\n")
 		}
 	}
-	cmd := exec.Command("git", "cat-file", "--batch")
+	cmd := gitcmd.Command("", "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(objects.String())
 	blobs, err := cmd.Output()
 	if err != nil {
@@ -213,7 +214,7 @@ func released(p string, scopes []decision.Scope) bool {
 }
 
 func git(args ...string) ([]byte, error) {
-	out, err := exec.Command("git", args...).Output()
+	out, err := gitcmd.Command("", args...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

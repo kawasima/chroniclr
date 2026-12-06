@@ -1,0 +1,110 @@
+id: D-C6D7J548J1Y1
+question: Q-67JKAK11RTWD
+statement: Every Git command of Chroniclr is built by gitcmd.Command, which runs it with no Git variable of the environment Chroniclr was started in except those naming where Git and the user's own settings are installed (GIT_EXEC_PATH, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM), and with GIT_OPTIONAL_LOCKS=0 and GIT_LITERAL_PATHSPECS=1.
+rationale: 'What Chroniclr asks Git is always about the repository of a directory it names, read as that repository''s files and settings say. Inherited Git variables answer another question: GIT_DIR and GIT_INDEX_FILE name another repository or index, GIT_CONFIG_PARAMETERS adds a parent Git''s settings, the pathspec variables change how a path is read or make Git refuse to run, and GIT_TRACE writes to stderr, which is read to tell a missing object from a failure. Keeping a short list of what is installed, rather than removing a list of what is harmful, makes a variable Git adds later harmless without a case of its own. Putting the rule in one package makes the observation, the base commit of a record and the release check follow it alike.'
+force: precedent
+scope:
+  include:
+  - internal/gitcmd/**
+context: 'D-ZCHS4NWGY4DA set GIT_LITERAL_PATHSPECS for every Git command of internal/worktree on top of the inherited environment. A fourth review of PR #18, pasted into the session without an author, showed that an inherited GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS then makes every git status fail, so no change made with a shell is observed, and proposed zeroing the four pathspec variables. Looking for the same cause showed that inherited GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE make status answer about another repository, and GIT_TRACE turns a missing commit into an error; internal/cli and scripts/release ran Git with the inherited environment too.'
+criteria:
+- id: K1
+  text: What Git answers depends only on the directory named, its repository and the settings installed for the user
+  priority: must
+- id: K2
+  text: A Git variable added later needs no change here
+  priority: high
+- id: K3
+  text: Settings the user installed, such as line endings in the global config, are read as the user's own Git reads them
+  priority: high
+options:
+- id: O1
+  text: Drop every inherited GIT_ variable except those naming where Git and the user's settings are installed, then set the variables Chroniclr needs, in one package all Git commands use
+  chosen: true
+- id: O2
+  text: Zero the four pathspec variables next to GIT_LITERAL_PATHSPECS in internal/worktree
+  chosen: false
+  rejectedBecause: Inherited GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS and GIT_TRACE still change the answer, and the other packages are left out.
+- id: O3
+  text: Drop the variables git rev-parse --local-env-vars lists
+  chosen: false
+  rejectedBecause: The list holds what names a repository, not the pathspec or trace variables, and it changes with the Git installed.
+- id: O4
+  text: Drop every inherited GIT_ variable
+  chosen: false
+  rejectedBecause: A user who keeps the global config elsewhere with GIT_CONFIG_GLOBAL would have Chroniclr read line endings and filters differently from their own Git.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Observation with a hostile Git environment reports what it reports without one.
+  claims:
+  - C1
+- option: O2
+  criterion: K1
+  stance: con
+  text: With only the pathspec variables zeroed, an inherited GIT_DIR makes the observation report nothing.
+  claims:
+  - C2
+- option: O1
+  criterion: K2
+  stance: pro
+  text: Only a list of what is kept is written down.
+- option: O1
+  criterion: K3
+  stance: pro
+  text: The variables locating installed settings are kept.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: TestSinceIgnoresTheGitEnvironmentItRunsIn passes with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE naming another repository, GIT_CONFIG_PARAMETERS setting core.ignoreStat, the three pathspec variables and GIT_TRACE set, and fails with exit 128 from git status when the environment is inherited.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: With only variables ending in _PATHSPECS left out, the same test reports no change instead of sub/a and sub/b.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: TestEnvironKeepsNoGitVariableButWhereGitIsInstalled keeps GIT_EXEC_PATH, GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM and drops the others whatever their case.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/gitcmd/gitcmd_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: git 2.54.0 refuses to run when GIT_LITERAL_PATHSPECS is set together with GIT_GLOB_PATHSPECS, saying the global literal pathspec setting is incompatible with all other global pathspec settings.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Chroniclr observes, records and checks the repository of the directory it names, also when run from a Git hook.
+  - The variables a Git command needs are set in one place.
+  acceptedTradeoffs:
+  - 'A person who points Git at a repository with GIT_DIR and GIT_WORK_TREE, as some keep dotfiles, is not observed in that repository: Chroniclr finds repositories by directory.'
+  - scripts/check-published-records.sh, a shell script run only in CI, keeps the environment the workflow gives it.
+reconsiderWhen:
+- text: Git gains a variable that says where installed settings or attributes are, and it is not in the kept list.
+- text: Users ask to have Chroniclr follow GIT_DIR and GIT_WORK_TREE.
+recorded:
+  at: '2026-12-06T14:04:48Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1f0d71c48c06ea2425472187298b839f206ddd1f
