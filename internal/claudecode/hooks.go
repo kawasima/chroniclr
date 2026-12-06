@@ -774,7 +774,7 @@ func withRelease(out *output) *output {
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json"))
 	plugin := chroniclr.ManifestVersion(b)
-	if plugin == chroniclr.Version {
+	if plugin == chroniclr.Version() {
 		return out
 	}
 	if plugin == "" {
@@ -783,7 +783,7 @@ func withRelease(out *output) *output {
 		plugin = "version " + plugin
 	}
 	msg := fmt.Sprintf("Chroniclr: the plugin Claude Code loaded is %s, but the chroniclr command is version %s, so the skill and hook settings do not match the program the hooks run. "+
-		"Install the same release of both: update the chroniclr plugin from /plugin and run /reload-plugins, and run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`.", plugin, chroniclr.Version)
+		"Install the same release of both: update the chroniclr plugin from /plugin and run /reload-plugins, and run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`.", plugin, chroniclr.Version())
 	if out == nil {
 		out = addContext("SessionStart", "")
 	}

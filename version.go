@@ -12,8 +12,10 @@ import (
 //go:embed plugin/.claude-plugin/plugin.json
 var manifest []byte
 
-// Version is the release the command was built from.
-var Version = ManifestVersion(manifest)
+// Version returns the release the command was built from. It is read when
+// asked, not when the program starts: every hook is a process of its own,
+// and only SessionStart asks.
+func Version() string { return ManifestVersion(manifest) }
 
 // ManifestVersion reads the version of a plugin manifest, or "" if it has
 // none.

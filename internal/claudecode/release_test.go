@@ -13,14 +13,14 @@ import (
 // the person both, before what SessionStart had to say; the same release
 // is not mentioned, nor is it when no plugin runs the hook.
 func TestWithReleaseTellsWhenThePluginIsAnotherRelease(t *testing.T) {
-	if chroniclr.Version == "" {
+	if chroniclr.Version() == "" {
 		t.Fatal("the command has no version: the plugin manifest it embeds has none")
 	}
 	for _, tc := range []struct {
 		name, manifest string // "-": no plugin runs the hook
 		told           bool
 	}{
-		{"same release", `{"version":"` + chroniclr.Version + `"}`, false},
+		{"same release", `{"version":"` + chroniclr.Version() + `"}`, false},
 		{"other release", `{"version":"0.0.1"}`, true},
 		{"no manifest", "", true},
 		{"no plugin", "-", false},
@@ -46,7 +46,7 @@ func TestWithReleaseTellsWhenThePluginIsAnotherRelease(t *testing.T) {
 					continue
 				}
 				ctx := out.HookSpecificOutput.AdditionalContext
-				if !strings.Contains(out.SystemMessage, "version "+chroniclr.Version) || !strings.HasPrefix(ctx, out.SystemMessage) ||
+				if !strings.Contains(out.SystemMessage, "version "+chroniclr.Version()) || !strings.HasPrefix(ctx, out.SystemMessage) ||
 					(before != nil && !strings.HasSuffix(ctx, "The rest.")) {
 					t.Errorf("not told, or what SessionStart said was lost: %+v", out.HookSpecificOutput)
 				}
