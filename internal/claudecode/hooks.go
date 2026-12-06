@@ -602,7 +602,7 @@ func tellCovering(n *notice, c *session.Context, t fileTarget, hint string) bool
 }
 
 func explainHint(inv render.Invocation) string {
-	return fmt.Sprintf("Run `%s` to see why a decision was made, what was rejected and what would justify revisiting it.", inv.Cmd("explain", "<ID>"))
+	return fmt.Sprintf("Run `%s` as a command of its own, with nothing piped or chained, to see why a decision was made, what was rejected and what would justify revisiting it.", inv.Cmd("explain", "<ID>"))
 }
 
 // delivered records what a list of decisions delivered: the first shown
