@@ -178,18 +178,22 @@ func (w *Work) Meet(root string) {
 	tree.Met, tree.Last = true, snap
 }
 
-// ErrNotMet is returned by Observe for a tree that could not be recorded in
-// this turn, so that what changed in it is not known.
+// ErrNotMet is returned by Observe for a tree that had not been recorded
+// in this turn, so that what changed in it until now is not known.
 var ErrNotMet = errors.New("working tree not recorded")
 
 // Observe compares the working tree of the corpus at root with the last
 // observation and records the files that changed. Only a comparison that
 // succeeded moves the last observation on. A tree outside Git has nothing
-// to observe.
+// to observe. A tree that could not be recorded is recorded now, if it can
+// be, so that it is compared from now on, whatever hook comes next.
 func (w *Work) Observe(root string) error {
 	tree := w.Trees[root]
 	switch {
-	case tree == nil || !tree.Met:
+	case tree == nil:
+		return ErrNotMet
+	case !tree.Met:
+		w.Meet(root)
 		return ErrNotMet
 	case tree.Last == nil:
 		return nil
@@ -483,6 +487,16 @@ func (s *Context) Reached(root string, d corpus.Diagnostic, r Reach) {
 	f := Fingerprint(d)
 	if s.Problems[root][f] != Shown {
 		s.Problems[root][f] = r
+	}
+}
+
+// Loaded drops, in every context, the problems of the corpus at root that
+// it no longer has. A fixed problem is fixed for every agent, whichever
+// hook read the corpus, so it is told again if it comes back.
+func (s *State) Loaded(root string, current []corpus.Diagnostic) {
+	s.Context.Forget(root, current)
+	for _, c := range s.Agents {
+		c.Forget(root, current)
 	}
 }
 

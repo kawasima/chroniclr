@@ -26,27 +26,50 @@ import (
 //     window, or at least one of them when they do not all fit; the end
 //     of a turn that asks does the same for those nobody read.
 //   - once: no check tells an agent the same decision twice in a window.
-//   - settle: a tree is settled only while every record can be read, and
-//     only when each required decision covering its changes was read or
-//     named at the end of a turn, and each binding one beyond them reached
-//     the main agent.
+//   - settle: a tree is settled only when it was observed, while every
+//     record can be read, and only when each required decision covering
+//     its changes was read or named at the end of a turn, and each binding
+//     one beyond them reached the main agent.
+//   - ask: the first end of a turn asks while code changes are kept.
+//   - problems: each agent working on changes is told once each time a
+//     record breaks; a record fixed and broken again breaks again.
+//
+// Observation itself can fail: Git cannot read a broken index. A tree that
+// could not be recorded is recorded at the next observation that can, and
+// compared from then on.
 //
 // A window runs from one settling of the tree to the next. The model below
 // keeps what the test did; it shares nothing with the hooks' state but the
 // corpus resolution.
+//
+// By default it makes a few short runs, to keep the package's tests fast;
+// CHRONICLR_MODEL_RUNS=<runs>x<steps> makes more and longer ones, as CI
+// does, which reach the longer sequences some defects need.
 func TestHooksKeepTheirPromisesOverRandomWork(t *testing.T) {
 	t.Parallel()
-	for seed := range 6 {
+	runs, steps := 6, 30
+	if v := os.Getenv("CHRONICLR_MODEL_RUNS"); v != "" {
+		if _, err := fmt.Sscanf(v, "%dx%d", &runs, &steps); err != nil {
+			t.Fatalf("CHRONICLR_MODEL_RUNS=%q: %v", v, err)
+		}
+	}
+	for seed := range runs {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
-			runModel(t, rand.New(rand.NewSource(int64(seed))), 30)
+			runModel(t, rand.New(rand.NewSource(int64(seed))), steps)
 		})
 	}
 }
 
 var decisionIDs = regexp.MustCompile(`D-[0-9A-Z]{12}`)
 
-const brokenRecord = ".chroniclr/decisions/D-0000000000X1.yaml"
+const (
+	// brokenRecord is a record file that cannot be read when present.
+	brokenRecord = ".chroniclr/decisions/D-0000000000X1.yaml"
+	// unloadable, when present, is a file where a directory of records
+	// belongs, so that the corpus cannot be loaded.
+	unloadable = ".chroniclr/reframings"
+)
 
 var modelFiles = []string{"src/ast/Node.java", "src/util/Strings.java", "src/hot0/A.java", "src/hot1/A.java", "src/hot2/A.java"}
 
@@ -81,6 +104,15 @@ type model struct {
 	prompted     bool
 	writes       int
 	corpus       *corpus.Corpus // as recorded; the test changes no decision
+	// Git's index: broken or not, its bytes, and whether the tree is
+	// recorded.
+	gitBroken, met bool
+	index          []byte
+	// Breakings of the record: which one this is, whether a hook has read
+	// the records since it was fixed, and the breaking each agent was told.
+	breaking   int
+	fixSeen    bool
+	toldBroken map[string]int
 }
 
 func runModel(t *testing.T, r *rand.Rand, steps int) {
@@ -94,7 +126,10 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 		content: map[string]string{"src/ast/Node.java": head["src/ast/Node.java"], "src/util/Strings.java": head["src/util/Strings.java"]},
 		changed: map[string]bool{}, live: map[string]map[string]bool{}, window: map[string]map[string]bool{},
 		toldShell: map[string]map[string]bool{}, namedAtStop: map[string]bool{}, knownMain: map[string]bool{},
-		corpus: c,
+		corpus: c, met: true, toldBroken: map[string]int{},
+	}
+	if m.index, err = os.ReadFile(filepath.Join(root, ".git", "index")); err != nil {
+		t.Fatal(err)
 	}
 	m.rebase()
 	// The agents work from outside the repository, which they reach with
@@ -104,7 +139,7 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 	prompt(t, m.cwd)
 	preShell(t, m.cwd, nil, "cat "+filepath.Join(root, "src/util/Strings.java"))
 	agents := []string{"", "s1", "s2"}
-	files := append(modelFiles, brokenRecord)
+	files := append(modelFiles, brokenRecord, unloadable)
 	all, _ := m.coverage(true)
 	ids := sortedKeys(all)
 	var log []string
@@ -121,6 +156,9 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			text := []string{"", "class X {}\n", "a", "b"}[r.Intn(4)]
 			if f == brokenRecord && text != "" {
 				text = ": : :"
+			}
+			if f == unloadable && text != "" {
+				text = "not a directory"
 			}
 			log = append(log, fmt.Sprintf("write %s %q", f, text))
 			m.write(f, text)
@@ -145,20 +183,35 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			m.observe()
 			delete(m.live, agent)
 			delete(m.toldShell, agent)
+			delete(m.toldBroken, agent)
 		case k < 8:
 			log = append(log, "stop")
 			m.stop()
 		case k < 9:
 			log = append(log, "prompt")
 			prompt(t, m.cwd)
-			m.rebase()
+			m.met = !m.gitBroken
+			if m.met {
+				m.rebase()
+			}
 			m.prompted = false
+		case k < 10 && r.Intn(3) == 0:
+			m.gitBroken = !m.gitBroken
+			index := m.index
+			if m.gitBroken {
+				index = []byte("not an index")
+			}
+			log = append(log, fmt.Sprintf("git index broken: %v", m.gitBroken))
+			if err := os.WriteFile(filepath.Join(root, ".git", "index"), index, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		default:
 			log = append(log, "compaction of "+agentName(agent))
 			fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "compact", "agent_id": agent})
 			delete(m.live, agent)
 			delete(m.window, agent)
 			delete(m.toldShell, agent)
+			delete(m.toldBroken, agent)
 			if agent == "" {
 				m.namedAtStop, m.knownMain = map[string]bool{}, map[string]bool{}
 			}
@@ -178,6 +231,10 @@ func (m *model) write(rel, text string) {
 	m.writes++
 	if text == "" && m.content[rel] == "" {
 		return // already absent
+	}
+	if rel == brokenRecord && m.content[rel] == "" && m.fixSeen {
+		m.breaking++
+		m.fixSeen = false
 	}
 	if text == "" {
 		os.Remove(filepath.Join(m.root, rel))
@@ -202,12 +259,58 @@ func (m *model) rebase() {
 	}
 }
 
-func (m *model) observe() {
+// observe is an observation of the tree, and reports whether it compared.
+func (m *model) observe() bool {
+	switch {
+	case m.gitBroken:
+		return false
+	case !m.met:
+		m.met = true
+		m.rebase()
+		return false
+	}
 	for f, c := range m.content {
 		if c != m.observed[f] {
 			m.changed[f] = true
 		}
 		m.observed[f] = c
+	}
+	return true
+}
+
+// codeChanged reports whether changes to code are kept.
+func (m *model) codeChanged() bool {
+	for f := range m.changed {
+		if !corpus.InCorpusDir(f) {
+			return true
+		}
+	}
+	return false
+}
+
+// incomplete reports whether the decisions found may not be all of them.
+func (m *model) incomplete() bool {
+	return m.content[brokenRecord] != "" || m.content[unloadable] != ""
+}
+
+// problems checks what an agent was told of a broken record. A hook that
+// checks changes reads the records, and so sees them fixed.
+func (m *model) problems(agent, out string) {
+	if m.content[unloadable] != "" {
+		return // the records were not read
+	}
+	if len(m.changed) > 0 && m.content[brokenRecord] == "" {
+		m.fixSeen = true
+	}
+	told := strings.Contains(out, "could not read")
+	switch {
+	case told && m.toldBroken[agent] == m.breaking+1:
+		m.t.Errorf("problems: %s was told again of a breaking it knows:\n%s", agentName(agent), out)
+	case !told && m.content[brokenRecord] != "" && m.codeChanged() && m.toldBroken[agent] != m.breaking+1 && len(out)+600 < HookBudget:
+		m.t.Errorf("problems: %s was not told the record broke:\n%s", agentName(agent), out)
+	}
+	if told {
+		m.toldBroken[agent] = m.breaking + 1
 	}
 }
 
@@ -275,6 +378,9 @@ func add(m map[string]map[string]bool, k, v string) {
 
 func (m *model) shell(agent, explain string) {
 	stdout := ""
+	if m.content[unloadable] != "" {
+		explain = "" // explain fails: the records cannot be loaded
+	}
 	if explain != "" {
 		stdout = summary(m.t, m.root, explain)
 		add(m.live, agent, explain)
@@ -282,6 +388,7 @@ func (m *model) shell(agent, explain string) {
 	}
 	out := shell(m.t, m.cwd, map[string]any{"agent_id": agent}, "chroniclr explain x", stdout)
 	m.observe()
+	m.problems(agent, out)
 	if agent == "" {
 		for _, id := range decisionIDs.FindAllString(out, -1) {
 			m.knownMain[id] = true
@@ -294,7 +401,7 @@ func (m *model) shell(agent, explain string) {
 		}
 		add(m.toldShell, agent, id)
 	}
-	if m.content[brokenRecord] != "" {
+	if m.incomplete() {
 		return // what was found may be incomplete
 	}
 	required, _ := m.coverage(false)
@@ -311,14 +418,20 @@ func (m *model) shell(agent, explain string) {
 
 func (m *model) stop() {
 	o := stop(m.t, m.cwd)
-	m.observe()
+	observed := m.observe()
 	if m.prompted {
 		if o.Decision != "" {
 			m.t.Errorf("asked twice: %+v", o)
 		}
 		return
 	}
+	if m.codeChanged() && o.Decision != "block" {
+		m.t.Errorf("ask: code changes are kept, but the end of the turn did not ask")
+	}
 	m.prompted = o.Decision == "block"
+	if m.prompted {
+		m.problems("", o.Reason)
+	}
 	for _, id := range decisionIDs.FindAllString(o.Reason, -1) {
 		m.knownMain[id] = true
 	}
@@ -330,7 +443,7 @@ func (m *model) stop() {
 		m.namedAtStop[id] = true
 	}
 	required, beyond := m.coverage(false)
-	if m.content[brokenRecord] == "" && m.prompted {
+	if !m.incomplete() && m.prompted {
 		var left []string
 		for id := range required {
 			if !m.readByAnyone(id) && !m.namedAtStop[id] {
@@ -345,8 +458,11 @@ func (m *model) stop() {
 		return
 	}
 	// Settled.
-	if m.content[brokenRecord] != "" && len(required)+len(beyond) > 0 {
-		m.t.Errorf("settle: settled changes to code while a record could not be read")
+	if !observed {
+		m.t.Errorf("settle: settled a tree that was not observed")
+	}
+	if m.incomplete() && len(required)+len(beyond) > 0 {
+		m.t.Errorf("settle: settled changes to code while the records could not all be read")
 	}
 	for id := range required {
 		if !m.readByAnyone(id) && !m.namedAtStop[id] {

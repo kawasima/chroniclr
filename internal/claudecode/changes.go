@@ -55,15 +55,15 @@ const maxFilesNamed = 3
 // an edit of one of the files rels (relative to the corpus root) would
 // require, except those skip holds, strongest force first, then by ID,
 // and the binding decisions beyond the required reading that known does
-// not hold. Files under .chroniclr/ are not code;
-// any other file marks the turn as edited. It reports false when the
-// corpus could not be loaded.
+// not hold. Files under .chroniclr/ are not code. It reports false when
+// the corpus could not be loaded.
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) (corpusChanges, bool) {
 	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
 	c, err := corpus.Load(root)
 	if err != nil {
 		return g, false
 	}
+	s.Loaded(root, c.Diagnostics)
 	byID := map[string]*unreadChange{}
 	beyond := map[string]pendingDecision{}
 	hashes := map[string]string{} // many files share decisions
@@ -74,7 +74,6 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 		if t.inCorpusDir() {
 			continue
 		}
-		markEdited(s, root)
 		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
 		ds, res := pending(t, hashes)
 		g.complete = g.complete && res.Complete

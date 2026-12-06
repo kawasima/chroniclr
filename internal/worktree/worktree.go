@@ -214,25 +214,30 @@ func (s *Snapshot) file(rel string) (File, error) {
 }
 
 // between returns the files under dir that differ between the commit from
-// and HEAD. A commit that no longer exists, or none at all, compares with
-// the empty tree.
+// and HEAD. A commit that no longer exists, or none at all, is compared as
+// an empty tree: every file of the other side differs. No empty tree is
+// named, since its ID depends on the repository's object format.
 func (s *Snapshot) between(dir, from string) ([]string, error) {
-	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-	if from == "" {
-		from = emptyTree
-	} else if _, err := git(dir, "cat-file", "-e", from+"^{commit}"); err != nil {
-		// Only Git saying the commit is not there means it is gone.
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
-			return nil, err
+	if from != "" {
+		if _, err := git(dir, "cat-file", "-e", from+"^{commit}"); err != nil {
+			// Only Git saying the commit is not there means it is gone.
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				return nil, err
+			}
+			from = ""
 		}
-		from = emptyTree
 	}
-	to := s.Head
-	if to == "" {
-		to = emptyTree
+	var out []byte
+	var err error
+	switch to := s.Head; {
+	case from == "" && to == "":
+		return nil, nil
+	case from == "" || to == "":
+		out, err = git(dir, "ls-tree", "-r", "--name-only", "-z", "--full-name", from+to, "--", ".")
+	default:
+		out, err = git(dir, "diff", "--name-only", "-z", "--no-renames", from, to, "--", ".")
 	}
-	out, err := git(dir, "diff", "--name-only", "-z", "--no-renames", from, to, "--", ".")
 	if err != nil {
 		return nil, err
 	}

@@ -159,7 +159,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	}
 	t, _ := newTarget(c, h.input.Cwd, path)
 	return h.update(true, func(s *session.State) *output {
-		h.ctx(s).Forget(c.Root, c.Diagnostics)
+		s.Loaded(c.Root, c.Diagnostics)
 		s.Work.Meet(c.Root)
 		return fn(s, t)
 	})
@@ -235,7 +235,7 @@ func (h *handler) sessionStart() (*output, error) {
 		}
 		// What is told is told to the context of the agent that starts.
 		ctx := h.ctx(s)
-		ctx.Forget(c.Root, c.Diagnostics)
+		s.Loaded(c.Root, c.Diagnostics)
 		inv := invocationFor(h.input.Cwd, root)
 		current := 0
 		var repoWide []pendingDecision
@@ -408,6 +408,15 @@ func (h *handler) beforeStop(s *session.State) *output {
 	if s.Turn.Prompted {
 		return nil
 	}
+	// Code changed whether or not its decisions can be read.
+	for _, root := range s.Work.Roots() {
+		for _, rel := range s.Work.Changed(root) {
+			if !corpus.InCorpusDir(rel) {
+				markEdited(s, root)
+				break
+			}
+		}
+	}
 	// Only the checklist has room kept for it; everything that grows with
 	// the work goes through the notice and its budget.
 	n := newNoticeWithin(len(StopChecklist) + 1)
@@ -420,8 +429,8 @@ func (h *handler) beforeStop(s *session.State) *output {
 	}) {
 		s.Work.Settle(root)
 	}
-	// What the check tells concerns code, and finding code changed marks
-	// the turn as edited, so a turn that edited nothing has nothing to tell.
+	// What the check tells concerns changed code, so a turn that edited
+	// nothing has nothing to tell.
 	if !s.Turn.Edited {
 		return nil
 	}
@@ -494,7 +503,7 @@ func (h *handler) afterRead(s *session.State, t fileTarget) *output {
 // problems. hint goes with the list of decisions. It reports whether it
 // listed a decision.
 func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget, hint string) bool {
-	c.Forget(t.corpus.Root, t.corpus.Diagnostics)
+	s.Loaded(t.corpus.Root, t.corpus.Diagnostics)
 	s.Work.Meet(t.corpus.Root)
 	shown := tellCovering(n, c, t, hint)
 	appendProblems(n, c, t.corpus, t.inv)

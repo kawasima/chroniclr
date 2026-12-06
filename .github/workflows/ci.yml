@@ -25,6 +25,11 @@ jobs:
         if: runner.os != 'Windows'
       - run: go test ./...
         if: runner.os == 'Windows'
+      - name: Check the hooks' promises over longer random work
+        if: runner.os == 'Linux'
+        env:
+          CHRONICLR_MODEL_RUNS: 80x60
+        run: go test -run TestHooksKeepTheirPromisesOverRandomWork ./internal/claudecode
 
   cross:
     runs-on: ubuntu-latest

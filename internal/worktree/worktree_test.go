@@ -124,12 +124,24 @@ func TestSinceSeesCommitsAndResets(t *testing.T) {
 
 func TestTakeBeforeTheFirstCommit(t *testing.T) {
 	t.Parallel()
-	top, _ := filepath.EvalSymlinks(t.TempDir())
-	run(t, top, "init", "-q", "--template=")
-	put(t, filepath.Join(top, "with space"), "x\n")
-	s, err := Take(top)
-	if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
-		t.Fatalf("initial: %+v %v", s, err)
+	// Review of PR #10, fifth round: the first commit is compared with no
+	// commit at all, whatever the repository's object format.
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			top, _ := filepath.EvalSymlinks(t.TempDir())
+			run(t, top, "init", "-q", "--template=", "--object-format="+format)
+			put(t, filepath.Join(top, "with space"), "x\n")
+			s, err := Take(top)
+			if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
+				t.Fatalf("initial: %+v %v", s, err)
+			}
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "first")
+			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "with space" {
+				t.Fatalf("after the first commit: %v %v", changed, err)
+			}
+		})
 	}
 }
 
