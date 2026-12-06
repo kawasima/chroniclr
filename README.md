@@ -119,7 +119,7 @@ A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `
 
 ## Specification
 
-The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). Chroniclr validates every record against these schemas when it loads or writes it, and a test checks that the Go types hold every field the schemas allow.
+The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). Chroniclr validates every record against these schemas when it loads or writes it, and a test checks that the Go types hold every field the schemas allow. It checks the JSON Schema keywords these schemas use with code of its own and refuses a schema that uses any other; a test compares its findings with a complete JSON Schema implementation.
 
 ## License
 

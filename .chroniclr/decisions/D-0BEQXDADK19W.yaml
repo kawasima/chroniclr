@@ -1,0 +1,93 @@
+id: D-0BEQXDADK19W
+question: Q-EG23S385WJY8
+statement: Check records with a validator of Chroniclr's own (internal/corpus/schema.go) that compiles the schemas under spec/ when a record is first checked and implements only the keywords they use, refusing a schema with any other keyword; a test compares its verdicts and the places it finds failing with a complete JSON Schema implementation, which only the tests link, over records changed at random places.
+rationale: The library compiled the meta-schemas of five drafts in a package init, so every process paid for it, including each hook and chroniclr version, which validate nothing. Its compilation cannot be deferred from outside the package. The schemas use some fifteen keywords and one format, which a few hundred lines check; refusing other keywords keeps a schema from stating a rule nothing checks, and comparing with the library in tests keeps the two from disagreeing on what they both check, so the schemas stay the one definition.
+force: precedent
+scope:
+  include:
+  - internal/corpus/schema.go
+  - go.mod
+context: 'Issue #20, found during the performance check of PR #19, measured the init of github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 at 1.7 to 2.2 ms and 1.7 MB of allocations in every process. The person asked for it to be handled in PR #19.'
+criteria:
+- id: K1
+  text: A process that checks no record pays nothing for the schemas
+  priority: must
+- id: K2
+  text: The schemas under spec/ stay the one definition of a record's shape
+  priority: must
+- id: K3
+  text: What is checked agrees with JSON Schema
+  priority: must
+- id: K4
+  text: No fork to maintain
+  priority: high
+options:
+- id: O1
+  text: An own validator of the keywords used, compiled lazily, compared with the library in tests
+  chosen: true
+- id: O2
+  text: Keep the library
+  chosen: false
+  rejectedBecause: Its init runs in every process whether or not it checks a record.
+- id: O3
+  text: Ask upstream to compile the drafts lazily
+  chosen: false
+  rejectedBecause: Nothing changes until a release takes it, and the cost stays until then.
+- id: O4
+  text: Fork the library with a lazy init
+  chosen: false
+  rejectedBecause: A copy of a complete implementation to keep in step with upstream, for the few keywords the schemas use.
+- id: O5
+  text: Generate Go code from the schemas
+  chosen: false
+  rejectedBecause: Generated code and a generator to keep, and a step to run after every change to a schema.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: The init of chroniclr version takes about 0.4 ms in total instead of 2 ms, the binary is 1 MB smaller, and compiling the schemas takes 0.18 ms in a process that reads records.
+  claims:
+  - C1
+- option: O1
+  criterion: K3
+  stance: pro
+  text: Over 15000 records changed at random places, the validator and the library agree on every verdict and every place that fails, and the comparison fails when the leap second rule, uniqueItems, if, lowercase t, additionalProperties false or not is left out.
+  claims:
+  - C2
+- option: O1
+  criterion: K3
+  stance: con
+  text: A keyword or format added to a schema must also be added to the validator; compiling refuses the schema until it is.
+claims:
+- id: C1
+  text: With GODEBUG=inittrace=1 on an Apple silicon Mac, the inits of chroniclr version sum to about 2.0 ms with the library and about 0.4 ms without it, and the binary shrinks from 7744834 to 6702466 bytes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: binaries built from git:5d1394a and from the working tree with this change on top of it
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestRecordsAreCheckedAsJSONSchemaSays passes, and fails for each of six mistakes put into the validator.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/schema_oracle_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - 'Issue #20 is closed.'
+  acceptedTradeoffs:
+  - The library stays in go.mod, for the tests.
+  - Error messages are Chroniclr's own wording rather than the library's.
+reconsiderWhen:
+- text: The schemas need keywords whose semantics are hard to get right, such as unevaluatedProperties or dynamic references.
+- text: The library compiles its meta-schemas lazily.
+recorded:
+  at: '2026-12-06T23:56:02Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 5d1394a3c77980063667c7ff5d7a5a7491893947
