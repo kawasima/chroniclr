@@ -22,9 +22,8 @@ var editTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, 
 // sessionsKept is how long the state of an inactive session is kept.
 const sessionsKept = 30 * 24 * time.Hour
 
-// maxListed is the most decisions or problems one notice lists; the rest
-// are counted, with the command that lists them. A hook's output is bounded
-// like every other output an agent reads.
+// maxListed is the most decisions or problems one list in a notice names;
+// the rest are counted, with the command that lists them.
 const maxListed = 10
 
 // Handle processes one hook event read from in and writes the hook output to out.
@@ -132,7 +131,10 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 		return nil, err
 	}
 	t := fileTarget{corpus: c, rels: rels, inv: invocationFor(h.input.Cwd, root)}
-	return h.update(true, func(s *session.State) *output { return fn(s, t) })
+	return h.update(true, func(s *session.State) *output {
+		s.Forget(c.Root, c.Diagnostics)
+		return fn(s, t)
+	})
 }
 
 // invocationFor returns how to run chroniclr on the corpus at root from cwd:
@@ -181,7 +183,7 @@ func (h *handler) sessionStart() (*output, error) {
 		if c == nil {
 			return nil
 		}
-		var b strings.Builder
+		s.Forget(c.Root, c.Diagnostics)
 		inv := render.NewInvocation(h.input.Cwd, root, false)
 		current := 0
 		var repoWide []string
@@ -195,14 +197,13 @@ func (h *handler) sessionStart() (*output, error) {
 				repoWide = append(repoWide, fmt.Sprintf("- %s %s", d.ID, render.FirstLine(d.Statement)))
 			}
 		}
-		fmt.Fprintf(&b, "This repository records design decisions with Chroniclr (%d in effect). ", current)
-		b.WriteString("When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. ")
-		b.WriteString("When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
-		if len(repoWide) > 0 {
-			fmt.Fprintf(&b, "\nRequired decisions that apply to the whole repository:\n%s", strings.Join(capLines(repoWide, inv.Cmd("resolve", "--path", "<file>")), "\n"))
-		}
-		appendProblems(&b, s, c, inv)
-		return addContext("SessionStart", b.String())
+		n := newNotice()
+		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
+			"When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. " +
+			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
+		n.list("Required decisions that apply to the whole repository:", repoWide, inv.Cmd("resolve", "--path", "<file>"))
+		appendProblems(n, s, c, inv)
+		return addContext("SessionStart", n.String())
 	})
 }
 
@@ -224,13 +225,67 @@ func sortedDecisionIDs(c *corpus.Corpus) []string {
 	return ids
 }
 
-// capLines keeps the first maxListed lines and counts the rest, naming the
-// command that lists them all.
-func capLines(lines []string, all string) []string {
-	if len(lines) <= maxListed {
-		return lines
+// HookBudget is the most bytes of text one hook adds to the agent's
+// context. Every item a notice lists is bounded (render.FirstLine), and the
+// notice takes items in order of importance while they fit.
+const HookBudget = 8 * 1024
+
+// notice is the text of one hook's message. Items are added in order of
+// importance and only while they fit in HookBudget. What did not fit was
+// not delivered, so callers record as delivered only what add and list
+// report: being stored is not being told.
+type notice struct{ b strings.Builder }
+
+func newNotice() *notice { return &notice{} }
+
+func (n *notice) String() string { return n.b.String() }
+
+func (n *notice) fits(text string) bool { return n.b.Len()+len(text)+1 <= HookBudget }
+
+// add appends a paragraph if it fits and reports whether it did.
+func (n *notice) add(text string) bool {
+	if n.b.Len() > 0 {
+		text = "\n" + text
 	}
-	return append(lines[:maxListed:maxListed], fmt.Sprintf("- … and %d more: `%s`", len(lines)-maxListed, all))
+	if !n.fits(text) {
+		return false
+	}
+	n.b.WriteString(text)
+	return true
+}
+
+// list appends heading and as many of lines as fit, at most maxListed,
+// followed by a count of the rest and the command all that lists them. It
+// returns how many lines it delivered: lines[:n].
+func (n *notice) list(heading string, lines []string, all string) int {
+	if len(lines) == 0 {
+		return 0
+	}
+	rest := func(k int) string { return fmt.Sprintf("\n- … and %d more: `%s`", k, all) }
+	text := heading
+	shown := 0
+	for _, l := range lines {
+		if shown == maxListed {
+			break
+		}
+		next := text + "\n" + l
+		reserve := ""
+		if shown+1 < len(lines) {
+			reserve = rest(len(lines) - shown - 1)
+		}
+		if !n.fits("\n" + next + reserve) {
+			break
+		}
+		text, shown = next, shown+1
+	}
+	if shown == 0 {
+		return 0
+	}
+	if shown < len(lines) {
+		text += rest(len(lines) - shown)
+	}
+	n.add(text)
+	return shown
 }
 
 // afterEdit notes that this turn changed code in a repository with a corpus.
@@ -304,37 +359,45 @@ func (p pendingDecision) line() string {
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
 	ds, res := pending(t)
-	var lines []string
+	var fresh []pendingDecision
 	for _, d := range ds {
-		if s.Notified(d.Decision.ID, d.hash) {
-			continue
+		if !s.Notified(d.Decision.ID, d.hash) {
+			fresh = append(fresh, d)
 		}
+	}
+	n := newNotice()
+	shown := n.list(fmt.Sprintf("Chroniclr: recorded decisions cover %s:", t.display()), lines(fresh), t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())))
+	for _, d := range fresh[:shown] {
 		s.Notify(d.Decision.ID, d.hash)
-		lines = append(lines, d.line())
 	}
-	var b strings.Builder
-	if len(lines) > 0 {
-		fmt.Fprintf(&b, "Chroniclr: recorded decisions cover %s:\n%s\n", t.display(), strings.Join(capLines(lines, t.inv.Cmd("resolve", "--path", t.inv.Path(t.display()))), "\n"))
-		fmt.Fprintf(&b, "Run `%s` to see why a decision was made, what was rejected and what would justify revisiting it.", t.inv.Cmd("explain", "<ID>"))
+	if shown > 0 {
+		n.add(fmt.Sprintf("Run `%s` to see why a decision was made, what was rejected and what would justify revisiting it.", t.inv.Cmd("explain", "<ID>")))
 	}
-	incomplete(&b, s, t.corpus.Root, res, t.inv)
-	appendProblems(&b, s, t.corpus, t.inv)
-	if b.Len() == 0 {
+	incomplete(n, s, t.corpus.Root, res, t.inv)
+	appendProblems(n, s, t.corpus, t.inv)
+	if n.b.Len() == 0 {
 		return nil
 	}
-	return addContext("PostToolUse", b.String())
+	return addContext("PostToolUse", n.String())
+}
+
+func lines(ds []pendingDecision) []string {
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = d.line()
+	}
+	return out
 }
 
 // beforeEdit refuses an edit until the agent has read the summaries of the
 // binding decisions that cover the file. Progress is guaranteed: at most
 // render.MaxRequired summaries are required for one edit, each at most
-// render.SummaryBudget bytes, so a working agent can always read them all
-// within its context and go on. Further binding decisions are named, not
-// required.
+// render.SummaryBudget bytes.
 //
-// An edit is also refused once when the corpus could not be read completely
-// and the agent has not been told: no listed decision is not the same as no
-// decision. The next attempt goes ahead.
+// Limiting what must be read does not hide what exists. Further binding
+// decisions the agent has not been told about, and record files that could
+// not be read, are told before the edit: it is refused once with that
+// news, and the next attempt goes ahead.
 func (h *handler) beforeEdit(s *session.State, t fileTarget) *output {
 	ds, res := pending(t)
 	var binding []pendingDecision
@@ -347,60 +410,72 @@ func (h *handler) beforeEdit(s *session.State, t fileTarget) *output {
 	if len(binding) > render.MaxRequired {
 		required, beyond = binding[:render.MaxRequired], binding[render.MaxRequired:]
 	}
-	var missing []pendingDecision
+	var missing, untoldBeyond []pendingDecision
 	for _, d := range required {
 		if !s.Explained(d.Decision.ID, d.hash) {
 			missing = append(missing, d)
+		}
+	}
+	for _, d := range beyond {
+		if !s.Notified(d.Decision.ID, d.hash) {
+			untoldBeyond = append(untoldBeyond, d)
+		}
+	}
+	n := newNotice()
+	if len(missing) > 0 {
+		var ls []string
+		for _, d := range missing {
+			l := d.line()
+			if s.ReadBefore(d.Decision.ID) {
+				l += " (changed since you read it)"
+			}
+			ls = append(ls, l)
+		}
+		// MaxRequired lines of bounded length always fit; what is notified
+		// is still only what was shown.
+		k := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())))
+		for _, d := range missing[:k] {
 			s.Notify(d.Decision.ID, d.hash)
 		}
+		n.add(fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>")) +
+			"You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
 	}
-	untold := s.Tell(t.corpus.Root, res.Unreadable)
-	if len(missing) == 0 && len(untold) == 0 {
+	toldNews := false
+	if k := n.list(fmt.Sprintf("Binding decisions beyond the %d you must read before editing also cover %s. They are not required before this edit; read the ones that bear on it:", render.MaxRequired, t.display()),
+		lines(untoldBeyond), t.inv.Cmd("resolve", "--path", t.inv.Path(t.display()))); k > 0 {
+		for _, d := range untoldBeyond[:k] {
+			s.Notify(d.Decision.ID, d.hash)
+		}
+		toldNews = true
+	}
+	if incomplete(n, s, t.corpus.Root, res, t.inv) {
+		toldNews = true
+	}
+	if len(missing) == 0 && !toldNews {
 		return nil // leave the permission decision to Claude Code
 	}
-	var b strings.Builder
-	if len(missing) > 0 {
-		fmt.Fprintf(&b, "Chroniclr: this edit to %s falls under decisions you have not read in the current context:\n", t.display())
-		for _, d := range missing {
-			b.WriteString(d.line() + "\n")
-		}
-		fmt.Fprintf(&b, "Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>"))
-		b.WriteString("You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
-		if len(beyond) > 0 {
-			fmt.Fprintf(&b, "\n%d more binding decision(s) cover this file. They are not required before this edit, but read the ones that bear on it: `%s`.", len(beyond), t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())))
-		}
+	if len(missing) == 0 {
+		n.add("You have now been told; retry the edit to go ahead.")
 	}
-	if len(untold) > 0 {
-		if b.Len() > 0 {
-			b.WriteString("\n")
-		}
-		describeIncomplete(&b, untold, t.inv)
-		if len(missing) == 0 {
-			b.WriteString(" You have now been told; retry the edit to go ahead.")
-		}
-	}
-	return deny(b.String())
+	return deny(n.String())
 }
 
 // incomplete tells the agent, once per problem, that the decisions listed
-// for a file may not be all of them.
-func incomplete(b *strings.Builder, s *session.State, root string, res query.Resolution, inv render.Invocation) {
-	if untold := s.Tell(root, res.Unreadable); len(untold) > 0 {
-		if b.Len() > 0 {
-			b.WriteString("\n")
-		}
-		describeIncomplete(b, untold, inv)
+// for a file may not be all of them, and reports whether it told anything.
+func incomplete(n *notice, s *session.State, root string, res query.Resolution, inv render.Invocation) bool {
+	untold := s.Untold(root, res.Unreadable)
+	var ls []string
+	for _, d := range untold {
+		ls = append(ls, "- "+render.FirstLine(d.Message))
 	}
-}
-
-func describeIncomplete(b *strings.Builder, ds []corpus.Diagnostic, inv render.Invocation) {
-	fmt.Fprintf(b, "Chroniclr could not read %d decision or withdrawal file(s), so the decisions listed for this file may be incomplete or out of date:\n", len(ds))
-	var lines []string
-	for _, d := range ds {
-		lines = append(lines, "- "+render.FirstLine(d.Message))
+	k := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s), so the decisions listed for this file may be incomplete or out of date:", len(untold)), ls, inv.Cmd("validate", "--page", "1"))
+	for _, d := range untold[:k] {
+		s.MarkTold(root, d)
 	}
-	b.WriteString(strings.Join(capLines(lines, inv.Cmd("validate", "--page", "1")), "\n"))
-	b.WriteString("\nFix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
+	if k > 0 {
+		n.add("Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
+	}
+	return k > 0
 }
 
 // afterBash counts an explanation as received when the command's output is
@@ -417,21 +492,18 @@ func (h *handler) afterBash() (*output, error) {
 }
 
 // appendProblems tells the agent about errors in a corpus it has not been
-// told about in this context. A problem is told once; a new or larger one
-// is told again.
-func appendProblems(b *strings.Builder, s *session.State, c *corpus.Corpus, inv render.Invocation) {
-	untold := s.Tell(c.Root, c.Errors())
-	if len(untold) == 0 {
-		return
-	}
-	if b.Len() > 0 {
-		b.WriteString("\n")
-	}
-	fmt.Fprintf(b, "Chroniclr: the decision records have %d problem(s) you have not been told about:\n", len(untold))
-	var lines []string
+// shown in this context.
+func appendProblems(n *notice, s *session.State, c *corpus.Corpus, inv render.Invocation) {
+	untold := s.Untold(c.Root, c.Errors())
+	var ls []string
 	for _, d := range untold {
-		lines = append(lines, "- "+render.FirstLine(d.Message))
+		ls = append(ls, "- "+render.FirstLine(d.Message))
 	}
-	b.WriteString(strings.Join(capLines(lines, inv.Cmd("validate", "--page", "1")), "\n"))
-	b.WriteString("\nDecisions involved say so when explained.")
+	k := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been told about:", len(untold)), ls, inv.Cmd("validate", "--page", "1"))
+	for _, d := range untold[:k] {
+		s.MarkTold(c.Root, d)
+	}
+	if k > 0 {
+		n.add("Decisions involved say so when explained.")
+	}
 }

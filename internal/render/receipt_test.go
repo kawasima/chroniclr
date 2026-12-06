@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -93,7 +94,7 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 	if r, ok := ParseReceipt(out); !ok || r.ContentHash != e.ContentHash() {
 		t.Fatalf("summary has no valid receipt")
 	}
-	for _, want := range []string{"## Decision", "## Rationale", "## Reconsider when", "more: see --section"} {
+	for _, want := range []string{"## Decision", "## Rationale", "## Reconsider when", "(Abridged; in full: --section"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q", want)
 		}
@@ -148,6 +149,9 @@ func TestCommandPathsWorkFromTheWorkingDirectory(t *testing.T) {
 	if got := inv.Cmd("resolve", "--path", inv.Path("src/My File.java"), "<ID>"); got != "chroniclr resolve --path 'src/My File.java' <ID>" {
 		t.Errorf("quoting: %q", got)
 	}
+	if got := inv.Cmd("resolve", "--path", "src/it's $HOME;`x`.java"); got != `chroniclr resolve --path 'src/it'\''s $HOME;`+"`x`"+`.java'` {
+		t.Errorf("quoting: %q", got)
+	}
 }
 
 func TestSectionsHaveNoReceipt(t *testing.T) {
@@ -179,5 +183,96 @@ func TestWithdrawalReasonIsShown(t *testing.T) {
 	}
 	if e.ContentHash() == before {
 		t.Fatal("withdrawal not in the content hash")
+	}
+}
+
+// Review 3, P2-1: whatever the summary leaves out, the sections it names
+// restore. Every text recorded about the decision is made long and every
+// list longer than the summary shows; each must appear in full in a
+// section the summary points to.
+func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
+	n := 0
+	text := func() string {
+		n++
+		return fmt.Sprintf("<marker %d> %s </marker %d>", n, strings.Repeat("words ", 120), n)
+	}
+	e := explanation(text(), text())
+	d := e.Decision
+	d.Rationale = text()
+	d.Question = "Q-000000000001"
+	e.Question = &decision.Question{ID: d.Question, Text: text(), Background: text()}
+	other := &decision.Question{ID: "Q-000000000002", Text: text()}
+	e.Reframings = []query.ReframedQuestion{{Reframing: &decision.Reframing{ID: "R-000000000001", From: d.Question, To: other.ID, Relation: "broader", Reason: text()}, Other: other}}
+	d.ReconsiderWhen = nil
+	d.Consequences = &decision.Consequences{}
+	for i := range 9 {
+		d.ReconsiderWhen = append(d.ReconsiderWhen, decision.Reconsideration{Text: text()})
+		d.Criteria = append(d.Criteria, decision.Criterion{ID: fmt.Sprintf("K%d", i+1), Text: text()})
+		d.Options = append(d.Options, decision.Option{ID: fmt.Sprintf("O%d", i+1), Text: text(), Chosen: i == 0})
+		if i > 0 {
+			d.Options[i].RejectedBecause = text()
+		}
+		d.Arguments = append(d.Arguments, decision.Argument{Option: fmt.Sprintf("O%d", i+1), Stance: "pro", Text: text()})
+		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: text(), Kind: "fact", Status: "unverified",
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: text(), Excerpt: text()}})
+		d.Consequences.Expected = append(d.Consequences.Expected, text())
+		d.Consequences.AcceptedTradeoffs = append(d.Consequences.AcceptedTradeoffs, text())
+		e.Annotations = append(e.Annotations, &decision.Annotation{ID: fmt.Sprintf("A-00000000000%d", i), Target: decision.Target{Decision: d.ID}, Text: text(),
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: text()}, Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent"}})
+		e.Withdrawals = append(e.Withdrawals, &decision.Withdrawal{ID: fmt.Sprintf("W-00000000000%d", i), Decision: d.ID, Reason: text(), Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent"}})
+		e.Diagnostics = append(e.Diagnostics, corpus.Diagnostic{Severity: corpus.SeverityWarning, Message: text()})
+	}
+	summary := ExplainSummary(e, DefaultInvocation)
+	if len(summary) > SummaryBudget {
+		t.Fatalf("summary is %d bytes", len(summary))
+	}
+	named := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?:in full: |see )--section (\w+)`).FindAllStringSubmatch(summary, -1) {
+		named[m[1]] = true
+	}
+	var restored strings.Builder
+	for name := range named {
+		for p := 1; ; p++ {
+			out, pages, err := ExplainSection(e, name, p, DefaultInvocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored.WriteString(out)
+			if p == pages {
+				break
+			}
+		}
+	}
+	for i := 1; i <= n; i++ {
+		open, closing := fmt.Sprintf("<marker %d>", i), fmt.Sprintf("</marker %d>", i)
+		full := regexp.MustCompile(regexp.QuoteMeta(open) + ` (words )+ ` + regexp.QuoteMeta(closing))
+		if !full.MatchString(restored.String()) && !full.MatchString(summary) {
+			t.Errorf("text %d is neither in the summary nor in full in the sections it names (%v)", i, named)
+		}
+	}
+}
+
+// Review 3, P3-1: long fields do not crowd out the parts that matter most;
+// each part keeps its share of the budget.
+func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
+	huge := strings.Repeat("x", 100_000)
+	e := explanation(huge, huge)
+	d := e.Decision
+	d.Rationale = "RATIONALE-START " + huge
+	d.Recorded.By = "agent:" + huge
+	d.ReconsiderWhen = []decision.Reconsideration{{Text: "RECONSIDER-START " + huge, Claims: []string{huge}}}
+	for i := range 500 {
+		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: huge, Kind: "fact", Status: "unverified",
+			Provenance: decision.Provenance{AssertedBy: huge, RecordedBy: "agent", Extraction: "inference"}})
+		e.Diagnostics = append(e.Diagnostics, corpus.Diagnostic{Severity: corpus.SeverityError, Message: huge})
+	}
+	out := ExplainSummary(e, NewInvocation("/x", "/"+strings.Repeat("deep/", 400), true))
+	if len(out) > SummaryBudget {
+		t.Fatalf("summary is %d bytes", len(out))
+	}
+	for _, want := range []string{"Force: required", "Status: current", "## Decision", "## Rationale\n\nRATIONALE-START", "## Reconsider when\n\n- RECONSIDER-START", "## Claims", "Chroniclr-Explain-Receipt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary lacks %q", want)
+		}
 	}
 }

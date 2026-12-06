@@ -47,35 +47,45 @@ func TestExplainedIsTiedToContent(t *testing.T) {
 	}
 }
 
-func diag(size int, violations ...string) corpus.Diagnostic {
-	subjects := make([]string, size)
-	for i := range subjects {
-		subjects[i] = fmt.Sprint("D-", i)
-	}
-	return corpus.Diagnostic{Severity: corpus.SeverityError, Subjects: subjects, Violations: violations}
-}
-
 // Review P1-2 (second round): a new problem in a corpus is told even after
 // another one was, and a grown one is told again.
-func TestTellIsPerProblemNotPerCorpus(t *testing.T) {
+// Being told is about content: a problem is told once per corpus and
+// context, a different one is told even if it is no larger, and one that
+// was fixed and came back is told again.
+func TestProblemsAreToldByContent(t *testing.T) {
 	s := &State{Decisions: map[string]Seen{}}
-	if got := s.Tell("/r", []corpus.Diagnostic{diag(2, "competing-answers Q1")}); len(got) != 1 {
-		t.Fatal("first problem not told")
+	tell := func(root string, ds ...corpus.Diagnostic) int {
+		s.Forget(root, ds)
+		got := s.Untold(root, ds)
+		for _, d := range got {
+			s.MarkTold(root, d)
+		}
+		return len(got)
 	}
-	if got := s.Tell("/r", []corpus.Diagnostic{diag(2, "competing-answers Q1")}); len(got) != 0 {
-		t.Fatal("problem told twice")
+	ab := corpus.Diagnostic{Code: "competing-answers", Subjects: []string{"D1", "D2"}, Violations: []string{"competing-answers Q1"}, Message: "D1, D2 compete"}
+	ac := corpus.Diagnostic{Code: "competing-answers", Subjects: []string{"D1", "D3"}, Violations: []string{"competing-answers Q1"}, Message: "D1, D3 compete"}
+	steps := []struct {
+		root string
+		ds   []corpus.Diagnostic
+		want int
+	}{
+		{"/r", []corpus.Diagnostic{ab}, 1},
+		{"/r", []corpus.Diagnostic{ab}, 0},        // told once
+		{"/r", []corpus.Diagnostic{ac}, 1},        // other decisions, same size
+		{"/worktree", []corpus.Diagnostic{ac}, 1}, // another checkout
+		{"/r", nil, 0},                     // fixed
+		{"/r", []corpus.Diagnostic{ac}, 1}, // and back
 	}
-	if got := s.Tell("/r", []corpus.Diagnostic{diag(2, "competing-answers Q1"), diag(1, "unreadable x h")}); len(got) != 1 {
-		t.Fatalf("new problem in the same corpus: %v", got)
+	for i, st := range steps {
+		if got := tell(st.root, st.ds...); got != st.want {
+			t.Fatalf("step %d: told %d, want %d", i, got, st.want)
+		}
 	}
-	if got := s.Tell("/r", []corpus.Diagnostic{diag(3, "competing-answers Q1")}); len(got) != 1 {
-		t.Fatal("grown problem not told again")
-	}
-	if got := s.Tell("/worktree", []corpus.Diagnostic{diag(3, "competing-answers Q1")}); len(got) != 1 {
-		t.Fatal("the same problem in another checkout was not told")
+	if got := s.Untold("/r", []corpus.Diagnostic{ab}); len(got) != 1 {
+		t.Fatal("Untold marked something")
 	}
 	s.NextEpoch()
-	if got := s.Tell("/r", []corpus.Diagnostic{diag(1, "unreadable x h")}); len(got) != 1 {
+	if got := s.Untold("/r", []corpus.Diagnostic{ac}); len(got) != 1 {
 		t.Fatal("problem not told again after a context reset")
 	}
 }

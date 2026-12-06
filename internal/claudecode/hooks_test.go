@@ -187,7 +187,9 @@ func TestRequiredReadingIsBoundedAndSurvivesCompaction(t *testing.T) {
 	}
 	o := edit(t, root, "src/hot/A.java")
 	reason := o.HookSpecificOutput.PermissionDecisionReason
-	if !denied(o) || strings.Count(reason, "\n- D-") != render.MaxRequired || !strings.Contains(reason, "12 more binding decision(s)") {
+	// The first MaxRequired must be read; the others are named, ten at a
+	// time, and the rest counted.
+	if !denied(o) || !strings.Contains(reason, "falls under decisions you have not read") || strings.Count(reason, "\n- D-") != render.MaxRequired+10 || !strings.Contains(reason, "and 2 more") {
 		t.Fatalf("unexpected refusal: %s", reason)
 	}
 	read := func(n int) {
@@ -207,8 +209,91 @@ func TestRequiredReadingIsBoundedAndSurvivesCompaction(t *testing.T) {
 		t.Fatal("compaction did not reset what was read")
 	}
 	read(render.MaxRequired)
-	if o := edit(t, root, "src/hot/A.java"); denied(o) {
-		t.Fatalf("still blocked after reading every required summary: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	// What is left is news about the decisions beyond the required ones,
+	// told once each: the edit goes ahead after a bounded number of tries.
+	for try := 0; ; try++ {
+		o := edit(t, root, "src/hot/A.java")
+		if !denied(o) {
+			break
+		}
+		if r := o.HookSpecificOutput.PermissionDecisionReason; try == 2 || strings.Contains(r, "have not read") {
+			t.Fatalf("still blocked after reading every required summary (try %d): %s", try+1, r)
+		}
+	}
+}
+
+// Review 3, P2-3: a binding decision beyond the required ones is told
+// before the edit even when every required one has been read.
+func TestNewDecisionBeyondTheRequiredOnesIsTold(t *testing.T) {
+	root := fixture(t)
+	// Each answers its own question, so adding one changes no other.
+	binding := func(id string) {
+		q := "Q-" + id[2:]
+		mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+		d := newDecision(id, decision.ForcePreferred, "src/**")
+		d.Question = q
+		mustCreate(t, root, id, d)
+	}
+	var ids []string
+	for i := range render.MaxRequired {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		binding(id)
+		ids = append(ids, id)
+	}
+	edit(t, root, "src/A.java")
+	for _, id := range ids {
+		explainAll(t, root, id)
+	}
+	if o := edit(t, root, "src/A.java"); denied(o) {
+		t.Fatalf("refused after reading all: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	}
+	late := "D-00000000ZZZZ" // sorts after the others, beyond the required ones
+	binding(late)
+	o := edit(t, root, "src/A.java")
+	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, late) {
+		t.Fatalf("the new decision was not told: %+v", o)
+	}
+	if o := edit(t, root, "src/A.java"); denied(o) {
+		t.Fatalf("refused again after being told: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	}
+}
+
+// Review 3, P2-3: a decision that a notice did not show is not marked as
+// told; the next read shows it.
+func TestReadMarksOnlyWhatItShowed(t *testing.T) {
+	root := fixture(t)
+	for i := range 15 {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		mustCreate(t, root, id, newDecision(id, decision.ForcePrecedent, "src/**"))
+	}
+	shown := func() string {
+		o, _ := read(t, root, "src/A.java")
+		return o.HookSpecificOutput.AdditionalContext
+	}
+	first, second := shown(), shown() // 15 here and one in the fixture
+	if strings.Count(first, "\n- D-") != 10 || strings.Count(second, "\n- D-") != 6 {
+		t.Fatalf("first read:\n%s\nsecond read:\n%s", first, second)
+	}
+	if third := shown(); third != "" {
+		t.Fatalf("third read: %s", third)
+	}
+}
+
+// Review 3, P3-1: a hook's output is bounded in bytes, not only in lines.
+func TestHookOutputIsBoundedWithLongStatements(t *testing.T) {
+	root := fixture(t)
+	for i := range 30 {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		d := newDecision(id, decision.ForcePreferred, "src/**")
+		d.Statement = strings.Repeat("Very long statement without a line break. ", 2000)
+		mustCreate(t, root, id, d)
+	}
+	o := edit(t, root, "src/A.java")
+	if r := o.HookSpecificOutput.PermissionDecisionReason; !denied(o) || len(r) > HookBudget {
+		t.Fatalf("refusal of %d bytes", len(r))
+	}
+	if o, _ := read(t, root, "src/A.java"); len(o.HookSpecificOutput.AdditionalContext) > HookBudget || o.HookSpecificOutput.AdditionalContext == "" {
+		t.Fatalf("read notice of %d bytes", len(o.HookSpecificOutput.AdditionalContext))
 	}
 }
 

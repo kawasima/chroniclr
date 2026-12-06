@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -212,7 +213,7 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 	recordJSON(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"refuted","text":"Only 2% of payloads exceed the limit.","provenance":{"assertedBy":"agent","source":"metrics:sync-sizes","extraction":"observation"}}`, "annotate")
 	out := run(t, dir, "", nil, "explain", d).stdout + run(t, dir, "", nil, "explain", d, "--section", "related").stdout
 	for _, want := range []string{
-		"Reframed 1 time(s)",
+		"The question was reframed 1 time(s).",
 		q2 + " is broader than this question",
 		"Sending updated data was one possible answer",
 		"## Added after the decision",
@@ -317,7 +318,7 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	long := strings.Repeat("A long context sentence. ", 3000)
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
 	summary := run(t, dir, "", nil, "explain", id)
-	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "Full context: see --section context") {
+	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "(Abridged; in full: --section context.)") {
 		t.Fatalf("summary (%d bytes):\n%.400s", len(summary.stdout), summary.stdout)
 	}
 	if r := run(t, dir, "", nil, "explain", id, "--page", "2"); r.code == 0 {
@@ -518,5 +519,54 @@ func TestValidateCanBePaged(t *testing.T) {
 	}
 	if len(first.stdout) > 17*1024 || !strings.Contains(first.stdout, "Continued: run `chroniclr validate --page 2`") || len(all.stdout) <= len(first.stdout) {
 		t.Fatalf("page 1 is %d bytes of %d:\n%.300s", len(first.stdout), len(all.stdout), first.stdout)
+	}
+}
+
+// shellWords splits a command line the way a POSIX shell would.
+func shellWords(t *testing.T, line string) []string {
+	t.Helper()
+	out, err := exec.Command("sh", "-c", "set -- "+line+"; printf '%s\\0' \"$@\"").Output()
+	if err != nil {
+		t.Fatalf("sh: %v (%s)", err, line)
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+}
+
+// Review 3, P2-2: the continuation a paged resolve prints works from a
+// subdirectory, for a path that needs quoting.
+func TestResolveContinuesFromASubdirectoryWithAnAwkwardPath(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "my repo")
+	sub := filepath.Join(dir, "it's here", "deep")
+	os.MkdirAll(sub, 0o755)
+	run(t, dir, "", nil, "init")
+	long := strings.Repeat("A statement long enough to fill pages. ", 8) // clipped to 300 bytes per line
+	for i := range 60 {
+		recordJSON(t, dir, fmt.Sprintf(`{`+grounds+`"statement":"%d %s","scope":{"include":["**"]}}`, i, long), "record")
+	}
+	target := filepath.Join(dir, "it's here", "A $x.java")
+	first := run(t, sub, "", nil, "resolve", "--path", target)
+	m := regexp.MustCompile("Continued: run `([^`]*)`").FindStringSubmatch(first.stdout)
+	if first.code != 0 || m == nil {
+		t.Fatalf("no continuation:\n%.500s", first.stdout)
+	}
+	args := shellWords(t, m[1])
+	second := run(t, sub, "", nil, args[1:]...)
+	if second.code != 0 || !strings.Contains(second.stdout, "# Resolve it's here/A $x.java (page 2 of") {
+		t.Fatalf("`%s` gave:\n%.500s%s", m[1], second.stdout, second.stderr)
+	}
+}
+
+// Review 3, P2-4: challenge says when a reframing, which may reshape the
+// question it answers, could not be read.
+func TestChallengeSaysWhenAReframingCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	d := recordJSON(t, dir, `{`+grounds+`"statement":"Keep it","scope":{"include":["src/**"]}}`, "record")
+	os.MkdirAll(filepath.Join(dir, ".chroniclr", "reframings"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".chroniclr", "reframings", "R-000000000001.yaml"), []byte("from: [\n"), 0o644)
+	if out := run(t, dir, "", nil, "challenge", d).stdout; !strings.Contains(out, "Incomplete: 1 record file(s) could not be read") {
+		t.Fatalf("challenge:\n%s", out)
 	}
 }

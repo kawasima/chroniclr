@@ -8,6 +8,8 @@
 package session
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,9 +51,9 @@ type State struct {
 	Epoch     int             `json:"epoch"`
 	Decisions map[string]Seen `json:"decisions"`
 	Turn      Turn            `json:"turn"`
-	// Told maps each corpus problem the agent was told about, as
-	// "<root>\n<violation>", to its size then (see corpus.Diagnostic.Grows).
-	Told map[string]int `json:"told,omitempty"`
+	// Told holds, per corpus root, the fingerprints of the problems the
+	// agent was shown in this context (see Fingerprint).
+	Told map[string]map[string]bool `json:"toldProblems,omitempty"`
 }
 
 // NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
@@ -87,34 +89,69 @@ func (s *State) Notified(id, hash string) bool {
 	return ok && cur.Hash == hash
 }
 
-// Tell returns the diagnostics among ds, problems of the corpus at root,
-// that the agent has not been told about in this context or that have grown
-// since, and marks them told. A problem is a fact about one corpus: the
-// same violation in another checkout of the repository is told again, and a
-// new problem in a corpus is told even after an old one was.
-func (s *State) Tell(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
-	if s.Told == nil {
-		s.Told = map[string]int{}
+// Fingerprint identifies what a diagnostic tells: its rule, the records it
+// concerns, the violations it consists of and its message. Telling is
+// about content, unlike accepting a record, which asks only whether a
+// violation appeared or grew (corpus.Diagnostic.Grows): a conflict among
+// different decisions is news even when it is no larger.
+func Fingerprint(d corpus.Diagnostic) string {
+	h := sha256.New()
+	for _, part := range [][]string{{d.Code}, d.Subjects, d.Violations, {d.Message}} {
+		for _, x := range part {
+			h.Write([]byte(x))
+			h.Write([]byte{0})
+		}
+		h.Write([]byte{1})
 	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// Untold returns the diagnostics among ds, problems of the corpus at root,
+// that the agent has not been shown in this context. It records nothing:
+// only what is actually shown is marked, with MarkTold.
+func (s *State) Untold(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
 	var out []corpus.Diagnostic
 	for _, d := range ds {
-		grown := len(d.Violations) == 0
-		for _, v := range d.Violations {
-			if n, ok := s.Told[root+"\n"+v]; !ok || len(d.Subjects) > n {
-				grown = true
-				break
-			}
-		}
-		if !grown {
-			continue
-		}
-		out = append(out, d)
-		for _, v := range d.Violations {
-			k := root + "\n" + v
-			s.Told[k] = max(s.Told[k], len(d.Subjects))
+		if !s.Told[root][Fingerprint(d)] {
+			out = append(out, d)
 		}
 	}
 	return out
+}
+
+// MarkTold records that d, a problem of the corpus at root, was shown.
+func (s *State) MarkTold(root string, d corpus.Diagnostic) {
+	if s.Told == nil {
+		s.Told = map[string]map[string]bool{}
+	}
+	if s.Told[root] == nil {
+		s.Told[root] = map[string]bool{}
+	}
+	s.Told[root][Fingerprint(d)] = true
+}
+
+// Forget drops the problems of the corpus at root that it no longer has,
+// so a problem that is fixed and comes back is told again.
+func (s *State) Forget(root string, current []corpus.Diagnostic) {
+	told := s.Told[root]
+	if len(told) == 0 {
+		return
+	}
+	now := map[string]bool{}
+	for _, d := range current {
+		now[Fingerprint(d)] = true
+	}
+	for f := range told {
+		if !now[f] {
+			delete(told, f)
+		}
+	}
+}
+
+// ReadBefore reports whether the agent received some earlier content of the
+// decision in this context.
+func (s *State) ReadBefore(id string) bool {
+	return s.Decisions[id].Level == Explained
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
