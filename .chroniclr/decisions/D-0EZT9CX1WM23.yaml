@@ -1,0 +1,111 @@
+id: D-0EZT9CX1WM23
+question: Q-JZR9VGJC8EQV
+statement: An explanation is one list of blocks, each a heading with entries that have a head and detail; the summary, the sections, the documents render writes and the challenge page are all made from it. The summary shows a block whole when it fits, otherwise the heads of its first entries and the section that has all of it, or a line naming the block and its section. The budget is shared by max-min fairness among blocks by what each lacks to be whole, bytes a cut block leaves are shared again, entries share a block's room the same way with at least minEntry bytes each or are counted, and text is cut only between words.
+rationale: Hand-set budgets per part, carried only forward, cut early parts while later ones left room, and per-field limits multiplied the numbers to tune. A second rendering for the summary, beside the sections, the document and challenge, let their formats drift and needed a flag for every omission. Fair sharing needs no per-block numbers and still keeps any long field from crowding out the others, which is what the budgets were for. With one layout, an omission is whatever the summary shows less of than the full block, and the section that restores it is the block's own. Cutting at a byte count broke words and lines that said nothing alone, such as a cut count of more entries.
+force: preferred
+scope:
+  include:
+  - internal/render/markdown.go
+  - internal/render/challenge.go
+context: 'While dogfooding PR #9, the summary of D-GK9F552HX3GW showed ''(1 mo…'' and ''agains…''. Asked to fix it thoroughly in that pull request, without one-off handling and preferably with less code.'
+criteria:
+- id: K1
+  text: Whatever the summary leaves out, the section it names has whole
+  priority: must
+- id: K2
+  text: No long field crowds out the others
+  priority: must
+- id: K3
+  text: Bytes are not left unused while something is cut
+  priority: high
+- id: K4
+  text: No number to tune per block or field
+  priority: high
+options:
+- id: O1
+  text: One list of blocks for every form; fair sharing among blocks and entries; cut between words
+  chosen: true
+- id: O2
+  text: Keep the parts with their budgets and cut at the last line break instead of a byte count
+  chosen: false
+  rejectedBecause: It fixes broken words but keeps parts cut while later parts leave room, the twenty numbers, and the second rendering whose omissions must be flagged by hand.
+- id: O3
+  text: Weight the fair shares by importance, so the statement and rationale get more
+  chosen: false
+  rejectedBecause: Weights are per-block numbers to tune again; fairness already gives a short block all it needs, and the sections have every block whole.
+arguments:
+- option: O1
+  criterion: K3
+  stance: pro
+  text: Unused bytes are shared again until no block can use more.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: pro
+  text: One minimum entry size replaces the per-part budgets and per-field limits.
+- option: O2
+  criterion: K3
+  stance: con
+  text: Budgets that only carry forward still cut early parts.
+  claims:
+  - C1
+claims:
+- id: C1
+  text: The summary of D-GK9F552HX3GW at develop's binary ended its options with '(1 mo…' and showed a criterion as 'agains…' while under 8 KiB.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: chroniclr explain D-GK9F552HX3GW, binary built from 808c49b
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestSummaryCutsOnlyBetweenWords fails when clip cuts at a byte count, and TestSummaryCutsOnlyWhatDoesNotFit fails when bytes left by a cut block are not shared again.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:16d83d4
+- id: C3
+  text: A summary of a decision with 500 claims and 500 options takes about 0.9 ms; trying every count of entries took 17 ms.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: go test -bench, darwin/arm64
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:16d83d4
+- id: C4
+  text: Equal shares serve an agent as well as the old importance-ordered budgets did.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Look in dogfooding transcripts for agents that misjudged a decision because its statement or rationale was cut while other blocks were whole.
+consequences:
+  expected:
+  - Every block of a summary is whole or names its section; no line is cut inside a word.
+  - Small decisions show provenance and arguments in the summary, since a block that fits is shown whole.
+  acceptedTradeoffs:
+  - The statement and rationale get no more than other long blocks.
+  - The summary of a given decision changes when another block grows, since shares are relative.
+reconsiderWhen:
+- text: Agents misjudge decisions because a statement or rationale was cut while other blocks were whole.
+  claims:
+  - C4
+- text: 'A record gains a field: give it an entry, head or detail, in blocks, and a case in TestShortOmissionsAreRestoredToo.'
+supersedes:
+- D-C1VN35405MRZ
+recorded:
+  at: '2026-12-06T03:48:15Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 16d83d474e5f460437a9125ecb8bd70b6f56c00e
