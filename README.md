@@ -92,7 +92,7 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
 | `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
-| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints context, arguments, claims, annotations or related records in full |
+| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints one part in full: context, reconsider, arguments, claims, consequences, annotations or related |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |
 | `validate [--page N]` | Check every record and the links between them, and report conflicts, forks and cycles |
 | `render [--out dir]` | Write decisions as Markdown for people |
