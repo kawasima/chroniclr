@@ -18,7 +18,7 @@ Each decision has a scope of file globs. With the Claude Code plugin installed:
 
 - At session start the agent learns that the repository records decisions, and which required decisions cover the whole repository.
 - When the agent reads a file, it gets a one-line notice for each decision covering that file, once per decision.
-- When the agent edits a file covered by a `required` or `preferred` decision it has not read in its current context, the edit is refused with the decision IDs. The agent runs `chroniclr explain <ID>` and retries. What is enforced is knowing the decision, not obeying it.
+- When the agent edits a file covered by a `required` or `preferred` decision it has not read in its current context, the edit is refused with the decision IDs. The agent runs `chroniclr explain <ID>` and retries. What is enforced is knowing the decision, not obeying it. At most eight decisions must be read for one edit; further ones covering the file are named with the edit without stopping it.
 - When a turn that edited code ends, the agent is asked once whether it settled a question, replaced a decision, rejected an option or relied on an unverified assumption, and to record it if so.
 
 `chroniclr challenge <ID>` lists what a decision rests on that could be questioned: unverified or inferred claims and what depends on them, broader questions found later, the options that were turned down, the criteria and their weight at the time, and the decisions it is based on.
@@ -98,7 +98,7 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `render [--out dir]` | Write decisions as Markdown for people |
 | `hook` | Handle a Claude Code hook event (used by the plugin) |
 
-IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory; paths given to it are still relative to the working directory.
+IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`; each page names the command for the next one, which fails if records changed in between. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory; paths given to it are still relative to the working directory.
 
 A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
 

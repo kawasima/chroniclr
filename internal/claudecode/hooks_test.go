@@ -209,16 +209,87 @@ func TestRequiredReadingIsBoundedAndSurvivesCompaction(t *testing.T) {
 		t.Fatal("compaction did not reset what was read")
 	}
 	read(render.MaxRequired)
-	// What is left is news about the decisions beyond the required ones,
-	// told once each: the edit goes ahead after a bounded number of tries.
-	for try := 0; ; try++ {
-		o := edit(t, root, "src/hot/A.java")
-		if !denied(o) {
-			break
+	if o := edit(t, root, "src/hot/A.java"); denied(o) {
+		t.Fatalf("still blocked after reading every required summary: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	}
+}
+
+// binding creates n binding decisions on src/hot/**, each answering its own
+// question, and returns their IDs in the order the hooks list them.
+func binding(t *testing.T, root string, n int) []string {
+	var ids []string
+	for i := range n {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		q := fmt.Sprintf("Q-00000000%04d", i)
+		mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+		d := newDecision(id, decision.ForceRequired, "src/hot/**")
+		d.Question = q
+		mustCreate(t, root, id, d)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// Review 4, P2-1: once the required decisions are read, the others are told
+// with the edit and never refuse it, however many there are; and those
+// only counted are still listed one by one where they are next shown.
+func TestDecisionsBeyondTheRequiredOnesNeverRefuseAnEdit(t *testing.T) {
+	root := fixture(t)
+	ids := binding(t, root, 100)
+	// The first refusal is for the required ones and names the others too.
+	first := edit(t, root, "src/hot/A.java").HookSpecificOutput.PermissionDecisionReason
+	if !strings.Contains(first, "92 binding decision(s) beyond the 8") || !strings.Contains(first, "and 82 more") {
+		t.Fatalf("the others were not told: %s", first)
+	}
+	for _, id := range ids[:render.MaxRequired] {
+		explainAll(t, root, id)
+	}
+	for range 3 {
+		if o := edit(t, root, "src/hot/A.java"); denied(o) || o.HookSpecificOutput.AdditionalContext != "" {
+			t.Fatalf("stopped or told again: %+v", o)
 		}
-		if r := o.HookSpecificOutput.PermissionDecisionReason; try == 2 || strings.Contains(r, "have not read") {
-			t.Fatalf("still blocked after reading every required summary (try %d): %s", try+1, r)
+	}
+	// Being counted is not being shown: reading the file lists the next ones.
+	r, _ := read(t, root, "src/hot/A.java")
+	if ctx := r.HookSpecificOutput.AdditionalContext; !strings.Contains(ctx, ids[18]) {
+		t.Fatalf("counted decisions were treated as shown:\n%s", ctx)
+	}
+}
+
+// Review 4, P2-1: unreadable record files stop at most one edit, however
+// many there are.
+func TestManyUnreadableFilesStopOneEdit(t *testing.T) {
+	root := fixture(t)
+	explainAll(t, root, preferredID)
+	for i := range 100 {
+		os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", fmt.Sprintf("D-0000000B%04d.yaml", i)), []byte("id: [\n"), 0o644)
+	}
+	stops := 0
+	for range 5 {
+		if denied(edit(t, root, "src/ast/Node.java")) {
+			stops++
 		}
+	}
+	if stops != 1 {
+		t.Fatalf("%d edits stopped", stops)
+	}
+	// One more breaks: it is told with the edit, which goes ahead.
+	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000CZZZZ.yaml"), []byte("id: [\n"), 0o644)
+	if o := edit(t, root, "src/ast/Node.java"); denied(o) || !strings.Contains(o.HookSpecificOutput.AdditionalContext, "D-0000000CZZZZ") {
+		t.Fatalf("a further unreadable file: %+v", o)
+	}
+}
+
+// Review 4, P3-2: an explanation read earlier is remembered when a newer
+// one-line summary is shown, so the edit says the decision changed.
+func TestChangeSinceReadingSurvivesANewNotice(t *testing.T) {
+	root := fixture(t)
+	explainAll(t, root, preferredID)
+	mustCreate(t, root, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Found later.",
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation", Source: "test:fixture"}, Recorded: rec})
+	read(t, root, "src/ast/Node.java") // shows the new summary
+	if o := edit(t, root, "src/ast/Node.java"); !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "(changed since you read it)") {
+		t.Fatalf("%+v", o)
 	}
 }
 
@@ -249,12 +320,13 @@ func TestNewDecisionBeyondTheRequiredOnesIsTold(t *testing.T) {
 	}
 	late := "D-00000000ZZZZ" // sorts after the others, beyond the required ones
 	binding(late)
+	// It is told with the edit, which goes ahead: it is not required reading.
 	o := edit(t, root, "src/A.java")
-	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, late) {
-		t.Fatalf("the new decision was not told: %+v", o)
+	if denied(o) || !strings.Contains(o.HookSpecificOutput.AdditionalContext, late) {
+		t.Fatalf("the new decision was not told, or stopped the edit: %+v", o)
 	}
-	if o := edit(t, root, "src/A.java"); denied(o) {
-		t.Fatalf("refused again after being told: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	if o := edit(t, root, "src/A.java"); o.HookSpecificOutput.AdditionalContext != "" || denied(o) {
+		t.Fatalf("told again: %+v", o)
 	}
 }
 
@@ -369,7 +441,7 @@ func TestEditTellsWhenTheDecisionsCouldNotAllBeRead(t *testing.T) {
 	os.WriteFile(broken, []byte("id: D-0000000000R9\nforce: required\n"), 0o644) // e.g. after a checkout
 	o := edit(t, root, "src/ast/Node.java")
 	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "D-0000000000R9.yaml could not be read") ||
-		!strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "retry the edit") {
+		!strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "retry it to go ahead") {
 		t.Fatalf("not told: %+v", o)
 	}
 	if denied(edit(t, root, "src/ast/Node.java")) {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -52,7 +53,7 @@ func runInit(env Env, args []string) error {
 
 func runValidate(env Env, args []string) error {
 	fl := newFlags("validate", env.Stderr)
-	page := fl.Int("page", 0, "show only this page of the problems; by default all are printed")
+	page := pageFlags(fl, 0, "show only this page of the problems; by default all are printed")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -76,11 +77,8 @@ func runValidate(env Env, args []string) error {
 		fmt.Fprintf(&b, "OK: %d questions, %d decisions\n", len(c.Questions), len(c.Decisions))
 	}
 	text := b.String()
-	if *page > 0 {
-		inv := invocation(env, c)
-		if text, _, err = render.Page(fmt.Sprintf("# Validate (%d problem(s))", len(c.Diagnostics)), text, *page, func(next int) string {
-			return inv.Cmd("validate", "--page", fmt.Sprint(next))
-		}); err != nil {
+	if at := page(); at.N > 0 {
+		if text, _, err = render.Page(fmt.Sprintf("# Validate (%d problem(s))", len(c.Diagnostics)), text, at, invocation(env, c), "validate"); err != nil {
 			return err
 		}
 	}
@@ -108,7 +106,7 @@ func reportCreated(env Env, asJSON bool, id, path string) error {
 func runResolve(env Env, args []string) error {
 	fl := newFlags("resolve", env.Stderr)
 	path := fl.String("path", "", "file path to resolve (required)")
-	page := fl.Int("page", 1, "page of the output to show")
+	page := pageFlags(fl, 1, "page of the output to show")
 	asJSON := fl.Bool("json", false, "print the result as JSON")
 	if err := fl.Parse(args); err != nil {
 		return err
@@ -169,9 +167,7 @@ func runResolve(env Env, args []string) error {
 			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, d.Message)
 		}
 	}
-	text, _, err := render.Page("# Resolve "+rel, b.String(), *page, func(next int) string {
-		return inv.Cmd("resolve", "--path", inv.Path(rel), "--page", fmt.Sprint(next))
-	})
+	text, _, err := render.Page("# Resolve "+rel, b.String(), page(), inv, "resolve", "--path", inv.Path(rel))
 	if err != nil {
 		return err
 	}
@@ -181,7 +177,7 @@ func runResolve(env Env, args []string) error {
 
 func runExplain(env Env, args []string) error {
 	fl := newFlags("explain", env.Stderr)
-	page := fl.Int("page", 1, "page of a section to show")
+	page := pageFlags(fl, 1, "page of a section to show")
 	section := fl.String("section", "", "show one part in full: "+strings.Join(render.Sections, ", "))
 	if err := fl.Parse(reorder(args)); err != nil {
 		return err
@@ -201,8 +197,8 @@ func runExplain(env Env, args []string) error {
 	var text string
 	switch {
 	case *section != "":
-		text, _, err = render.ExplainSection(e, *section, *page, inv)
-	case *page != 1:
+		text, _, err = render.ExplainSection(e, *section, page(), inv)
+	case page() != render.PageRef{N: 1}:
 		err = errors.New("the summary has one page; --page applies to --section")
 	default:
 		text = render.ExplainSummary(e, inv)
@@ -225,7 +221,7 @@ func runHook(env Env, args []string) error {
 func runChallenge(env Env, args []string) error {
 	fl := newFlags("challenge", env.Stderr)
 	asJSON := fl.Bool("json", false, "print the result as JSON")
-	page := fl.Int("page", 1, "page of the output to show")
+	page := pageFlags(fl, 1, "page of the output to show")
 	if err := fl.Parse(reorder(args)); err != nil {
 		return err
 	}
@@ -243,7 +239,7 @@ func runChallenge(env Env, args []string) error {
 	if *asJSON {
 		return writeJSON(env.Stdout, ch)
 	}
-	text, _, err := render.ChallengePage(ch, *page, invocation(env, c))
+	text, _, err := render.ChallengePage(ch, page(), invocation(env, c))
 	if err != nil {
 		return err
 	}
@@ -315,4 +311,12 @@ func runRender(env Env, args []string) error {
 		fmt.Fprintf(env.Stdout, "Wrote %d decision(s) to %s\n", len(ids), *out)
 	}
 	return nil
+}
+
+// pageFlags defines --page, and --of, the digest of the output an earlier
+// page came from, which continuation commands pass on (render.Page).
+func pageFlags(fl *flag.FlagSet, def int, usage string) func() render.PageRef {
+	n := fl.Int("page", def, usage)
+	of := fl.String("of", "", "digest of the output an earlier page came from; given by the command that printed it")
+	return func() render.PageRef { return render.PageRef{N: *n, Of: *of} }
 }

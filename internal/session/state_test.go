@@ -56,9 +56,9 @@ func TestProblemsAreToldByContent(t *testing.T) {
 	s := &State{Decisions: map[string]Seen{}}
 	tell := func(root string, ds ...corpus.Diagnostic) int {
 		s.Forget(root, ds)
-		got := s.Untold(root, ds)
+		got := s.Unshown(root, ds)
 		for _, d := range got {
-			s.MarkTold(root, d)
+			s.Reached(root, d, Shown)
 		}
 		return len(got)
 	}
@@ -81,12 +81,37 @@ func TestProblemsAreToldByContent(t *testing.T) {
 			t.Fatalf("step %d: told %d, want %d", i, got, st.want)
 		}
 	}
-	if got := s.Untold("/r", []corpus.Diagnostic{ab}); len(got) != 1 {
-		t.Fatal("Untold marked something")
+	if got := s.Unshown("/r", []corpus.Diagnostic{ab}); len(got) != 1 {
+		t.Fatal("Unshown marked something")
 	}
 	s.NextEpoch()
-	if got := s.Untold("/r", []corpus.Diagnostic{ac}); len(got) != 1 {
+	if got := s.Unshown("/r", []corpus.Diagnostic{ac}); len(got) != 1 {
 		t.Fatal("problem not told again after a context reset")
+	}
+}
+
+// Review 4: being counted in a list cut short is not being shown, and
+// neither lowers the other.
+func TestCountedIsNotShown(t *testing.T) {
+	s := &State{Decisions: map[string]Seen{}}
+	s.Count("D-1", "h1")
+	if !s.Known("D-1", "h1") || s.Notified("D-1", "h1") || s.Known("D-1", "h2") {
+		t.Fatal("counted decision")
+	}
+	s.Notify("D-1", "h1")
+	s.Count("D-1", "h1")
+	if !s.Notified("D-1", "h1") {
+		t.Fatal("counting lowered a shown decision")
+	}
+	d := corpus.Diagnostic{Code: "unreadable", Message: "x"}
+	s.Reached("/r", d, Counted)
+	if len(s.Unknown("/r", []corpus.Diagnostic{d})) != 0 || len(s.Unshown("/r", []corpus.Diagnostic{d})) != 1 {
+		t.Fatal("counted problem")
+	}
+	s.Reached("/r", d, Shown)
+	s.Reached("/r", d, Counted)
+	if len(s.Unshown("/r", []corpus.Diagnostic{d})) != 0 {
+		t.Fatal("counting lowered a shown problem")
 	}
 }
 

@@ -24,16 +24,22 @@ import (
 	"github.com/kawasima/chroniclr/internal/filelock"
 )
 
-// Delivery levels of a decision in the current context.
-const (
-	Notified  = "notified"  // a one-line summary was shown
-	Explained = "explained" // the summary printed by explain was received
-)
-
-// Seen is what the agent has received for one decision.
+// Seen is what the agent has received for one decision in the current
+// context, as the content hashes it was received with. Each is a different
+// fact and none implies another:
+//
+//   - Counted: the decision was among the "and N more" of a list cut
+//     short. The agent knows it exists and how to list it, nothing more.
+//   - Notified: its one-line summary was shown.
+//   - Explained: the summary printed by explain was received.
+//
+// Being shown a newer summary does not make an earlier explanation unread:
+// the difference between the two is what tells the agent that a decision
+// changed since it read it.
 type Seen struct {
-	Hash  string `json:"hash"`
-	Level string `json:"level"`
+	Counted   string `json:"counted,omitempty"`
+	Notified  string `json:"notified,omitempty"`
+	Explained string `json:"explained,omitempty"`
 }
 
 // Turn tracks one user prompt and the responses that follow it.
@@ -51,42 +57,55 @@ type State struct {
 	Epoch     int             `json:"epoch"`
 	Decisions map[string]Seen `json:"decisions"`
 	Turn      Turn            `json:"turn"`
-	// Told holds, per corpus root, the fingerprints of the problems the
-	// agent was shown in this context (see Fingerprint).
-	Told map[string]map[string]bool `json:"toldProblems,omitempty"`
+	// Problems holds, per corpus root, how far each problem the agent was
+	// told of in this context reached it, by fingerprint (see Fingerprint).
+	Problems map[string]map[string]Reach `json:"problems,omitempty"`
 }
 
 // NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
 func (s *State) NextEpoch() {
 	s.Epoch++
 	s.Decisions = map[string]Seen{}
-	s.Told = nil
+	s.Problems = nil
 }
 
-// Notify records that a summary of the decision with this hash was shown.
-// It never lowers what was already received for the same content.
+// Notify records that a one-line summary of the decision with this hash was shown.
 func (s *State) Notify(id, hash string) {
-	if cur, ok := s.Decisions[id]; ok && cur.Hash == hash {
-		return
-	}
-	s.Decisions[id] = Seen{Hash: hash, Level: Notified}
+	seen := s.Decisions[id]
+	seen.Notified = hash
+	s.Decisions[id] = seen
 }
 
-// Receive records that the summary of an explanation was received.
+// Receive records that the summary of an explanation was received; it
+// tells everything a one-line summary does.
 func (s *State) Receive(id, hash string) {
-	s.Decisions[id] = Seen{Hash: hash, Level: Explained}
+	s.Decisions[id] = Seen{Notified: hash, Explained: hash}
 }
 
-// Explained reports whether the agent received the whole explanation with this content hash.
+// Count records that the decision with this hash was counted in a list cut
+// short without being shown.
+func (s *State) Count(id, hash string) {
+	seen := s.Decisions[id]
+	seen.Counted = hash
+	s.Decisions[id] = seen
+}
+
+// Explained reports whether the agent received the explanation with this content hash.
 func (s *State) Explained(id, hash string) bool {
-	cur, ok := s.Decisions[id]
-	return ok && cur.Hash == hash && cur.Level == Explained
+	return s.Decisions[id].Explained == hash
 }
 
-// Notified reports whether the agent was told about this content, at any level.
+// Notified reports whether the agent was shown this content, in a one-line
+// summary or an explanation.
 func (s *State) Notified(id, hash string) bool {
-	cur, ok := s.Decisions[id]
-	return ok && cur.Hash == hash
+	seen := s.Decisions[id]
+	return seen.Notified == hash || seen.Explained == hash
+}
+
+// Known reports whether the agent was told that this content exists, if
+// only as part of a count.
+func (s *State) Known(id, hash string) bool {
+	return s.Notified(id, hash) || s.Decisions[id].Counted == hash
 }
 
 // Fingerprint identifies what a diagnostic tells: its rule, the records it
@@ -106,34 +125,55 @@ func Fingerprint(d corpus.Diagnostic) string {
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
-// Untold returns the diagnostics among ds, problems of the corpus at root,
-// that the agent has not been shown in this context. It records nothing:
-// only what is actually shown is marked, with MarkTold.
-func (s *State) Untold(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+// Reach is how far a problem reached the agent.
+type Reach string
+
+const (
+	Counted Reach = "counted" // among the "and N more" of a list cut short
+	Shown   Reach = "shown"   // its message was shown
+)
+
+// Unshown returns the diagnostics among ds, problems of the corpus at
+// root, whose message the agent has not been shown in this context.
+func (s *State) Unshown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+	return s.problems(root, ds, func(r Reach) bool { return r != Shown })
+}
+
+// Unknown returns the diagnostics among ds that the agent has not been
+// told of at all, not even as part of a count.
+func (s *State) Unknown(root string, ds []corpus.Diagnostic) []corpus.Diagnostic {
+	return s.problems(root, ds, func(r Reach) bool { return r == "" })
+}
+
+func (s *State) problems(root string, ds []corpus.Diagnostic, keep func(Reach) bool) []corpus.Diagnostic {
 	var out []corpus.Diagnostic
 	for _, d := range ds {
-		if !s.Told[root][Fingerprint(d)] {
+		if keep(s.Problems[root][Fingerprint(d)]) {
 			out = append(out, d)
 		}
 	}
 	return out
 }
 
-// MarkTold records that d, a problem of the corpus at root, was shown.
-func (s *State) MarkTold(root string, d corpus.Diagnostic) {
-	if s.Told == nil {
-		s.Told = map[string]map[string]bool{}
+// Reached records that d, a problem of the corpus at root, reached the
+// agent as far as r. It never lowers what was recorded before.
+func (s *State) Reached(root string, d corpus.Diagnostic, r Reach) {
+	if s.Problems == nil {
+		s.Problems = map[string]map[string]Reach{}
 	}
-	if s.Told[root] == nil {
-		s.Told[root] = map[string]bool{}
+	if s.Problems[root] == nil {
+		s.Problems[root] = map[string]Reach{}
 	}
-	s.Told[root][Fingerprint(d)] = true
+	f := Fingerprint(d)
+	if s.Problems[root][f] != Shown {
+		s.Problems[root][f] = r
+	}
 }
 
 // Forget drops the problems of the corpus at root that it no longer has,
 // so a problem that is fixed and comes back is told again.
 func (s *State) Forget(root string, current []corpus.Diagnostic) {
-	told := s.Told[root]
+	told := s.Problems[root]
 	if len(told) == 0 {
 		return
 	}
@@ -148,10 +188,11 @@ func (s *State) Forget(root string, current []corpus.Diagnostic) {
 	}
 }
 
-// ReadBefore reports whether the agent received some earlier content of the
-// decision in this context.
-func (s *State) ReadBefore(id string) bool {
-	return s.Decisions[id].Level == Explained
+// ReadBefore reports whether the agent received an explanation of the
+// decision in this context with content other than hash.
+func (s *State) ReadBefore(id, hash string) bool {
+	e := s.Decisions[id].Explained
+	return e != "" && e != hash
 }
 
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)

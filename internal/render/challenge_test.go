@@ -17,7 +17,7 @@ func TestChallengeShowsAnnotationProvenance(t *testing.T) {
 		Provenance: decision.Provenance{AssertedBy: "human:maintainer", RecordedBy: "agent:claude-code", Extraction: "quote", Source: "slack:thread-1"},
 		Recorded:   decision.Recorded{At: "2026-12-06T00:00:00Z", By: "agent:claude-code"},
 	}}}
-	out, _, err := ChallengePage(ch, 1, DefaultInvocation)
+	out, _, err := ChallengePage(ch, PageRef{N: 1}, DefaultInvocation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,13 +38,13 @@ func TestLongChallengeIsPaged(t *testing.T) {
 	}
 	ch.Annotations = []*decision.Annotation{{ID: "A-0000000000A9", Target: decision.Target{Decision: e.Decision.ID}, Text: "The last thing learned.",
 		Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "inference"}}}
-	_, n, err := ChallengePage(ch, 1, DefaultInvocation)
+	_, n, err := ChallengePage(ch, PageRef{N: 1}, DefaultInvocation)
 	if err != nil || n < 2 {
 		t.Fatalf("pages %d, err %v", n, err)
 	}
 	var all strings.Builder
 	for i := 1; i <= n; i++ {
-		p, _, _ := ChallengePage(ch, i, DefaultInvocation)
+		p, _, _ := ChallengePage(ch, PageRef{N: i}, DefaultInvocation)
 		if len(p) > PageBudget+1024 {
 			t.Fatalf("page %d is %d bytes", i, len(p))
 		}

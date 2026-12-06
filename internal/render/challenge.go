@@ -9,7 +9,7 @@ import (
 
 // ChallengePage renders page n of what a decision rests on, for questioning
 // it, as Markdown, and returns the number of pages.
-func ChallengePage(ch *query.Challenge, n int, inv Invocation) (string, int, error) {
+func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int, error) {
 	d := ch.Decision
 	var b strings.Builder
 	fmt.Fprintf(&b, "Force: %s. Status: %s.\n", d.Force, ch.Status.Lifecycle)
@@ -109,7 +109,5 @@ func ChallengePage(ch *query.Challenge, n int, inv Invocation) (string, int, err
 		annotationsFull(&b, ch.Annotations)
 	}
 	heading := fmt.Sprintf("# Challenging %s: %s", d.ID, clip(FirstLine(d.Statement), 300))
-	return Page(heading, b.String(), n, func(next int) string {
-		return inv.Cmd("challenge", d.ID, "--page", fmt.Sprint(next))
-	})
+	return Page(heading, b.String(), at, inv, "challenge", d.ID)
 }

@@ -1,9 +1,12 @@
 package render
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -76,12 +79,34 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// Page renders page n (from 1) of body under heading, and returns the
-// number of pages. A page that is not the last says how to get the next one
-// with the command more returns. Every multi-page output goes through Page,
-// so no output an agent reads is larger than PageBudget plus its heading.
-func Page(heading, body string, n int, more func(next int) string) (string, int, error) {
+// PageRef picks one page of an output: its number, from 1, and the digest
+// of the output an earlier page came from, if any.
+type PageRef struct {
+	N  int
+	Of string
+}
+
+// Page renders the page at of body under heading, and returns the number
+// of pages. Every multi-page output goes through Page, so no output an
+// agent reads is larger than PageBudget plus its heading.
+//
+// An output is rebuilt from the corpus for each page, and records added in
+// between move the page boundaries. So a page that is not the last names
+// the next with the digest of the output it was cut from, and a page asked
+// for with a digest the output no longer has is refused: the reader learns
+// that what it is reading changed, instead of skipping or repeating
+// records unawares.
+func Page(heading, body string, at PageRef, inv Invocation, cmd ...string) (string, int, error) {
 	pages := paginate(body, PageBudget)
+	sum := sha256.Sum256([]byte(body))
+	digest := hex.EncodeToString(sum[:8])
+	with := func(n int, extra ...string) string {
+		return inv.Cmd(append(append(slices.Clone(cmd), "--page", fmt.Sprint(n)), extra...)...)
+	}
+	if at.Of != "" && at.Of != digest {
+		return "", len(pages), fmt.Errorf("the output changed since the earlier page you read: records were added or changed. Start again from `%s`", with(1))
+	}
+	n := at.N
 	if n < 1 || n > len(pages) {
 		return "", len(pages), fmt.Errorf("page %d does not exist; there are %d page(s)", n, len(pages))
 	}
@@ -94,7 +119,7 @@ func Page(heading, body string, n int, more func(next int) string) (string, int,
 	b.WriteString(strings.Trim(pages[n-1], "\n"))
 	b.WriteString("\n")
 	if n < len(pages) {
-		fmt.Fprintf(&b, "\nContinued: run `%s` (page %d of %d).\n", more(n+1), n, len(pages))
+		fmt.Fprintf(&b, "\nContinued: run `%s` (page %d of %d).\n", with(n+1, "--of", digest), n, len(pages))
 	}
 	return b.String(), len(pages), nil
 }

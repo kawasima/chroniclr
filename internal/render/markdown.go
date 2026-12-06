@@ -176,7 +176,7 @@ var parts = []part{
 		a.printf("\n## Claims\n\n")
 		a.list(len(d.Claims), func(i int) {
 			c := d.Claims[i]
-			a.printf("- %s [%s] %s\n", c.ID, a.clip(strings.Join(claimTags(c, e.Verdicts[c.ID]), ", "), 120), a.clip(FirstLine(c.Text), clipShort))
+			a.printf("- %s [%s] %s\n", c.ID, a.clip(strings.Join(claimTags(c, e.Verdicts[c.ID]), ", "), 120), a.line(c.Text, clipShort))
 		})
 		a.omitted() // provenance is only in the section
 	}},
@@ -202,8 +202,9 @@ var parts = []part{
 		a.printf("\n## Added after the decision\n\nThese were not reasons the decision had when it was made. Newest first.\n\n")
 		a.list(len(as), func(i int) {
 			x := as[i]
-			a.printf("- %s on %s: %s\n", x.ID, annotationTarget(x), a.clip(FirstLine(x.Text), clipShort))
+			a.printf("- %s on %s: %s\n", x.ID, annotationTarget(x), a.line(x.Text, clipShort))
 		})
+		a.omitted() // provenance is only in the section
 	}},
 	{"Related decisions", "related", 250, func(a *abridger, e *query.Explanation) {
 		if len(e.Related) == 0 {
@@ -268,6 +269,17 @@ func (a *abridger) printf(format string, args ...any) { fmt.Fprintf(&a.b, format
 
 // omitted notes that the part leaves out something its section has.
 func (a *abridger) omitted() { a.cut = true }
+
+// line labels a text of this decision by its first line, clipped to n
+// bytes, and notes when that leaves anything out. Labels of other records
+// need no note: their ID is how to read them in full.
+func (a *abridger) line(s string, n int) string {
+	l := a.clip(FirstLine(s), n)
+	if l != strings.TrimSpace(s) {
+		a.cut = true
+	}
+	return l
+}
 
 func (a *abridger) clip(s string, n int) string {
 	if len(s) > n {
@@ -354,7 +366,7 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 }
 
 // ExplainSection renders page n of one section of an explanation in full.
-func ExplainSection(e *query.Explanation, name string, n int, inv Invocation) (string, int, error) {
+func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocation) (string, int, error) {
 	d := e.Decision
 	i := slices.IndexFunc(sections, func(s section) bool { return s.name == name })
 	if i < 0 {
@@ -366,9 +378,7 @@ func ExplainSection(e *query.Explanation, name string, n int, inv Invocation) (s
 		fmt.Fprintf(&b, "%s records no %s.\n", d.ID, name)
 	}
 	heading := fmt.Sprintf("# %s: %s (section %s)", d.ID, FirstLine(d.Statement), name)
-	return Page(heading, b.String(), n, func(next int) string {
-		return inv.Cmd("explain", d.ID, "--section", name, "--page", fmt.Sprint(next))
-	})
+	return Page(heading, b.String(), at, inv, "explain", d.ID, "--section", name)
 }
 
 func diagnosticLabel(d corpus.Diagnostic) string {

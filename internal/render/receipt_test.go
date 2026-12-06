@@ -99,12 +99,12 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 			t.Errorf("summary lacks %q", want)
 		}
 	}
-	_, n, err := ExplainSection(e, "context", 1, DefaultInvocation)
+	_, n, err := ExplainSection(e, "context", PageRef{N: 1}, DefaultInvocation)
 	if err != nil || n < 3 {
 		t.Fatalf("context pages %d, err %v", n, err)
 	}
 	for i := 1; i <= n; i++ {
-		text, _, _ := ExplainSection(e, "context", i, DefaultInvocation)
+		text, _, _ := ExplainSection(e, "context", PageRef{N: i}, DefaultInvocation)
 		if len(text) > PageBudget+1024 || strings.Contains(text, ReceiptPrefix) {
 			t.Errorf("page %d: %d bytes or has a receipt", i, len(text))
 		}
@@ -112,7 +112,7 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 			t.Errorf("page %d does not say how to continue", i)
 		}
 	}
-	if _, _, err := ExplainSection(e, "context", n+1, DefaultInvocation); err == nil {
+	if _, _, err := ExplainSection(e, "context", PageRef{N: n + 1}, DefaultInvocation); err == nil {
 		t.Error("page past the end accepted")
 	}
 }
@@ -123,7 +123,7 @@ func TestCommandsNameTheCorpus(t *testing.T) {
 	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section") {
 		t.Fatalf("summary:\n%s", out)
 	}
-	if out, _, _ := ExplainSection(e, "context", 1, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section context --page 2") {
+	if out, _, _ := ExplainSection(e, "context", PageRef{N: 1}, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section context --page 2") {
 		t.Fatalf("section:\n%.300s", out)
 	}
 }
@@ -158,14 +158,14 @@ func TestSectionsHaveNoReceipt(t *testing.T) {
 	e := explanation("Keep.", "")
 	e.Decision.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact", Status: "confirmed",
 		Provenance: decision.Provenance{AssertedBy: "human:maintainer", RecordedBy: "agent", Extraction: "summary", Source: "github:issue:1", Revision: "git:abc", Excerpt: "quoted"}}}
-	out, _, err := ExplainSection(e, "claims", 1, DefaultInvocation)
+	out, _, err := ExplainSection(e, "claims", PageRef{N: 1}, DefaultInvocation)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out, ReceiptPrefix) || !strings.Contains(out, "at git:abc") || !strings.Contains(out, "quoted") {
 		t.Fatalf("section:\n%s", out)
 	}
-	if _, _, err := ExplainSection(e, "bogus", 1, DefaultInvocation); err == nil {
+	if _, _, err := ExplainSection(e, "bogus", PageRef{N: 1}, DefaultInvocation); err == nil {
 		t.Fatal("unknown section accepted")
 	}
 }
@@ -233,7 +233,7 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 	var restored strings.Builder
 	for name := range named {
 		for p := 1; ; p++ {
-			out, pages, err := ExplainSection(e, name, p, DefaultInvocation)
+			out, pages, err := ExplainSection(e, name, PageRef{N: p}, DefaultInvocation)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,6 +300,96 @@ func TestEveryPartLeavesATrace(t *testing.T) {
 			if !strings.Contains(out, "## "+name) && !strings.Contains(out, "\n"+name+": left out for space") {
 				t.Errorf("root of %d bytes: %s left no trace", len(root), name)
 			}
+		}
+	}
+}
+
+// Review 4, P3-1: an omission is noticed however small. Each field in turn
+// holds a short text of two lines, the second of which a one-line label
+// drops; the summary must then name a section that has it whole.
+func TestShortOmissionsAreRestoredToo(t *testing.T) {
+	const second = "but only for one deployment."
+	text := func(field string) string { return "The " + field + " held.\n" + second }
+	prov := func(source string) decision.Provenance {
+		return decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: source, Excerpt: "e"}
+	}
+	claim := func() *decision.Claim {
+		return &decision.Claim{ID: "C1", Text: "c", Kind: "fact", Status: "unverified", Provenance: prov("code:a.go")}
+	}
+	annotation := func() *decision.Annotation {
+		return &decision.Annotation{ID: "A-000000000001", Target: decision.Target{Decision: "D-7K3F9Q2M8X4C"}, Text: "a",
+			Provenance: prov("code:a.go"), Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent"}}
+	}
+	for field, set := range map[string]func(e *query.Explanation, s string){
+		"question": func(e *query.Explanation, s string) { e.Question = &decision.Question{ID: "Q-000000000001", Text: s} },
+		"background": func(e *query.Explanation, s string) {
+			e.Question = &decision.Question{ID: "Q-000000000001", Text: "q", Background: s}
+		},
+		"reconsider": func(e *query.Explanation, s string) { e.Decision.ReconsiderWhen[0].Text = s },
+		"option": func(e *query.Explanation, s string) {
+			e.Decision.Options = []decision.Option{{ID: "O1", Text: s, Chosen: true}}
+		},
+		"rejectedBecause": func(e *query.Explanation, s string) {
+			e.Decision.Options = []decision.Option{{ID: "O1", Text: "o"}, {ID: "O2", Text: "p", RejectedBecause: s}}
+		},
+		"criterion": func(e *query.Explanation, s string) { e.Decision.Criteria = []decision.Criterion{{ID: "K1", Text: s}} },
+		"claim": func(e *query.Explanation, s string) {
+			c := claim()
+			c.Text = s
+			e.Decision.Claims = []decision.Claim{*c}
+		},
+		"claim source": func(e *query.Explanation, s string) {
+			c := claim()
+			c.Provenance.Source = s
+			e.Decision.Claims = []decision.Claim{*c}
+		},
+		"claim verifyBy": func(e *query.Explanation, s string) {
+			c := claim()
+			c.VerifyBy = s
+			e.Decision.Claims = []decision.Claim{*c}
+		},
+		"expected": func(e *query.Explanation, s string) {
+			e.Decision.Consequences = &decision.Consequences{Expected: []string{s}}
+		},
+		"tradeoff": func(e *query.Explanation, s string) {
+			e.Decision.Consequences = &decision.Consequences{AcceptedTradeoffs: []string{s}}
+		},
+		"annotation": func(e *query.Explanation, s string) {
+			a := annotation()
+			a.Text = s
+			e.Annotations = []*decision.Annotation{a}
+		},
+		"annotation source": func(e *query.Explanation, s string) {
+			a := annotation()
+			a.Provenance.Source = s
+			e.Annotations = []*decision.Annotation{a}
+		},
+		"annotation excerpt": func(e *query.Explanation, s string) {
+			a := annotation()
+			a.Provenance.Excerpt = s
+			e.Annotations = []*decision.Annotation{a}
+		},
+		"withdrawal": func(e *query.Explanation, s string) {
+			e.Withdrawals = []*decision.Withdrawal{{ID: "W-000000000001", Reason: s, Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent"}}}
+		},
+		"diagnostic": func(e *query.Explanation, s string) {
+			e.Diagnostics = []corpus.Diagnostic{{Severity: corpus.SeverityWarning, Message: s}}
+		},
+	} {
+		e := explanation("Keep separate types.", "")
+		set(e, text(field))
+		summary := ExplainSummary(e, DefaultInvocation)
+		restored := summary
+		for _, m := range regexp.MustCompile(`in full: --section (\w+)`).FindAllStringSubmatch(summary, -1) {
+			out, _, err := ExplainSection(e, m[1], PageRef{N: 1}, DefaultInvocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored += out
+		}
+		flat := strings.Join(strings.Fields(restored), " ")
+		if !strings.Contains(flat, strings.Join(strings.Fields(text(field)), " ")) {
+			t.Errorf("%s: its second line is neither in the summary nor in a section it names", field)
 		}
 	}
 }

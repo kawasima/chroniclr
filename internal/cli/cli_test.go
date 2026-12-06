@@ -327,7 +327,7 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 		t.Fatal("--page without --section accepted")
 	}
 	first := run(t, dir, "", nil, "explain", id, "--section", "context")
-	if first.code != 0 || !strings.Contains(first.stdout, "Continued: run `chroniclr explain "+id+" --section context --page 2`") || strings.Contains(first.stdout, "Chroniclr-Explain-Receipt") {
+	if first.code != 0 || !strings.Contains(first.stdout, "Continued: run `chroniclr explain "+id+" --section context --page 2 --of ") || strings.Contains(first.stdout, "Chroniclr-Explain-Receipt") {
 		t.Fatalf("section page 1:\n%.400s", first.stdout)
 	}
 	if r := run(t, dir, "", nil, "explain", id, "--section", "context", "--page", "99"); r.code == 0 {
@@ -519,9 +519,30 @@ func TestValidateCanBePaged(t *testing.T) {
 	if all.code == 0 || first.code == 0 {
 		t.Fatal("errors not reported in the exit code")
 	}
-	if len(first.stdout) > 17*1024 || !strings.Contains(first.stdout, "Continued: run `chroniclr validate --page 2`") || len(all.stdout) <= len(first.stdout) {
+	if len(first.stdout) > 17*1024 || len(all.stdout) <= len(first.stdout) {
 		t.Fatalf("page 1 is %d bytes of %d:\n%.300s", len(first.stdout), len(all.stdout), first.stdout)
 	}
+	next := continuation(t, first.stdout)
+	if r := run(t, dir, "", nil, next...); !strings.Contains(r.stdout, "(page 2 of 2)") {
+		t.Fatalf("continuation %q: %+v", next, r)
+	}
+	// Review 4, P3-3: a record added between pages moves the boundaries;
+	// the continuation says so instead of skipping or repeating records.
+	os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", "D-0000000000ZZ.yaml"), []byte("id: [\n"), 0o644)
+	if r := run(t, dir, "", nil, next...); r.code == 0 || !strings.Contains(r.stderr, "the output changed since the earlier page") || !strings.Contains(r.stderr, "chroniclr validate --page 1") {
+		t.Fatalf("continuation over a changed corpus: %+v", r)
+	}
+}
+
+// continuation returns the arguments of the command a page names for the
+// next one.
+func continuation(t *testing.T, page string) []string {
+	t.Helper()
+	m := regexp.MustCompile("Continued: run `chroniclr ([^`]+)`").FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("no continuation in:\n%s", page)
+	}
+	return shellWords(t, m[1])
 }
 
 // shellWords splits a command line the way a POSIX shell would.
