@@ -11,7 +11,7 @@
 # history rewrite that drops a published record is caught too.
 #
 # Exit status: 0 no published record changed, 1 some did, 2 a commit could
-# not be resolved, so nothing could be established.
+# not be resolved or read, so nothing could be established.
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
@@ -26,12 +26,38 @@ for ref in "$@"; do
 done
 published=$1 before=$2 after=$3
 
+# Every Git call whose output decides the result is checked on its own: a
+# failure to read means nothing was established (exit 2), never that no
+# record changed or that a record is absent.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+records=':(glob).chroniclr/*/*.yaml'
+
+if ! git ls-tree -r -z --name-only "$published" -- .chroniclr >"$tmp/published"; then
+	echo "cannot list the records of $published; whether records were published cannot be established" >&2
+	exit 2
+fi
+if ! git diff -z --no-renames --diff-filter=MDT --name-only "$before" "$after" -- "$records" >"$tmp/changed"; then
+	echo "cannot compare $before with $after; whether published records changed cannot be established" >&2
+	exit 2
+fi
+
+# Bash 3.2, as macOS ships it, has no associative arrays. A change touches
+# few records, so each is looked up in the published list directly.
+published_paths=()
+while IFS= read -r -d '' path; do
+	published_paths+=("$path")
+done <"$tmp/published"
+
 violations=()
 while IFS= read -r -d '' path; do
-	if git cat-file -e "$published:$path" 2>/dev/null; then
-		violations+=("$path")
-	fi
-done < <(git diff -z --no-renames --diff-filter=MDT --name-only "$before" "$after" -- ':(glob).chroniclr/*/*.yaml')
+	for p in ${published_paths[@]+"${published_paths[@]}"}; do
+		if [ "$p" = "$path" ]; then
+			violations+=("$path")
+			break
+		fi
+	done
+done <"$tmp/changed"
 
 if [ ${#violations[@]} -gt 0 ]; then
 	echo "These published records were changed, renamed or removed. Published records are never rewritten; add a record instead (supersede, withdraw, annotate or reframe):"

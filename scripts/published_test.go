@@ -172,3 +172,41 @@ func TestPublishedRecordsCheckRefusesUnknownCommits(t *testing.T) {
 		}
 	}
 }
+
+// lose removes the loose object holding the tree of commit, so the commit
+// still resolves but its files cannot be read.
+func (r *repo) lose(commit string) {
+	r.t.Helper()
+	tree := r.git("rev-parse", commit+"^{tree}")
+	path := filepath.Join(r.dir, ".git", "objects", tree[:2], tree[2:])
+	if err := os.Chmod(path, 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// A commit that resolves but cannot be read settles nothing: neither that
+// no published record changed nor that a record is not published.
+func TestPublishedRecordsCheckRefusesUnreadableStates(t *testing.T) {
+	t.Run("the state after the change", func(t *testing.T) {
+		r := newRepo(t)
+		main := r.state("", map[string]string{pub: "id: published\n"})
+		after := r.state(main, map[string]string{pub: "id: rewritten\n"})
+		r.lose(after)
+		if code, out := r.check(main, main, after); code != 2 {
+			t.Fatalf("exit %d, want 2:\n%s", code, out)
+		}
+	})
+	t.Run("the published state", func(t *testing.T) {
+		r := newRepo(t)
+		published := r.state("", map[string]string{pub: "id: published\n", "only-here": "x\n"})
+		before := r.state("", map[string]string{pub: "id: published\n"})
+		after := r.state(before, map[string]string{pub: "id: rewritten\n"})
+		r.lose(published)
+		if code, out := r.check(published, before, after); code != 2 {
+			t.Fatalf("exit %d, want 2:\n%s", code, out)
+		}
+	})
+}

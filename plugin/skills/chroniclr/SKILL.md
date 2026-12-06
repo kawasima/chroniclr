@@ -83,9 +83,9 @@ Rules for recording:
 
 ## Changing recorded decisions
 
-A record on the repository's default branch is published, and published records are never edited, renamed or deleted, on any branch. Add a record instead:
+When a decision changes, add a record, whether or not the decision has been merged yet: a decision you adopted and then abandoned in the same branch, with the reasons it failed, is worth as much to a later reader as an old one. A record on the repository's default branch is published, and published records are never edited, renamed or deleted, on any branch.
 
-- Replace a published decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
+- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
 - Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
 - Record that a claim was confirmed or refuted, or add context found later:
 
@@ -106,11 +106,11 @@ A record on the repository's default branch is published, and published records 
 
 A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records, and a record that makes an existing problem smaller is accepted: withdrawing one of three competing answers, or merging two of three branches, can be done one step at a time.
 
-A record that is not on the default branch is a draft. When review finds a draft wrong, do not add a record about the mistake and do not edit the file: remove the file and record the corrected one again with the command that wrote it, so Chroniclr checks it and fills in its fields as for any record. Records that refer to the removed one are drafts too; remove them and record them again, referring to the new ID. Before removing anything, establish that the record is a draft:
+A record that is wrong is a different matter from a decision that changed: a wrong source, a misattributed claim or a criterion written down incorrectly is a mistake in writing the record, and the decision it records stays as it was. If such a record is not on the default branch, it is a draft. Do not add a record about the mistake and do not edit the file: remove the file and record the corrected one again with the command that wrote it, so Chroniclr checks it and fills in its fields as for any record. Records that refer to the removed one are drafts too; remove them and record them again, referring to the new ID. Before removing anything, establish that the record is a draft, reading the default branch from the remote itself:
 
-1. `git fetch origin` and `git remote set-head origin --auto`, so you check the default branch as it is now. If either fails, stop.
-2. `git rev-parse --verify origin/HEAD`. If it fails, stop.
-3. `git cat-file -e origin/HEAD:<path>`. If it succeeds, the record is published. If it fails, it is a draft.
+1. `git fetch --no-tags origin HEAD`. If it fails, stop.
+2. `git rev-parse --verify 'FETCH_HEAD^{commit}'`. If it fails, stop. Otherwise it prints a commit: use that commit below, not `FETCH_HEAD`, which the next fetch replaces.
+3. `git ls-tree --name-only <commit> -- <path>`. If it fails, stop. If it prints the path, the record is published. If it prints nothing, it is a draft.
 
 If you stopped, whether the record is published is unknown: treat it as published, and tell the person you are working for.
 
