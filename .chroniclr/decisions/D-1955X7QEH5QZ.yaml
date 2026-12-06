@@ -1,0 +1,166 @@
+id: D-1955X7QEH5QZ
+question: Q-E78E1ADY1DKG
+statement: 'Find changes from the Git working tree, compared by content between observations: the turn records a tree when it first meets the repository and compares it after each Bash command, succeeded or failed, keeping every file found changed for the rest of the turn; commands are not parsed.'
+rationale: What a command changes is known only once it has run, and a script can choose its files at run time, so the working tree is the one place every way of changing a file shows. Observations held by the turn, not around each command, do not depend on knowing which command or agent made a change.
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+context: 'Issue #5 reported a session where code was changed only through Bash and no notice or refusal was shown. The review of PR #10 separated two properties that the first record of this decision ran together: finding a change whatever made it, which observing the tree gives, and finding every change, which comparing discrete observations cannot give.'
+criteria:
+- id: K1
+  text: 'A change is found whatever made it: an edit tool, a shell command, a script that chooses its files at run time, or a subagent'
+  priority: must
+- id: K2
+  text: Works with parallel tool calls and background commands
+  priority: must
+- id: K3
+  text: Adds little time to each Bash command
+  priority: medium
+- id: K4
+  text: Every change between two observations is found, including one undone before the next
+  priority: low
+options:
+- id: O1
+  text: Compare working-tree observations held by the turn, by content
+  chosen: true
+- id: O2
+  text: Parse Bash commands for the files they write and refuse them before they run
+  chosen: false
+  rejectedBecause: A heredoc script or a code generator decides its files only when it runs.
+- id: O3
+  text: Record the tree before each Bash command and compare after it, attributing the difference to that command
+  chosen: false
+  rejectedBecause: Concurrent commands overlap, so the difference cannot be attributed to one of them.
+- id: O4
+  text: Watch the file system for events
+  chosen: false
+  rejectedBecause: Hooks run as short processes; a watcher would need a daemon per repository, and still could not say which agent made a change.
+- id: O5
+  text: Compare dirty files by metadata (mode, size, modification time)
+  chosen: false
+  rejectedBecause: A rewrite that keeps size and modification time, as restoring or syncing tools do, is missed.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: Command text does not tell which files a script will write.
+  claims:
+  - C2
+- option: O3
+  criterion: K2
+  stance: con
+  text: Pre/post pairs of concurrent commands overlap.
+  claims:
+  - C3
+- option: O1
+  criterion: K3
+  stance: pro
+  text: One git status per comparison, and hashing only files whose metadata with change time moved, is fast enough.
+  claims:
+  - C4
+  - C7
+- option: O1
+  criterion: K4
+  stance: con
+  text: A file changed and restored within one command is not seen.
+  claims:
+  - C5
+- option: O5
+  criterion: K1
+  stance: con
+  text: Metadata can stay the same while content changes.
+  claims:
+  - C6
+claims:
+- id: C1
+  text: 'In the session that fixed #2, code was changed with 120 Bash calls and no Edit call, and no notice or refusal was shown.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://github.com/kawasima/chroniclr/issues/5
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: A command such as python3 <<'PY' ... Path("src").rglob(...) decides its files only when it runs.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://github.com/kawasima/chroniclr/issues/5
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: '`python3 <<''PY'' ... Path("src").rglob(...)` decides its files only when it runs.'
+- id: C3
+  text: 'A review of PR #10, pasted into the session without an author, says that Claude Code runs the PostToolUse hooks of parallel tool calls in parallel, citing the hooks documentation.'
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: 'review of PR #10 pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+  verifyBy: Run an acceptance scenario with parallel and background Bash commands that change covered files, logging hook order.
+- id: C4
+  text: On a clone of this repository, the Bash PreToolUse hook took about 10 ms and the PostToolUse hook about 30 ms, also with 300 untracked files.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: manual run of chroniclr hook on a clone of this repository
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e4714b6
+- id: C5
+  text: Comparing two observations shows the difference between two moments, not the history between them.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+    revision: git:e4714b6
+- id: C6
+  text: A dirty file rewritten with the same size and modification time was not found when files were compared by metadata.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go TestSinceComparesContentNotTimes
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e4714b6
+- id: C7
+  text: Writing a file moves its change time, which user programs cannot set, so equal metadata with change time means equal content; Windows reports no change time, so there every comparison hashes.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/meta_darwin.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+    revision: git:e4714b6
+consequences:
+  expected:
+  - Changes by shell commands, scripts and subagents are found after the next Bash command and at the end of the turn, even when undone in between.
+  acceptedTradeoffs:
+  - A shell command's change is not refused before it runs.
+  - A file changed and restored within one command is not seen.
+  - Outside Git, and in repositories the turn has not met, such changes are not found.
+  - A change someone else makes to the working tree during the turn counts as the turn's.
+  - Ignored files are not seen.
+reconsiderWhen:
+- text: Claude Code reports which files a tool call changed, so the working tree no longer needs to be compared.
+- text: git status or hashing dirty files makes each Bash command noticeably slower on a large repository.
+  claims:
+  - C4
+  - C7
+recorded:
+  at: '2026-12-06T06:00:12Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: e4714b60625295fc7d4dae050acf1387c74b5c73

@@ -1,0 +1,44 @@
+id: D-R247B0GD17A7
+question: Q-HD694AQHYKP1
+statement: Check observed changes against each agent separately, with a cursor per agent and corpus that moves only once the check was told; whoever's command observed a change, every agent is checked against it after its own next command.
+rationale: A change found after one agent's command may have been made by another, and cannot be traced. Consuming it with the knowledge of the agent that happened to observe it let another agent that made it, without reading, go unchecked. Keeping the observation in the turn and the check per agent gives each agent its own chance, and a check that could not be done or did not fit is done again.
+force: precedent
+scope:
+  include:
+  - internal/claudecode/changes.go
+  - internal/claudecode/hooks.go
+  - internal/session/state.go
+options:
+- id: O1
+  text: A cursor per agent and corpus over the turn's observations
+  chosen: true
+- id: O2
+  text: Check the changes since the last observation against the agent whose command observed them
+  chosen: false
+  rejectedBecause: Another agent's command could observe a change first and consume it with its own knowledge, so the agent that made it was never checked.
+- id: O3
+  text: A window per tool call, from its PreToolUse to its PostToolUse, matched by tool_use_id
+  chosen: false
+  rejectedBecause: It tells only changes that overlap the call, but needs an observation before every command and the tool_use_id on both events; the cursor needs neither and errs only by telling an agent about changes it may not have made.
+claims:
+- id: C1
+  text: With one cursor shared by all agents, an agent that read a decision could observe another agent's unread change first, and the agent that made it was not told.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_test.go TestAChangeObservedByAnotherAgentIsStillCheckedForEach
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e4714b6
+consequences:
+  acceptedTradeoffs:
+  - An agent can be told about changes another agent made.
+  - A subagent's first check covers every change of the turn so far.
+reconsiderWhen:
+- text: Hook input tells which tool call or agent changed a file.
+recorded:
+  at: '2026-12-06T06:00:30Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: e4714b60625295fc7d4dae050acf1387c74b5c73
