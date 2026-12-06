@@ -4,34 +4,38 @@
 //	go run ./scripts/release BEFORE
 //
 // compares the commit BEFORE with HEAD, whose files must be the working
-// tree. What is released is the plugin (plugin/) and every file the
-// chroniclr command is built from on any platform, as the Go tool lists
-// them: Go and assembly sources, files built only elsewhere, and embedded
-// files, such as the record schemas. The version is the plugin manifest's,
-// which the command embeds; Claude Code takes it as the identity of an
-// installed plugin, so two releases must never share one. It is a semantic
-// version, it never goes down, and it goes up when what is released
-// changes.
+// tree. What is released is what the scope of the current required
+// decision answering the release question covers, in either state: the
+// rule and the files it is about are one definition. The version is the
+// plugin manifest's, which the command embeds; Claude Code takes it as the
+// identity of an installed plugin, so two releases must never share one.
+// It is MAJOR.MINOR.PATCH, it never goes down, and it goes up when what is
+// released changes.
 //
 // It exits 0 when the change keeps these rules, 1 when it breaks one, and
 // 2 when it cannot establish which.
 package main
 
 import (
-	"encoding/json"
+	"archive/tar"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
+
+	"github.com/kawasima/chroniclr"
+	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 )
 
 const (
-	command  = "./cmd/chroniclr"
+	// question asks what a release is; a decision answering it may be
+	// superseded, the question stays.
+	question = "Q-G9H7DRNCCGTX"
 	manifest = "plugin/.claude-plugin/plugin.json"
 )
 
@@ -59,22 +63,29 @@ func run(before string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Chdir(strings.TrimSpace(top)); err != nil {
+	if err := os.Chdir(strings.TrimSpace(string(top))); err != nil {
 		return err
 	}
-	in, err := inputs()
+	now, err := rule(".")
 	if err != nil {
 		return err
 	}
-	out, err := git("diff", "-z", "--no-renames", "--name-status", before, "HEAD")
+	if now == nil {
+		return fmt.Errorf("no current required decision answers %s, which says what is released", question)
+	}
+	scopes := []decision.Scope{now.Scope}
+	earlier, err := ruleAt(before)
 	if err != nil {
 		return err
 	}
-	var changes []change
-	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
-	for i := 0; i+1 < len(fields); i += 2 {
-		changes = append(changes, change{path: fields[i+1], deleted: fields[i] == "D"})
+	if earlier != nil {
+		scopes = append(scopes, earlier.Scope)
 	}
+	out, err := git("diff", "-z", "--no-renames", "--name-only", before, "HEAD")
+	if err != nil {
+		return err
+	}
+	changed := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 	was, err := git("show", before+":"+manifest)
 	if err != nil {
 		return err
@@ -83,144 +94,126 @@ func run(before string) error {
 	if err != nil {
 		return err
 	}
-	return check(changes, in, version([]byte(was)), version(is))
+	return check(changed, scopes, was, is)
 }
 
-// change is a path that differs between the two states.
-type change struct {
-	path    string
-	deleted bool
+// rule returns the current required decision answering question in the
+// records under root, or nil if there is none.
+func rule(root string) (*decision.Decision, error) {
+	c, err := corpus.Load(root)
+	if err != nil {
+		return nil, err
+	}
+	if u := c.Unreadable(decision.KindDecision, decision.KindWithdrawal); len(u) > 0 {
+		return nil, fmt.Errorf("%s: %s", root, u[0].Message)
+	}
+	var found []*decision.Decision
+	for _, d := range c.Decisions {
+		if d.Question == question && d.Force == decision.ForceRequired && c.Status(d.ID).Lifecycle == corpus.Current {
+			found = append(found, d)
+		}
+	}
+	if len(found) > 1 {
+		return nil, fmt.Errorf("%s: %d current decisions answer %s; settle which one says what is released", root, len(found), question)
+	}
+	if len(found) == 0 {
+		return nil, nil
+	}
+	return found[0], nil
 }
 
-// released tells whether a changed path is part of the release: a file in
-// inputs, a file under plugin/, the module's go.mod or go.sum, or a
-// deleted file that is not a test from a directory that still holds
-// inputs, since inputs are listed only for the later state.
-func released(c change, inputs map[string]bool) bool {
-	p := c.path
-	switch {
-	case inputs[p], strings.HasPrefix(p, "plugin/"), p == "go.mod", p == "go.sum":
-		return true
-	case !c.deleted, strings.HasSuffix(p, "_test.go"), strings.Contains("/"+p, "/testdata/"):
+// ruleAt returns the rule as the commit at held it.
+func ruleAt(at string) (*decision.Decision, error) {
+	if out, err := git("ls-tree", "--name-only", at, "--", corpus.DirName); err != nil || len(out) == 0 {
+		return nil, err
+	}
+	out, err := git("archive", "--format=tar", at, "--", corpus.DirName)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "chroniclr-release-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	r := tar.NewReader(bytes.NewReader(out))
+	for {
+		h, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if h.Typeflag != tar.TypeReg {
+			continue
+		}
+		p := filepath.Join(dir, filepath.FromSlash(h.Name))
+		b, err := io.ReadAll(r)
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(p), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(p, b, 0o644)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return rule(dir)
+}
+
+// check applies the rules to a change of the paths changed, from the
+// manifest was to the manifest is.
+func check(changed []string, scopes []decision.Scope, was, is []byte) error {
+	v, err := chroniclr.ManifestVersion(is)
+	if err != nil {
+		return err
+	}
+	r, err := chroniclr.ParseRelease(v)
+	if err != nil {
+		return ruleError(fmt.Sprintf("%s: %v", manifest, err))
+	}
+	w, err := chroniclr.ManifestVersion(was)
+	if err != nil {
+		return err
+	}
+	if wr, err := chroniclr.ParseRelease(w); err == nil && r.Before(wr) {
+		return ruleError(fmt.Sprintf("%s: version %s is lower than %s", manifest, v, w))
+	}
+	if v != w {
+		return nil
+	}
+	for _, p := range changed {
+		if released(p, scopes) {
+			return ruleError(fmt.Sprintf("%s changed, which is released, but %s still has version %s: raise it, or installed plugins keep the release they have", p, manifest, v))
+		}
+	}
+	return nil
+}
+
+// released reports whether p is in any of scopes. Files under .chroniclr/
+// are never in a scope.
+func released(p string, scopes []decision.Scope) bool {
+	if p == "" || corpus.InCorpusDir(p) {
 		return false
 	}
-	for q := range inputs {
-		if path.Dir(q) == path.Dir(p) {
+	for _, s := range scopes {
+		if _, ok := corpus.MatchScope(s, p); ok {
 			return true
 		}
 	}
 	return false
 }
 
-var semver = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-
-// check applies the rules to a change from version was to version is.
-func check(changes []change, inputs map[string]bool, was, is string) error {
-	v, ok := parse(is)
-	if !ok {
-		return ruleError(fmt.Sprintf("%s: version %q is not MAJOR.MINOR.PATCH", manifest, is))
-	}
-	if w, ok := parse(was); ok && compare(v, w) < 0 {
-		return ruleError(fmt.Sprintf("%s: version %s is lower than %s", manifest, is, was))
-	}
-	if is != was {
-		return nil
-	}
-	for _, c := range changes {
-		if released(c, inputs) {
-			return ruleError(fmt.Sprintf("%s changed, which is released, but %s still has version %s: raise it, or installed plugins keep the release they have", c.path, manifest, is))
-		}
-	}
-	return nil
-}
-
-func parse(s string) ([3]int, bool) {
-	m := semver.FindStringSubmatch(s)
-	if m == nil {
-		return [3]int{}, false
-	}
-	var v [3]int
-	for i := range v {
-		n, err := strconv.Atoi(m[i+1])
-		if err != nil {
-			return v, false
-		}
-		v[i] = n
-	}
-	return v, true
-}
-
-func compare(a, b [3]int) int {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] - b[i]
-		}
-	}
-	return 0
-}
-
-func version(b []byte) string {
-	var m struct {
-		Version string `json:"version"`
-	}
-	json.Unmarshal(b, &m)
-	return m.Version
-}
-
-// inputs lists, relative to the module root, the files the command is
-// built from on any platform.
-func inputs() (map[string]bool, error) {
-	cmd := exec.Command("go", "list", "-deps", "-json=Dir,GoFiles,CgoFiles,IgnoredGoFiles,EmbedFiles,SFiles,Module", command)
-	cmd.Stderr = os.Stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
-	}
-	root, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	in := map[string]bool{}
-	dec := json.NewDecoder(strings.NewReader(string(out)))
-	for dec.More() {
-		var p struct {
-			Dir                                                    string
-			GoFiles, CgoFiles, IgnoredGoFiles, EmbedFiles, SFiles []string
-			Module                                                 *struct{ Main bool }
-		}
-		if err := dec.Decode(&p); err != nil {
-			return nil, err
-		}
-		if p.Module == nil || !p.Module.Main {
-			continue
-		}
-		for _, files := range [][]string{p.GoFiles, p.CgoFiles, p.IgnoredGoFiles, p.EmbedFiles, p.SFiles} {
-			for _, f := range files {
-				if strings.HasSuffix(f, "_test.go") {
-					continue
-				}
-				rel, err := filepath.Rel(root, filepath.Join(p.Dir, f))
-				if err != nil {
-					return nil, err
-				}
-				in[filepath.ToSlash(rel)] = true
-			}
-		}
-	}
-	if len(in) == 0 {
-		return nil, errors.New("go list found no files the command is built from")
-	}
-	return in, nil
-}
-
-func git(args ...string) (string, error) {
+func git(args ...string) ([]byte, error) {
 	out, err := exec.Command("git", args...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exit.Stderr)))
+			return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exit.Stderr)))
 		}
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
-	return string(out), nil
+	return out, nil
 }
