@@ -1,0 +1,37 @@
+id: D-9YP2G9A99BAE
+question: Q-Z2K3MY95HQWW
+statement: 'Build every suggested command with render.Invocation: --root when the working directory is outside the repository, paths relative to the working directory or absolute, written with forward slashes, and arguments quoted for a POSIX shell.'
+rationale: An agent runs the command as printed from wherever it is. Commands built by hand pointed at the wrong directory from a subdirectory and broke on paths with spaces, and native Windows paths depended on the shell's quoting.
+force: preferred
+scope:
+  include:
+  - internal/render/page.go
+  - internal/claudecode/hooks.go
+claims:
+- id: C1
+  text: Claude Code runs Bash commands in Git Bash on Windows.
+  kind: fact
+  status: unverified
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Run an acceptance scenario on Windows.
+- id: C2
+  text: Native Windows paths in suggested commands failed the CLI tests on the first Windows CI run.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:012c818
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: Claude Code on some platform runs commands in a shell that is not POSIX.
+  claims:
+  - C1
+recorded:
+  at: '2026-12-06T01:10:21Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

@@ -1,0 +1,7 @@
+id: Q-Y0ERXGXG2HGR
+text: How does paged output stay consistent when records are added between pages?
+recorded:
+  at: '2026-12-06T01:10:21Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

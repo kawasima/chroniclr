@@ -1,0 +1,8 @@
+id: Q-5GHCYXFP5MJ2
+text: How are Chroniclr's records stored and defined?
+background: Records must be reviewed in pull requests, merged across branches, and read by agents and people without a tool.
+recorded:
+  at: '2026-12-06T01:10:11Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

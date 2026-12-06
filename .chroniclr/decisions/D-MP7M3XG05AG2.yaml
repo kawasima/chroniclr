@@ -1,0 +1,35 @@
+id: D-MP7M3XG05AG2
+question: Q-FET2ZJTDDF6H
+statement: Never rewrite a record. Superseding, withdrawing, annotating and reframing each add a new file, and what applies now is derived from all the files.
+rationale: Appending one file is atomic, so no write needs multi-file transactions or a lock held across files. The reasoning a decision had when it was made stays separate from what was learned later, which is what lets an agent judge whether the original reasons still hold.
+force: required
+scope:
+  include:
+  - internal/corpus/**
+  - internal/decision/**
+  - internal/cli/commands*.go
+options:
+- id: O1
+  text: Append-only records with a derived lifecycle
+  chosen: true
+- id: O2
+  text: Mutable records with a status field
+  chosen: false
+  rejectedBecause: Changing status and adding a successor would touch two files, and the original reasoning would be overwritten.
+claims:
+- id: C1
+  text: The append-only model needs no atomicity across files.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'human:reviewer said so in the fourth review of PR #1'
+    assertedBy: human:reviewer
+    recordedBy: agent:claude-code
+    extraction: summary
+reconsiderWhen:
+- text: Correcting records in place (for example a typo in a statement) becomes common enough that annotations are a burden.
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

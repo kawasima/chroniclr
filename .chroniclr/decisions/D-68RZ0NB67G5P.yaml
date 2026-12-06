@@ -1,0 +1,16 @@
+id: D-68RZ0NB67G5P
+question: Q-SJXMBNAKP6MW
+statement: Refuse every write while any record file in the corpus cannot be read, and treat an ID prefix as ambiguous when it also matches an unreadable decision.
+rationale: A semantic conflict can be judged, so a repair can be told apart from damage; a missing record cannot, so whether a new record conflicts with it cannot be known. Reads go on and say they may be incomplete.
+force: preferred
+scope:
+  include:
+  - internal/corpus/create.go
+  - internal/corpus/corpus.go
+reconsiderWhen:
+- text: Unreadable files turn out to be common in practice (for example from merge conflicts left in records) and block work more than they protect it.
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

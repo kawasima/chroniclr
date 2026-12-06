@@ -1,0 +1,7 @@
+id: Q-9XN2W2RT8PAD
+text: How does a write decide whether it makes the corpus worse, and how does a hook decide whether an agent was told of a problem?
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f

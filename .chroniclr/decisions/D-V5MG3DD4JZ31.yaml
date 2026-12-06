@@ -1,0 +1,27 @@
+id: D-V5MG3DD4JZ31
+question: Q-9XN2W2RT8PAD
+statement: Keep two separate rules. A write is accepted unless one of its violations (a rule and the records it binds) appears or grows. A problem is told to an agent once per context and corpus, identified by a fingerprint of its content, and forgotten once it is fixed so that a recurrence is told again.
+rationale: They answer different questions. Accepting a repair needs to know whether things got worse; telling needs to know whether this content is news. Reusing the size comparison for telling hid a conflict among different decisions of the same size.
+force: preferred
+scope:
+  include:
+  - internal/corpus/create.go
+  - internal/corpus/projection.go
+  - internal/session/state.go
+claims:
+- id: C1
+  text: Judging what to tell by violation size failed to tell a conflict among other decisions that was no larger.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git:b854cb1
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: A diagnostic's message changes for reasons unrelated to the problem, so the fingerprint makes the same problem look new.
+recorded:
+  at: '2026-12-06T01:10:20Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 341d67971163cf26fac34c6ce4b2c058d2c53f8f
