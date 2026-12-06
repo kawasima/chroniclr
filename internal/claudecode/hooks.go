@@ -857,7 +857,7 @@ func releaseNotice() string {
 		plugin = "version " + plugin
 	}
 	return fmt.Sprintf("Chroniclr: the plugin Claude Code loaded is %s, but the chroniclr command is version %s, so the skill and hook settings do not match the program the hooks run. "+
-		"Install the same release of both: update the chroniclr plugin from /plugin and run /reload-plugins, and run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`.", plugin, chroniclr.Version())
+		"Install the same release of both, the command first: run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`, then `claude plugin marketplace update chroniclr` and `claude plugin update chroniclr@chroniclr`, and start a new session.", plugin, chroniclr.Version())
 }
 
 // tell puts msg, for the agent and the person, before what the output of
