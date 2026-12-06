@@ -1,0 +1,8 @@
+id: Q-6PD48YSGND1S
+text: How does the YAML encoder decide which strings to quote?
+background: Records are written by EncodeYAML with a YAML library and read by ParseYAML, which resolves plain scalars by the YAML 1.2 core schema itself.
+recorded:
+  at: '2026-12-06T22:51:44Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

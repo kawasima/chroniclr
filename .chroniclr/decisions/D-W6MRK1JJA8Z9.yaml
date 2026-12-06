@@ -1,0 +1,49 @@
+id: D-W6MRK1JJA8Z9
+question: Q-6PD48YSGND1S
+statement: EncodeYAML lets the library choose each string's style, then quotes every string it would write plain that resolvePlain, the reader's rule for plain scalars, would not read back as that string.
+rationale: 'The writer and the reader each decided what a plain scalar means, by different rules: the library left 1e400 plain because, overflowing a float, it is no number to it, and the reader takes it for a number too large to hold and refuses it, so Create refused a record whose text was 1e400. Deciding by the reader''s rule makes the two agree by construction, for every edge the library and the core schema see differently, not only the ones found. Leaving the style to the library otherwise keeps every record written as before.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/yaml.go
+context: 'An audit after the review of PR #19 found that a field holding 1e400 could not be recorded: the encoded record did not read back.'
+options:
+- id: O1
+  text: Quote by the reader's rule after the library chose
+  chosen: true
+- id: O2
+  text: Quote every string
+  chosen: false
+  rejectedBecause: Every record would read differently from those written before, and a diff of a record would be harder to read.
+- id: O3
+  text: Read a plain scalar the library would have quoted as a string
+  chosen: false
+  rejectedBecause: The reader would follow one library's rules instead of the YAML 1.2 core schema that records are defined by.
+claims:
+- id: C1
+  text: Encoding every record of this repository gives the same bytes as before the change; only a string such as 1e400 is now quoted.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch comparison of EncodeYAML before and after over .chroniclr
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C2
+  text: TestEncodeYAMLIsDeterministicAndRoundTrips reads 1e400, -1e999, 0x1F, ~ and .NaN back as written.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/yaml_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+reconsiderWhen:
+- text: ParseYAML stops resolving plain scalars itself.
+recorded:
+  at: '2026-12-06T22:51:59Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

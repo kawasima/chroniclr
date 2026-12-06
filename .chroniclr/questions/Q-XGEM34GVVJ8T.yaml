@@ -1,0 +1,8 @@
+id: Q-XGEM34GVVJ8T
+text: How is a scope pattern matched against a file?
+background: A scope is doublestar include and exclude patterns over repository-relative paths. A file can be reached by several spellings, and a file name can hold characters of the pattern syntax.
+recorded:
+  at: '2026-12-06T22:51:27Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

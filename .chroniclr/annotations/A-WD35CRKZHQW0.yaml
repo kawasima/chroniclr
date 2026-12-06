@@ -1,0 +1,15 @@
+id: A-WD35CRKZHQW0
+target:
+  decision: D-Z0Y6DJKV346V
+text: 'Two failures still passed in silence: hook input that could not be read returned an error on stderr only, or was taken for a tool with no file or command; and a working tree that could not be recorded or observed was dropped. Both are now told in the hook''s output: unreadable input as a hook that could not do its work, and a tree that cannot be observed at every hook that records or compares trees, with why, until it can be (session.Tree.Failed).'
+provenance:
+  source: code:internal/claudecode/hooks.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:69f44ba
+recorded:
+  at: '2026-12-06T22:51:59Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d
