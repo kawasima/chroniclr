@@ -567,14 +567,26 @@ func Update(sessionID string, create bool, fn func(*State) error) error {
 	}
 	defer release()
 	s, err := read(data)
-	if err != nil {
+	lost := errors.Is(err, errLost)
+	if err != nil && !lost {
 		return err
 	}
 	if err := fn(s); err != nil {
 		return err
 	}
-	return write(data, s)
+	if err := write(data, s); err != nil {
+		return err
+	}
+	if lost {
+		return err
+	}
+	return nil
 }
+
+// errLost says the state could not be read and was started over. The hook
+// still does its work; what was lost is what earlier hooks of the session
+// knew, which the agent and the person are told.
+var errLost = errors.New("the session's state could not be read and was started over, so changes observed earlier in this session are no longer known")
 
 // Prune removes the state of sessions whose state file has not changed for
 // longer than age. Each session is removed under its own lock, after
@@ -633,8 +645,8 @@ func read(path string) (*State, error) {
 	}
 	if err := json.Unmarshal(raw, s); err != nil {
 		// A corrupt state file cannot be repaired: start over. It costs
-		// repeated notices and reads, and the changes this turn observed.
-		return &State{Context: Context{Decisions: map[string]Seen{}}}, nil
+		// repeated notices and reads, and the changes observed so far.
+		return &State{Context: Context{Decisions: map[string]Seen{}}}, errLost
 	}
 	if s.Decisions == nil {
 		s.Decisions = map[string]Seen{}

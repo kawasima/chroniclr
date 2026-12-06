@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -247,5 +248,19 @@ func TestANewTurnKeepsEveryTree(t *testing.T) {
 	w.Trees["kept"] = &Tree{Changed: map[string]bool{"x": true}} // as left by a failed record
 	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
 		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
+	}
+}
+
+// A state that cannot be read is started over and saved, and the update
+// says so once, so that the loss is told rather than hidden.
+func TestAnUnreadableStateIsStartedOverAndTold(t *testing.T) {
+	dir := stateDir(t)
+	os.WriteFile(filepath.Join(dir, "s1.json"), []byte("{"), 0o644)
+	called := false
+	if err := Update("s1", false, func(*State) error { called = true; return nil }); !errors.Is(err, errLost) || !called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+	if err := Update("s1", false, func(*State) error { return nil }); err != nil {
+		t.Fatalf("told again: %v", err)
 	}
 }
