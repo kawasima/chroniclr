@@ -58,7 +58,7 @@ const maxFilesNamed = 3
 // not hold. Files under .chroniclr/ are not code.
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) corpusChanges {
 	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
-	c := corpus.Load(root)
+	c := h.corpus(root)
 	s.Loaded(root, c.Diagnostics)
 	byID := map[string]*unreadChange{}
 	beyond := map[string]pendingDecision{}
@@ -257,19 +257,13 @@ func (h *handler) watchedRoots(named []string) []string {
 
 // namedTargets returns the files of named that are inside a corpus.
 func (h *handler) namedTargets(named []string) []fileTarget {
-	corpora := map[string]*corpus.Corpus{}
 	var out []fileTarget
 	for _, path := range named {
 		root, err := findRoot(filepath.Dir(path))
 		if err != nil {
 			continue
 		}
-		c := corpora[root]
-		if c == nil {
-			c = corpus.Load(root)
-			corpora[root] = c
-		}
-		if t, ok := newTarget(c, h.input.Cwd, path); ok && !t.inCorpusDir() {
+		if t, ok := newTarget(h.corpus(root), h.input.Cwd, path); ok && !t.inCorpusDir() {
 			out = append(out, t)
 		}
 	}

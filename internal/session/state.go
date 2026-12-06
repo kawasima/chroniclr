@@ -142,8 +142,9 @@ const EndOfTurn = "end of turn"
 // told about them, stay.
 func (w *Work) Restart() {
 	for root, tree := range w.Trees {
+		last := tree.Last
 		tree.Met, tree.Last = false, nil
-		w.Meet(root)
+		w.meet(root, last)
 	}
 }
 
@@ -159,7 +160,10 @@ func (w *Work) Settle(root string) {
 // Meet records the working tree of the corpus at root if it was not
 // recorded in this turn. A directory outside Git is recorded as such, so it
 // is not tried again; any other failure is, the next time.
-func (w *Work) Meet(root string) {
+func (w *Work) Meet(root string) { w.meet(root, nil) }
+
+// meet is Meet, with the tree's last snapshot when there was one.
+func (w *Work) meet(root string, last *worktree.Snapshot) {
 	tree := w.Trees[root]
 	if tree != nil && tree.Met {
 		return
@@ -171,7 +175,7 @@ func (w *Work) Meet(root string) {
 		}
 		w.Trees[root] = tree
 	}
-	snap, err := worktree.Take(root)
+	snap, err := worktree.Retake(root, last)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
 		return
 	}
@@ -621,6 +625,7 @@ func Prune(age time.Duration) {
 				continue
 			}
 			lockPath := filepath.Join(dir, sid+".lock")
+			pruneLocking(sid)
 			release, err := filelock.Lock(lockPath)
 			if err != nil {
 				continue
@@ -633,6 +638,10 @@ func Prune(age time.Duration) {
 		}
 	}
 }
+
+// pruneLocking is called with a session Prune found idle, before it takes
+// the session's lock; tests use it to be active at that moment.
+var pruneLocking = func(sid string) {}
 
 func read(path string) (*State, error) {
 	s := &State{Context: Context{Decisions: map[string]Seen{}}}

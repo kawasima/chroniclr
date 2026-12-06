@@ -42,12 +42,12 @@ import (
 // keeps what the test did; it shares nothing with the hooks' state but the
 // corpus resolution.
 //
-// By default it makes a few short runs, to keep the package's tests fast;
+// By default it makes one short run, to keep the package's tests fast;
 // CHRONICLR_MODEL_RUNS=<runs>x<steps> makes more and longer ones, as CI
-// does, which reach the longer sequences some defects need.
+// does on every system, which reach the sequences some defects need.
 func TestHooksKeepTheirPromisesOverRandomWork(t *testing.T) {
 	t.Parallel()
-	runs, steps := 6, 30
+	runs, steps := 1, 30
 	if v := os.Getenv("CHRONICLR_MODEL_RUNS"); v != "" {
 		if _, err := fmt.Sscanf(v, "%dx%d", &runs, &steps); err != nil {
 			t.Fatalf("CHRONICLR_MODEL_RUNS=%q: %v", v, err)

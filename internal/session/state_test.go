@@ -121,7 +121,7 @@ func TestCountedIsNotShown(t *testing.T) {
 // it waits.
 func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 	dir := stateDir(t)
-	for _, sid := range []string{"idle", "busy"} {
+	for _, sid := range []string{"idle", "zbusy"} {
 		Update(sid, true, func(s *State) error { return nil })
 		old := time.Now().Add(-48 * time.Hour)
 		os.Chtimes(filepath.Join(dir, sid+".json"), old, old)
@@ -129,27 +129,32 @@ func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 		// session's lock file looks old.
 		os.Chtimes(filepath.Join(dir, sid+".lock"), old, old)
 	}
-	entered := make(chan struct{})
-	done := make(chan struct{})
+	entered, locking, pruned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	pruneLocking = func(sid string) {
+		if sid == "zbusy" {
+			close(locking)
+		}
+	}
+	defer func() { pruneLocking = func(string) {} }()
 	go func() {
-		Update("busy", true, func(s *State) error {
-			close(entered)
-			time.Sleep(100 * time.Millisecond) // Prune runs meanwhile
-			s.Turn.Edited = true
-			return nil
-		})
-		close(done)
+		<-entered
+		Prune(24 * time.Hour)
+		close(pruned)
 	}()
-	<-entered
-	Prune(24 * time.Hour)
-	<-done
+	Update("zbusy", true, func(s *State) error {
+		close(entered)
+		<-locking // Prune found the session idle and waits for its lock
+		s.Turn.Edited = true
+		return nil
+	})
+	<-pruned
 	if _, err := os.Stat(filepath.Join(dir, "idle.json")); err == nil {
 		t.Error("idle session kept")
 	}
-	if !load(t, "busy").Turn.Edited {
+	if !load(t, "zbusy").Turn.Edited {
 		t.Error("an active session was pruned")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "busy.lock")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "zbusy.lock")); err != nil {
 		t.Error("the lock file of an active session was removed")
 	}
 }

@@ -247,3 +247,22 @@ func TestAFileThatCannotBeExaminedIsNotObserved(t *testing.T) {
 		t.Fatalf("a missing file is a state: %+v %v", f, err)
 	}
 }
+
+// Retake records the tree again at the top a snapshot found, so a turn
+// that starts over does not ask Git where the repository starts.
+func TestRetakeKeepsTheTopItWasGiven(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	before, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(top, "new"), "n\n")
+	again, err := Retake(top, before)
+	if err != nil || again.Top != before.Top || again.Dirty["new"] == (File{}) {
+		t.Fatalf("Retake: %+v, %v", again, err)
+	}
+	if s, err := Retake(t.TempDir(), nil); err != ErrNotGit || s != nil {
+		t.Fatalf("Retake without a snapshot is not Take: %v", err)
+	}
+}
