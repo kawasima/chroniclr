@@ -26,6 +26,13 @@ for ref in "$@"; do
 done
 published=$1 before=$2 after=$3
 
+# Git reads path arguments and pathspecs relative to the working
+# directory, and record paths are relative to the repository root.
+if ! top=$(git rev-parse --show-toplevel) || ! cd "$top"; then
+	echo "cannot find the root of the repository; whether published records changed cannot be established" >&2
+	exit 2
+fi
+
 # Every Git call whose output decides the result is checked on its own: a
 # failure to read means nothing was established (exit 2), never that no
 # record changed or that a record is absent.

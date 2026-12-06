@@ -110,7 +110,7 @@ A record that is wrong is a different matter from a decision that changed: a wro
 
 1. `git fetch --no-tags origin HEAD`. If it fails, stop.
 2. `git rev-parse --verify 'FETCH_HEAD^{commit}'`. If it fails, stop. Otherwise it prints a commit: use that commit below, not `FETCH_HEAD`, which the next fetch replaces.
-3. `git ls-tree --name-only <commit> -- <path>`. If it fails, stop. If it prints the path, the record is published. If it prints nothing, it is a draft.
+3. `git ls-tree --full-tree --name-only <commit> -- <path>`, with the path relative to the repository root; `--full-tree` makes Git read it that way from any directory. If it fails, stop. If it prints the path, the record is published. If it prints nothing, it is a draft.
 
 If you stopped, whether the record is published is unknown: treat it as published, and tell the person you are working for.
 

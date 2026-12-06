@@ -15,6 +15,7 @@ import (
 type repo struct {
 	t   *testing.T
 	dir string
+	cwd string // where the script runs, relative to dir
 }
 
 func newRepo(t *testing.T) *repo {
@@ -76,7 +77,7 @@ func (r *repo) check(published, before, after string) (int, string) {
 		r.t.Fatal(err)
 	}
 	cmd := exec.Command("bash", filepath.ToSlash(script), published, before, after)
-	cmd.Dir = r.dir
+	cmd.Dir = filepath.Join(r.dir, filepath.FromSlash(r.cwd))
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	switch {
@@ -209,4 +210,22 @@ func TestPublishedRecordsCheckRefusesUnreadableStates(t *testing.T) {
 			t.Fatalf("exit %d, want 2:\n%s", code, out)
 		}
 	})
+}
+
+// Git resolves paths against the working directory; the check must not.
+func TestPublishedRecordsCheckFromASubdirectory(t *testing.T) {
+	r := newRepo(t)
+	main := r.state("", map[string]string{pub: "id: published\n", "src/main.go": "package main\n"})
+	changed := r.state(main, map[string]string{pub: "id: rewritten\n", "src/main.go": "package main\n"})
+	withAdded := r.state(main, map[string]string{pub: "id: published\n", added: "id: added\n", "src/main.go": "package main\n"})
+	if err := os.MkdirAll(filepath.Join(r.dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.cwd = "src"
+	if code, out := r.check(main, main, changed); code != 1 || !strings.Contains(out, pub) {
+		t.Errorf("changed published record: exit %d, want 1 naming %s:\n%s", code, pub, out)
+	}
+	if code, out := r.check(main, main, withAdded); code != 0 {
+		t.Errorf("added record: exit %d, want 0:\n%s", code, out)
+	}
 }
