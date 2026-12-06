@@ -8,10 +8,13 @@
       { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ],
     "PreToolUse": [
-      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+      { "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ],
     "PostToolUse": [
       { "matcher": "Read|Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "PostToolUseFailure": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
     ],
     "Stop": [
       { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }

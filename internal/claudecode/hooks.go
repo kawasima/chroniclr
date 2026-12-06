@@ -15,7 +15,6 @@ import (
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
-	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 var editTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true}
@@ -73,7 +72,7 @@ func (h *handler) dispatch() (*output, error) {
 		return h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
 			if err == nil {
-				ensureTree(s, root)
+				s.Turn.Meet(root)
 			}
 			return nil
 		})
@@ -86,17 +85,25 @@ func (h *handler) dispatch() (*output, error) {
 			}
 			return nil
 		})
+	case "PostToolUseFailure":
+		// A command that failed may still have changed files.
+		if in.ToolName == "Bash" {
+			return h.afterBash(false)
+		}
 	case "PostToolUse":
 		switch {
 		case in.ToolName == "Bash":
-			return h.afterBash()
+			return h.afterBash(true)
 		case in.ToolName == "Read":
 			return h.withFile(h.afterRead)
 		case editTools[in.ToolName]:
 			return h.withFile(h.afterEdit)
 		}
 	case "PreToolUse":
-		if editTools[in.ToolName] {
+		switch {
+		case in.ToolName == "Bash":
+			return h.beforeBash()
+		case editTools[in.ToolName]:
 			return h.withFile(h.beforeEdit)
 		}
 	}
@@ -147,7 +154,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	t, _ := newTarget(c, h.input.Cwd, path)
 	return h.update(true, func(s *session.State) *output {
 		h.ctx(s).Forget(c.Root, c.Diagnostics)
-		ensureTree(s, c.Root)
+		s.Turn.Meet(c.Root)
 		return fn(s, t)
 	})
 }
@@ -159,21 +166,6 @@ func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool) {
 		return fileTarget{}, false
 	}
 	return fileTarget{corpus: c, rels: rels, inv: invocationFor(cwd, c.Root)}, true
-}
-
-// ensureTree records the working tree of the corpus at root the first time
-// the turn meets it. Outside Git nothing is recorded, and changes made
-// other than with the edit tools go unnoticed.
-func ensureTree(s *session.State, root string) {
-	if s.Turn.Trees[root] != nil {
-		return
-	}
-	if s.Turn.Trees == nil {
-		s.Turn.Trees = map[string]*session.Tree{}
-	}
-	// A tree outside Git is kept empty, so it is not tried again each time.
-	snap, _ := worktree.Take(root)
-	s.Turn.Trees[root] = &session.Tree{Base: snap, Last: snap}
 }
 
 // invocationFor returns how to run chroniclr on the corpus at root from cwd:
@@ -362,17 +354,27 @@ If none applies, say so in one line and stop. Do not invent a decision to satisf
 
 // beforeStop asks once per turn, and only after code was edited, whether
 // anything should be recorded. Code counts as edited when an edit tool
-// changed it or when the working tree changed since the turn first met it,
-// whoever changed it. Changed files under required reading that nobody
-// working in the turn has read are named first. The turn flags, not
-// stop_hook_active, make sure it asks at most once: a turn that still ends
-// without reading them ends.
+// changed it or when the turn observed a change to it in a working tree,
+// whoever made it, even one undone since. Such files under required
+// reading that nobody working in the turn has read are named first. The
+// turn flags, not stop_hook_active, make sure it asks at most once: a turn
+// that still ends without reading them ends.
 func (h *handler) beforeStop(s *session.State) *output {
 	t := &s.Turn
 	if t.Prompted {
 		return nil
 	}
-	unread := h.changes(s, func(tr *session.Tree) *worktree.Snapshot { return tr.Base }, false, s.ExplainedInTurn)
+	var groups []corpusChanges
+	for _, root := range t.TreeRoots() {
+		t.Observe(root) // if it fails, what was observed before still counts
+		rels := t.ChangedAfter(root, 0)
+		if len(rels) == 0 {
+			continue
+		}
+		if g, ok := h.unreadChanges(s, root, rels, s.ExplainedInTurn); ok && len(g.unread) > 0 {
+			groups = append(groups, g)
+		}
+	}
 	if !t.Edited {
 		return nil
 	}
@@ -384,10 +386,15 @@ func (h *handler) beforeStop(s *session.State) *output {
 		}
 	}
 	n := newNoticeWithin(len(tail) + 1)
-	if k := n.list("Chroniclr: files changed in this turn fall under decisions that nobody working in it has read:", changeLines(unread), resolveAll(unread)); k > 0 {
-		delivered(&s.Context, pendingOf(unread), k)
-		n.add(fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. ", inv(unread).Cmd("explain", "<ID>")) +
-			"If a change was not made in this turn, say so.")
+	told := false
+	for _, g := range groups {
+		k := tellChanges(n, "Chroniclr: files changed in this turn fall under decisions that nobody working in it has read",
+			"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds.", g, len(groups) > 1)
+		delivered(&s.Context, pendingOf(g.unread), k)
+		told = told || k > 0
+	}
+	if told {
+		n.add("If a change was not made in this turn, say so.")
 	}
 	reason := n.String()
 	if reason != "" {
@@ -428,16 +435,27 @@ func (p pendingDecision) line() string {
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
-	c := h.ctx(s)
 	n := newNotice()
-	if tellCovering(n, c, t) {
+	if meetFile(n, s, h.ctx(s), t) {
 		n.add(explainHint(t.inv))
 	}
-	appendProblems(n, c, t.corpus, t.inv)
 	if n.b.Len() == 0 {
 		return nil
 	}
 	return addContext("PostToolUse", n.String())
+}
+
+// meetFile is what the hooks do when an agent reads a file, with Read or
+// through a command: forget the corpus's fixed problems, watch its working
+// tree, list the decisions covering the file that context c has not been
+// shown and the record files that could not be read, and tell the corpus's
+// problems. It reports whether it listed a decision.
+func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget) bool {
+	c.Forget(t.corpus.Root, t.corpus.Diagnostics)
+	s.Turn.Meet(t.corpus.Root)
+	shown := tellCovering(n, c, t)
+	appendProblems(n, c, t.corpus, t.inv)
+	return shown
 }
 
 // tellCovering lists the decisions covering t that context c has not been
@@ -595,43 +613,94 @@ func requiredReading(ds []pendingDecision) (required, beyond []pendingDecision) 
 
 // ShellChangeHeading opens the notice after a Bash command that changed
 // files under required reading the agent has not read.
-const ShellChangeHeading = "Chroniclr: files this command changed fall under decisions you have not read in the current context:"
+const ShellChangeHeading = "Chroniclr: files this command changed fall under decisions you have not read in the current context"
 
-// afterBash counts an explanation as received when the command's output is
-// exactly its summary with the receipt. It then tells what the command
-// changed under required reading the agent has not read, and the decisions
-// covering files the command names, as reading them with Read would.
-func (h *handler) afterBash() (*output, error) {
-	r, receipt := render.ParseReceipt(h.input.bashStdout())
-	root, err := corpus.FindRoot(h.input.Cwd)
-	inRepo := err == nil
-	return h.update(receipt || inRepo, func(s *session.State) *output {
+// beforeBash watches the working trees the command may touch before it
+// runs, so that its own changes are found afterwards.
+func (h *handler) beforeBash() (*output, error) {
+	roots := h.watchedRoots(h.namedFiles())
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	return h.update(true, func(s *session.State) *output {
+		for _, root := range roots {
+			s.Turn.Meet(root)
+		}
+		return nil
+	})
+}
+
+// afterBash runs when a Bash command ended, succeeded or not. A command
+// that succeeded counts as an explanation when its output is exactly the
+// summary with the receipt. Then the working trees are observed, and the
+// changes this agent's context has not been checked against are checked:
+// what falls under required reading it has not read is told. Files the
+// command names are told as reading them would.
+func (h *handler) afterBash(succeeded bool) (*output, error) {
+	event := "PostToolUse"
+	var r render.Receipt
+	receipt := false
+	if succeeded {
+		r, receipt = render.ParseReceipt(h.input.bashStdout())
+	} else {
+		event = "PostToolUseFailure"
+	}
+	named := h.namedFiles()
+	roots := h.watchedRoots(named)
+	targets := h.namedTargets(named)
+	agent := h.input.AgentID
+	return h.update(receipt || len(roots) > 0, func(s *session.State) *output {
 		c := h.ctx(s)
 		if receipt {
-			s.ReceiveIn(c, r.DecisionID, r.ContentHash)
+			s.ReceiveIn(agent, r.DecisionID, r.ContentHash)
 		}
-		if inRepo {
-			ensureTree(s, root) // a tree first met here is compared from now on
+		t := &s.Turn
+		for _, root := range roots {
+			t.Meet(root) // first met here: compared from now on
 		}
-		n := newNotice()
-		unread := h.changes(s, func(t *session.Tree) *worktree.Snapshot { return t.Last }, true, c.Explained)
-		if k := n.list(ShellChangeHeading, changeLines(unread), resolveAll(unread)); k > 0 {
-			delivered(c, pendingOf(unread), k)
-			n.add(fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it; fix it if not, or say why the decision no longer holds.", inv(unread).Cmd("explain", "<ID>")))
-		}
-		hint := render.Invocation{}
-		for _, t := range h.namedTargets() {
-			if tellCovering(n, c, t) {
-				hint = t.inv
+		var groups []corpusChanges
+		for _, root := range t.TreeRoots() {
+			if t.Observe(root) != nil {
+				continue // checked again next time
+			}
+			rels := t.ChangedAfter(root, t.CheckedUpTo(agent, root))
+			if len(rels) == 0 {
+				t.MarkChecked(agent, root)
+				continue
+			}
+			if g, ok := h.unreadChanges(s, root, rels, c.Explained); ok {
+				groups = append(groups, g)
 			}
 		}
-		if hint != (render.Invocation{}) {
-			n.add(explainHint(hint))
+		var unread []corpusChanges
+		for _, g := range groups {
+			if len(g.unread) == 0 {
+				t.MarkChecked(agent, g.root)
+			} else {
+				unread = append(unread, g)
+			}
+		}
+		n := newNotice()
+		for _, g := range unread {
+			k := tellChanges(n, ShellChangeHeading,
+				"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it; fix it if not, or say why the decision no longer holds.", g, len(unread) > 1)
+			delivered(c, pendingOf(g.unread), k)
+			if k > 0 {
+				// A list that did not fit told nothing: checked again next time.
+				t.MarkChecked(agent, g.root)
+			}
+		}
+		hinted := map[string]bool{}
+		for _, target := range targets {
+			if meetFile(n, s, c, target) && !hinted[target.corpus.Root] {
+				hinted[target.corpus.Root] = true
+				n.add(explainHint(target.inv))
+			}
 		}
 		if n.b.Len() == 0 {
 			return nil
 		}
-		return addContext("PostToolUse", n.String())
+		return addContext(event, n.String())
 	})
 }
 

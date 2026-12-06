@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -48,23 +49,126 @@ type Seen struct {
 }
 
 // Turn tracks one user prompt and the responses that follow it.
+//
+// It keeps two kinds of fact apart. What changed in a working tree belongs
+// to the turn (Trees): it is observed whoever made the change, and
+// observing it does not depend on who has read what. What an agent knows
+// belongs to its context; Checked and Explained record, per agent, how far
+// the turn's changes were checked against that knowledge and what it read
+// during the turn.
 type Turn struct {
 	Edited   bool `json:"edited"`
 	Prompted bool `json:"prompted"`
 	// Roots are the repositories whose code the turn edited.
 	Roots []string `json:"roots,omitempty"`
-	// Trees holds, per corpus root, the working tree when the turn first
-	// met it and when it was last compared.
+	// Seq numbers the observations of the turn that found changes.
+	Seq int `json:"seq,omitempty"`
+	// Trees holds, per corpus root, the working tree the turn has met.
 	Trees map[string]*Tree `json:"trees,omitempty"`
-	// Explained holds the summaries any context received during the turn,
-	// by decision ID, as content hashes.
-	Explained map[string]string `json:"explained,omitempty"`
+	// Checked holds, per agent ID ("" for the main agent) and corpus root,
+	// the last observation whose changes were checked against that agent's
+	// context.
+	Checked map[string]map[string]int `json:"checked,omitempty"`
+	// Explained holds, per agent ID, the summaries the agent received during
+	// the turn and still holds, by decision ID, as content hashes.
+	Explained map[string]map[string]string `json:"explained,omitempty"`
 }
 
-// Tree is what the turn knows of one working tree.
+// Tree is what the turn observed of one working tree.
 type Tree struct {
-	Base *worktree.Snapshot `json:"base"`
-	Last *worktree.Snapshot `json:"last"`
+	// Last is the working tree at the last observation, or nil when the
+	// corpus is not in a Git working tree.
+	Last *worktree.Snapshot `json:"last,omitempty"`
+	// Changed maps each file observed to change during the turn, relative to
+	// the top of the working tree, to the last observation (Turn.Seq) that
+	// found it changed. A file changed and restored between two
+	// observations is not in it.
+	Changed map[string]int `json:"changed,omitempty"`
+}
+
+// Meet records the working tree of the corpus at root the first time the
+// turn meets it. A directory outside Git is recorded as such, so it is not
+// tried again; any other failure is, the next time.
+func (t *Turn) Meet(root string) {
+	if t.Trees[root] != nil {
+		return
+	}
+	snap, err := worktree.Take(root)
+	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
+		return
+	}
+	if t.Trees == nil {
+		t.Trees = map[string]*Tree{}
+	}
+	t.Trees[root] = &Tree{Last: snap}
+}
+
+// Observe compares the working tree of the corpus at root with the last
+// observation and records the files that changed. Only a comparison that
+// succeeded moves the last observation on.
+func (t *Turn) Observe(root string) error {
+	tree := t.Trees[root]
+	if tree == nil || tree.Last == nil {
+		return nil
+	}
+	changed, now, err := worktree.Since(root, tree.Last)
+	if err != nil {
+		return err
+	}
+	if len(changed) > 0 {
+		t.Seq++
+		if tree.Changed == nil {
+			tree.Changed = map[string]int{}
+		}
+		for _, rel := range changed {
+			tree.Changed[rel] = t.Seq
+		}
+	}
+	tree.Last = now
+	return nil
+}
+
+// TreeRoots returns the roots of the working trees the turn has met, sorted.
+func (t *Turn) TreeRoots() []string {
+	roots := make([]string, 0, len(t.Trees))
+	for root := range t.Trees {
+		roots = append(roots, root)
+	}
+	sort.Strings(roots)
+	return roots
+}
+
+// ChangedAfter returns the files of the tree at root, relative to the top of
+// its working tree, observed to change after observation seq, sorted.
+func (t *Turn) ChangedAfter(root string, seq int) []string {
+	tree := t.Trees[root]
+	if tree == nil {
+		return nil
+	}
+	var out []string
+	for rel, n := range tree.Changed {
+		if n > seq {
+			out = append(out, rel)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CheckedUpTo returns the last observation of the tree at root whose
+// changes were checked against the context of agent.
+func (t *Turn) CheckedUpTo(agent, root string) int { return t.Checked[agent][root] }
+
+// MarkChecked records that the changes of the tree at root up to the
+// current observation were checked against the context of agent.
+func (t *Turn) MarkChecked(agent, root string) {
+	if t.Checked == nil {
+		t.Checked = map[string]map[string]int{}
+	}
+	if t.Checked[agent] == nil {
+		t.Checked[agent] = map[string]int{}
+	}
+	t.Checked[agent][root] = t.Seq
 }
 
 // Context is what one agent context received.
@@ -106,31 +210,52 @@ func (s *State) Agent(id string) *Context {
 	return c
 }
 
-// EndAgent forgets the context of a subagent that finished.
-func (s *State) EndAgent(id string) { delete(s.Agents, id) }
+// EndAgent forgets the context of a subagent that finished. What it read
+// during the turn still counts at the end of the turn.
+func (s *State) EndAgent(id string) {
+	delete(s.Agents, id)
+	delete(s.Turn.Checked, id)
+}
 
-// ReceiveIn records that context c received the summary of an explanation
-// during the current turn.
-func (s *State) ReceiveIn(c *Context, id, hash string) {
-	c.Receive(id, hash)
-	if s.Turn.Explained == nil {
-		s.Turn.Explained = map[string]string{}
+// ReceiveIn records that the context of agent received the summary of an
+// explanation.
+func (s *State) ReceiveIn(agent, id, hash string) {
+	s.Agent(agent).Receive(id, hash)
+	t := &s.Turn
+	if t.Explained == nil {
+		t.Explained = map[string]map[string]string{}
 	}
-	s.Turn.Explained[id] = hash
+	if t.Explained[agent] == nil {
+		t.Explained[agent] = map[string]string{}
+	}
+	t.Explained[agent][id] = hash
 }
 
 // ExplainedInTurn reports whether the main context holds this explanation
-// or some context received it during the turn. A change made through a
-// shell command cannot be traced to the context that made it, so the end
-// of a turn asks only whether anyone working in it read the decision.
+// or some agent received it during the turn and has not lost it since. A
+// change made through a shell command cannot be traced to the context that
+// made it, so the end of a turn asks only whether anyone working in it read
+// the decision.
 func (s *State) ExplainedInTurn(id, hash string) bool {
-	return s.Explained(id, hash) || s.Turn.Explained[id] == hash
+	if s.Explained(id, hash) {
+		return true
+	}
+	for _, read := range s.Turn.Explained {
+		if read[id] == hash {
+			return true
+		}
+	}
+	return false
 }
 
-// NextEpoch forgets every delivery: after compaction the agent may no longer hold them.
+// NextEpoch forgets every delivery to the main agent: after compaction it
+// may no longer hold them. That includes what it read during the turn, and
+// how far the turn's changes were checked against what it knew.
 func (s *State) NextEpoch() {
 	s.Epoch++
 	s.Context = Context{Decisions: map[string]Seen{}}
+	delete(s.Turn.Explained, "")
+	delete(s.Turn.Checked, "")
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.

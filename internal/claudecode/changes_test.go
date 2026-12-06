@@ -1,11 +1,15 @@
 package claudecode
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kawasima/chroniclr/internal/decision"
 )
 
 // gitFixture is fixture in a Git repository with src/ast/Node.java and
@@ -172,5 +176,198 @@ func TestStopAcceptsWhatASubagentReadInTheTurn(t *testing.T) {
 	write(t, root, "src/ast/Node.java", "class Again {}\n")
 	if o := stop(t, root); !strings.Contains(o.Reason, "nobody working in it") {
 		t.Fatalf("a reading from an earlier turn was counted: %+v", o)
+	}
+}
+
+// preShell fires PreToolUse for a Bash command.
+func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
+	f := map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": map[string]any{"command": command}}
+	for k, v := range fields {
+		f[k] = v
+	}
+	fire(t, cwd, f)
+}
+
+// Review of PR #10, P1-1: a change observed by one agent's command is still
+// checked against the agent that has not read the decision.
+func TestAChangeObservedByAnotherAgentIsStillCheckedForEach(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	a, b := map[string]any{"agent_id": "a"}, map[string]any{"agent_id": "b"}
+	shell(t, root, b, "chroniclr explain "+preferredID, summary(t, root, preferredID))
+	write(t, root, "src/ast/Node.java", "class ByA {}\n") // a's command is still running
+	if ctx := shell(t, root, b, "ls", ""); strings.Contains(ctx, ShellChangeHeading) {
+		t.Fatalf("b, which read the decision, was told:\n%s", ctx)
+	}
+	if ctx := shell(t, root, a, "sed -i '' s/X/ByA/ src/ast/Node.java", ""); !strings.Contains(ctx, ShellChangeHeading) || !strings.Contains(ctx, preferredID) {
+		t.Fatalf("a lost its check to b's observation:\n%s", ctx)
+	}
+	if ctx := shell(t, root, a, "ls", ""); ctx != "" {
+		t.Fatalf("a was told twice:\n%s", ctx)
+	}
+}
+
+// Review of PR #10, P1-2: a repository first reached through a Bash command
+// is watched from before that command.
+func TestARepositoryNamedInACommandIsWatchedFromThatCommand(t *testing.T) {
+	here := gitFixture(t)
+	there := gitFixture(t)
+	start(t, here)
+	target := filepath.Join(there, "src/ast/Node.java")
+	cmd := "python3 rewrite.py " + target
+	preShell(t, here, nil, cmd)
+	write(t, there, "src/ast/Node.java", "class Rewritten {}\n")
+	ctx := shell(t, here, nil, cmd, "")
+	if !strings.Contains(ctx, ShellChangeHeading) || !strings.Contains(ctx, "--root "+there+" explain <ID>") {
+		t.Fatalf("change in the other repository not told with its corpus:\n%s", ctx)
+	}
+	// The same command named the file, so it was told as read too.
+	if !strings.Contains(ctx, "recorded decisions cover") {
+		t.Fatalf("named file not told:\n%s", ctx)
+	}
+}
+
+// Review of PR #10, P1-3: changes in two corpora are told per corpus, each
+// with the commands that reach it, and files are named so that they can
+// be told apart.
+func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
+	here := gitFixture(t)
+	there := gitFixture(t)
+	start(t, here)
+	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
+	write(t, here, "src/ast/Node.java", "class A {}\n")
+	write(t, there, "src/ast/Node.java", "class B {}\n")
+	ctx := shell(t, here, nil, "./generate.sh", "")
+	hereAt := strings.Index(ctx, "(decisions recorded in "+here+")")
+	thereAt := strings.Index(ctx, "(decisions recorded in "+there+")")
+	if hereAt < 0 || thereAt < 0 {
+		t.Fatalf("corpora not told apart:\n%s", ctx)
+	}
+	first, second := ctx[:thereAt], ctx[thereAt:]
+	if hereAt > thereAt {
+		first, second = ctx[:hereAt], ctx[hereAt:]
+	}
+	for _, part := range []string{first, second} {
+		if strings.Count(part, "explain <ID>") != 1 {
+			t.Fatalf("each corpus needs its own explain command:\n%s", ctx)
+		}
+	}
+	if !strings.Contains(ctx, "--root "+there+" explain <ID>") || !strings.Contains(ctx, "(changed: "+filepath.ToSlash(filepath.Join(there, "src/ast/Node.java"))+")") ||
+		!strings.Contains(ctx, "(changed: src/ast/Node.java)") {
+		t.Fatalf("commands or files do not reach their corpus:\n%s", ctx)
+	}
+	o := stop(t, here)
+	if !strings.Contains(o.Reason, "(decisions recorded in "+there+")") || !strings.Contains(o.Reason, "(decisions recorded in "+here+")") {
+		t.Fatalf("stop does not tell corpora apart:\n%s", o.Reason)
+	}
+}
+
+// Review of PR #10, P1-4: a command that failed is checked too, and its
+// output never counts as an explanation.
+func TestAFailedCommandIsChecked(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "class Half {}\n")
+	o, _ := fire(t, root, map[string]any{"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "python3 rewrite.py && go test ./..."}, "error": "exit status 1"})
+	if !strings.Contains(o.HookSpecificOutput.AdditionalContext, ShellChangeHeading) {
+		t.Fatalf("failed command not checked: %+v", o)
+	}
+	var raw map[string]map[string]any
+	_, out := fire(t, root, map[string]any{"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "cat src/util/Strings.java"}, "error": "exit status 1"})
+	json.Unmarshal([]byte(out), &raw)
+	if raw["hookSpecificOutput"]["hookEventName"] != "PostToolUseFailure" {
+		t.Fatalf("wrong event name: %s", out)
+	}
+}
+
+// Review of PR #10, P2-2: a check that could not be done is done again.
+func TestAChangeIsNotLostWhenTheCorpusCannotBeRead(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	dir := filepath.Join(root, ".chroniclr", "decisions")
+	os.Chmod(dir, 0)
+	ctx := shell(t, root, nil, "gen", "")
+	os.Chmod(dir, 0o755)
+	if strings.Contains(ctx, ShellChangeHeading) {
+		t.Skip("the corpus could still be read (running as root?)")
+	}
+	if ctx := shell(t, root, nil, "ls", ""); !strings.Contains(ctx, preferredID) {
+		t.Fatalf("the change was lost:\n%s", ctx)
+	}
+}
+
+// Review of PR #10: a file changed and restored during the turn is still
+// named at its end; it was changed without the decision being read.
+func TestAChangeUndoneLaterInTheTurnIsStillNamed(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	shell(t, root, nil, "gen", "")
+	write(t, root, "src/ast/Node.java", "class X {}\n")
+	shell(t, root, nil, "git checkout src/ast/Node.java", "")
+	if o := stop(t, root); !strings.Contains(o.Reason, preferredID) {
+		t.Fatalf("undone change not named: %+v", o)
+	}
+}
+
+// Review of PR #10: a list cut short names the command that lists the rest
+// in the corpus it belongs to.
+func TestManyUnreadDecisionsAreCountedWithTheirCorpusCommand(t *testing.T) {
+	here := gitFixture(t)
+	there := gitFixture(t)
+	// Fifteen files, each under a required decision of its own: more than
+	// one list shows, though no file needs more than one.
+	for i := range 15 {
+		id := fmt.Sprintf("D-00000000%04d", i)
+		q := fmt.Sprintf("Q-00000000%04d", i)
+		mustCreate(t, there, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
+		d := newDecision(id, decision.ForceRequired, fmt.Sprintf("src/hot/F%d.java", i))
+		d.Question = q
+		mustCreate(t, there, id, d)
+	}
+	git(t, there, "add", ".")
+	git(t, there, "commit", "-qm", "decisions")
+	start(t, here)
+	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
+	for i := range 15 {
+		write(t, there, fmt.Sprintf("src/hot/F%d.java", i), "x")
+	}
+	ctx := shell(t, here, nil, "gen", "")
+	if !strings.Contains(ctx, "and 5 more: `chroniclr --root "+there+" resolve --path <file>`") {
+		t.Fatalf("rest not reachable:\n%s", ctx)
+	}
+}
+
+// Review of PR #10: the same decision ID in two checkouts with different
+// content is told for each, with its own corpus.
+func TestTheSameIDInTwoCorporaIsToldForEach(t *testing.T) {
+	here := gitFixture(t)
+	there := gitFixture(t)
+	mustCreate(t, there, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Only here.",
+		Provenance: decision.Provenance{AssertedBy: "human", RecordedBy: "human", Extraction: "observation", Source: "test:fixture"}, Recorded: rec})
+	start(t, here)
+	explainAll(t, here, preferredID)
+	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
+	write(t, here, "src/ast/Node.java", "class A {}\n")
+	write(t, there, "src/ast/Node.java", "class B {}\n")
+	ctx := shell(t, here, nil, "gen", "")
+	if strings.Count(ctx, "- "+preferredID) != 1 || !strings.Contains(ctx, "(decisions recorded in "+there+")") {
+		t.Fatalf("expected only the other corpus's version as unread:\n%s", ctx)
+	}
+}
+
+// Review of PR #10: what the main agent read during the turn stops counting
+// once its context is compacted.
+func TestCompactionForgetsWhatTheTurnRead(t *testing.T) {
+	root := gitFixture(t)
+	start(t, root)
+	explainAll(t, root, preferredID)
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "compact"})
+	if o := stop(t, root); !strings.Contains(o.Reason, preferredID) {
+		t.Fatalf("a reading lost in compaction still counted: %+v", o)
 	}
 }

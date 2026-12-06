@@ -97,7 +97,7 @@ func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
 	run(t, top, "init", "-q")
 	put(t, filepath.Join(top, "with space"), "x\n")
 	s, err := Take(top)
-	if err != nil || s.Head != "" || s.Dirty["with space"] == "" {
+	if err != nil || s.Head != "" || s.Dirty["with space"].Sum == "" {
 		t.Fatalf("initial: %+v %v", s, err)
 	}
 	run(t, top, "add", ".")
@@ -109,7 +109,7 @@ func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
 	put(t, filepath.Join(top, "with space"), "main\n")
 	run(t, top, "commit", "-qam", "c")
 	exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "other").Run()
-	if s, _ := Take(top); s.Dirty["with space"] == "" || s.Head == "" {
+	if s, _ := Take(top); s.Dirty["with space"].Sum == "" || s.Head == "" {
 		t.Fatalf("conflict not recorded: %+v", s)
 	}
 }
@@ -117,5 +117,26 @@ func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
 func TestTakeOutsideGit(t *testing.T) {
 	if _, err := Take(t.TempDir()); err != ErrNotGit {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// Review of PR #10, P2-1: a dirty file rewritten with the same size and
+// times is seen.
+func TestSinceComparesContentNotTimes(t *testing.T) {
+	top := repo(t)
+	path := filepath.Join(top, "sub", "a")
+	put(t, path, "one\n")
+	fi, _ := os.Stat(path)
+	before, _ := Take(top)
+	put(t, path, "two\n")
+	os.Chtimes(path, fi.ModTime(), fi.ModTime())
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a"}) {
+		t.Fatalf("got %v", changed)
+	}
+	// Rewriting the same bytes is not a change.
+	_, now := since(t, top, before)
+	put(t, path, "two\n")
+	if changed, _ := since(t, top, now); len(changed) != 0 {
+		t.Fatalf("same content: got %v", changed)
 	}
 }

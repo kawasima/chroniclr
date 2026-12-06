@@ -3,17 +3,20 @@
 // script or a subagent.
 //
 // A snapshot holds HEAD and, for every file that differs from HEAD or is
-// untracked, a signature of its metadata. A file that was clean and is
-// still clean, with HEAD unchanged, did not change; everything else is
-// compared by signature, and the files that commits in between touched are
-// added. Signatures are metadata, not content: a rewrite with the same
-// bytes counts as a change.
+// untracked, the hash of its content. A file that was clean and is still
+// clean, with HEAD unchanged, did not change; every other file is compared
+// by content, and the files that commits in between touched are added.
+//
+// Two snapshots show the difference between two moments, not the history
+// between them: a file changed and restored between them is not seen.
 package worktree
 
 import (
-	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,31 +31,92 @@ type Snapshot struct {
 	// Head is the commit HEAD named, or "" before the first commit.
 	Head string `json:"head,omitempty"`
 	// Dirty maps each modified, deleted or untracked file, relative to Top
-	// with forward slashes, to its signature.
-	Dirty map[string]string `json:"dirty,omitempty"`
+	// with forward slashes, to what it holds.
+	Dirty map[string]File `json:"dirty,omitempty"`
 }
 
-// ErrNotGit is returned for a directory outside any Git working tree.
+// File is what a file held when a snapshot was taken.
+type File struct {
+	// Sum identifies the content: a hash of a regular file's bytes or of a
+	// symbolic link's target, or "absent".
+	Sum string `json:"sum"`
+	// Meta is the file's metadata, including its change time, where the
+	// platform reports one; else "". Writing a file always moves its change
+	// time, so equal Meta means equal content and Sum is not computed again.
+	Meta string `json:"meta,omitempty"`
+}
+
+// ErrNotGit is returned for a directory outside any Git working tree, or
+// when Git is not installed. Any other error may pass.
 var ErrNotGit = errors.New("not in a Git working tree")
 
 // Take records the working tree under dir. Ignored files are left out.
 func Take(dir string) (*Snapshot, error) {
 	top, err := git(dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return nil, ErrNotGit
+		var exit *exec.ExitError
+		if errors.Is(err, exec.ErrNotFound) || errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "not a git repository") {
+			return nil, ErrNotGit
+		}
+		return nil, err
 	}
-	return take(dir, strings.TrimSpace(string(top)))
+	return take(dir, strings.TrimSpace(string(top)), nil)
+}
+
+// Since returns the files under dir that changed since before, relative to
+// the top of the working tree with forward slashes, in sorted order, and a
+// snapshot of now to compare later ones with.
+func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
+	if before == nil {
+		return nil, nil, fmt.Errorf("no snapshot to compare with")
+	}
+	now, err := take(dir, before.Top, before)
+	if err != nil {
+		return nil, nil, err
+	}
+	changed := map[string]bool{}
+	for rel, f := range before.Dirty {
+		g, ok := now.Dirty[rel]
+		if !ok {
+			// Clean now: compare with what the file holds.
+			g = now.file(rel, nil)
+		}
+		if g.Sum != f.Sum {
+			changed[rel] = true
+		}
+	}
+	for rel := range now.Dirty {
+		if _, ok := before.Dirty[rel]; !ok {
+			changed[rel] = true
+		}
+	}
+	if before.Head != now.Head {
+		committed, err := now.between(dir, before.Head)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, rel := range committed {
+			changed[rel] = true
+		}
+	}
+	out := make([]string, 0, len(changed))
+	for rel := range changed {
+		out = append(out, rel)
+	}
+	slices.Sort(out)
+	return out, now, nil
 }
 
 // take records the working tree under dir, whose top is top, with one Git
-// process: each hook that compares runs it, so it is kept to one.
-func take(dir, top string) (*Snapshot, error) {
+// process: every hook that compares runs it. Files whose metadata is as in
+// prev keep the content hash prev holds.
+func take(dir, top string, prev *Snapshot) (*Snapshot, error) {
 	// Paths are relative to the top of the working tree, whatever dir is.
 	out, err := git(dir, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--", ".")
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{Top: top, Dirty: map[string]string{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}}
 	for _, e := range strings.Split(string(out), "\x00") {
 		var rel string
 		switch {
@@ -68,9 +132,16 @@ func take(dir, top string) (*Snapshot, error) {
 		case strings.HasPrefix(e, "? "):
 			rel = e[2:]
 		}
-		if rel != "" {
-			s.Dirty[rel] = s.signature(rel)
+		if rel == "" {
+			continue
 		}
+		var known *File
+		if prev != nil {
+			if f, ok := prev.Dirty[rel]; ok {
+				known = &f
+			}
+		}
+		s.Dirty[rel] = s.file(rel, known)
 	}
 	return s, nil
 }
@@ -84,43 +155,42 @@ func field(e string, n int) string {
 	return parts[n]
 }
 
-// Since returns the files under dir that changed since before, relative to
-// the top of the working tree with forward slashes, in sorted order, and a
-// snapshot of now to compare later ones with.
-func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
-	if before == nil {
-		return nil, nil, fmt.Errorf("no snapshot to compare with")
-	}
-	now, err := take(dir, before.Top)
+// file describes what rel holds now. known is what it held before, reused
+// when the metadata proves the content did not change.
+func (s *Snapshot) file(rel string, known *File) File {
+	path := filepath.Join(s.Top, filepath.FromSlash(rel))
+	fi, err := os.Lstat(path)
 	if err != nil {
-		return nil, nil, err
+		return File{Sum: "absent"}
 	}
-	changed := map[string]bool{}
-	for rel, sig := range before.Dirty {
-		if now.signature(rel) != sig {
-			changed[rel] = true
-		}
+	meta := metadata(fi)
+	if meta != "" && known != nil && known.Meta == meta {
+		return *known
 	}
-	for rel := range now.Dirty {
-		if _, ok := before.Dirty[rel]; !ok {
-			changed[rel] = true
-		}
-	}
-	if before.Head != now.Head {
-		committed, err := now.between(dir, before.Head)
+	h := sha256.New()
+	switch {
+	case fi.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(path)
 		if err != nil {
-			return nil, now, err
+			return File{Sum: "unreadable"}
 		}
-		for _, rel := range committed {
-			changed[rel] = true
+		io.WriteString(h, "link\x00"+target)
+	case fi.Mode().IsRegular():
+		f, err := os.Open(path)
+		if err != nil {
+			return File{Sum: "unreadable"}
 		}
+		defer f.Close()
+		io.WriteString(h, "file\x00")
+		if _, err := io.Copy(h, f); err != nil {
+			return File{Sum: "unreadable"}
+		}
+	default:
+		io.WriteString(h, "other\x00"+fi.Mode().String())
 	}
-	out := make([]string, 0, len(changed))
-	for rel := range changed {
-		out = append(out, rel)
-	}
-	slices.Sort(out)
-	return out, now, nil
+	// The mode is part of the content: chmod +x is a change.
+	io.WriteString(h, "\x00"+fi.Mode().String())
+	return File{Sum: hex.EncodeToString(h.Sum(nil)), Meta: meta}
 }
 
 // between returns the files under dir that differ between the commit from
@@ -142,21 +212,12 @@ func (s *Snapshot) between(dir, from string) ([]string, error) {
 		return nil, err
 	}
 	var rels []string
-	for _, rel := range bytes.Split(out, []byte{0}) {
-		if len(rel) > 0 {
-			rels = append(rels, string(rel))
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel != "" {
+			rels = append(rels, rel)
 		}
 	}
 	return rels, nil
-}
-
-// signature describes a file's metadata now; a missing file has its own.
-func (s *Snapshot) signature(rel string) string {
-	fi, err := os.Lstat(filepath.Join(s.Top, filepath.FromSlash(rel)))
-	if err != nil {
-		return "absent"
-	}
-	return fmt.Sprintf("%o:%d:%d", fi.Mode(), fi.Size(), fi.ModTime().UnixNano())
 }
 
 func git(dir string, args ...string) ([]byte, error) {

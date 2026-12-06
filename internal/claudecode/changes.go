@@ -12,111 +12,116 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
-	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
+// What changed and who knows what are kept apart (see session.Turn). The
+// hooks observe a working tree whoever changed it, and only then check
+// what was observed against one context's knowledge. Checking is a step
+// of its own, recorded per agent: one agent's check never counts as
+// another's, and a check that could not be done or told is done again.
+//
+// Notices are built per corpus. Each corpus has its own decisions and its
+// own way to reach them (render.Invocation), so the files, decisions and
+// commands of one corpus are listed together.
+
 // unreadChange is a decision whose required reading was not done, with the
-// changed files it covers.
+// changed files it covers, relative to its repository.
 type unreadChange struct {
 	pendingDecision
 	files []string
-	inv   render.Invocation
+}
+
+// corpusChanges is the unread required reading of changed files in one
+// corpus.
+type corpusChanges struct {
+	root   string
+	inv    render.Invocation
+	unread []unreadChange
 }
 
 // maxFilesNamed is the most changed files one line names.
 const maxFilesNamed = 3
 
-// changes compares the working tree of each corpus the turn met with the
-// snapshot from picks, and returns the decisions whose reading an edit of
-// a changed file would require and that read does not hold, strongest
-// force first, then by ID. A file under .chroniclr/ is not code. Any
-// change to code marks the turn as edited. With advance, the trees are
-// compared from now on.
-//
-// This does not parse commands: what a command, a script or a subagent
-// changes is known only once it has run, from the working tree. A tree
-// that cannot be compared is skipped.
-func (h *handler) changes(s *session.State, from func(*session.Tree) *worktree.Snapshot, advance bool, read func(id, hash string) bool) []unreadChange {
-	roots := make([]string, 0, len(s.Turn.Trees))
-	for root := range s.Turn.Trees {
-		roots = append(roots, root)
+// unreadChanges returns the decisions of the corpus at root whose reading
+// an edit of one of the files rels (relative to the top of its working
+// tree) would require and that read does not hold, strongest force first,
+// then by ID. Files under .chroniclr/ are not code; any other file marks
+// the turn as edited. It reports false when the corpus could not be loaded.
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, read func(id, hash string) bool) (corpusChanges, bool) {
+	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root)}
+	c, err := corpus.Load(root)
+	if err != nil {
+		return g, false
 	}
-	sort.Strings(roots)
+	// Git reports paths as the repository stores them, so they need none
+	// of the forms corpus.RelPaths derives for a path an agent wrote.
+	prefix := ""
+	if rs := corpus.RelPaths(s.Turn.Trees[root].Last.Top, root); len(rs) > 0 {
+		prefix = rs[0] + "/"
+	}
 	byID := map[string]*unreadChange{}
-	for _, root := range roots {
-		tree := s.Turn.Trees[root]
-		if tree.Base == nil {
-			continue // not in Git
-		}
-		changed, now, err := worktree.Since(root, from(tree))
-		if now != nil && advance {
-			tree.Last = now
-		}
-		if err != nil || len(changed) == 0 {
+	for _, rel := range rels {
+		if !strings.HasPrefix(rel, prefix) {
 			continue
 		}
-		c, err := corpus.Load(root)
-		if err != nil {
+		t := fileTarget{corpus: c, rels: []string{strings.TrimPrefix(rel, prefix)}, inv: g.inv}
+		if t.inCorpusDir() {
 			continue
 		}
-		// Git reports paths as the repository stores them, so they need
-		// none of the forms corpus.RelPaths derives for a path an agent
-		// wrote; working them out for each of many files was most of the cost.
-		prefix := ""
-		if rels := corpus.RelPaths(now.Top, root); len(rels) > 0 {
-			prefix = rels[0] + "/"
-		}
-		inv := invocationFor(h.input.Cwd, root)
-		for _, rel := range changed {
-			if !strings.HasPrefix(rel, prefix) {
+		markEdited(s, root)
+		ds, _ := pending(t)
+		required, _ := requiredReading(ds)
+		for _, d := range required {
+			if read(d.Decision.ID, d.hash) {
 				continue
 			}
-			t := fileTarget{corpus: c, rels: []string{strings.TrimPrefix(rel, prefix)}, inv: inv}
-			if t.inCorpusDir() {
-				continue
+			u := byID[d.Decision.ID]
+			if u == nil {
+				u = &unreadChange{pendingDecision: d}
+				byID[d.Decision.ID] = u
 			}
-			markEdited(s, root)
-			ds, _ := pending(t)
-			required, _ := requiredReading(ds)
-			for _, d := range required {
-				if read(d.Decision.ID, d.hash) {
-					continue
-				}
-				u := byID[d.Decision.ID]
-				if u == nil {
-					u = &unreadChange{pendingDecision: d, inv: t.inv}
-					byID[d.Decision.ID] = u
-				}
-				u.files = append(u.files, t.display())
-			}
+			u.files = append(u.files, t.display())
 		}
 	}
-	out := make([]unreadChange, 0, len(byID))
 	for _, u := range byID {
-		out = append(out, *u)
+		g.unread = append(g.unread, *u)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i].Decision, out[j].Decision
+	sort.Slice(g.unread, func(i, j int) bool {
+		a, b := g.unread[i].Decision, g.unread[j].Decision
 		if a.Force != b.Force {
 			return a.Force.Stronger(b.Force)
 		}
 		return a.ID < b.ID
 	})
-	return out
+	return g, true
 }
 
-func changeLines(us []unreadChange) []string {
-	out := make([]string, len(us))
-	for i, u := range us {
+// tellChanges lists g under heading, followed by how to read the decisions,
+// and returns how many it listed. The heading names the corpus when the
+// notice has several or the agent reaches it with --root.
+func tellChanges(n *notice, heading, howToRead string, g corpusChanges, several bool) int {
+	if several || g.inv.Rooted() {
+		heading += fmt.Sprintf(" (decisions recorded in %s)", g.root)
+	}
+	lines := make([]string, len(g.unread))
+	for i, u := range g.unread {
 		files := u.files
 		more := ""
 		if len(files) > maxFilesNamed {
 			more = fmt.Sprintf(" and %d more", len(files)-maxFilesNamed)
 			files = files[:maxFilesNamed]
 		}
-		out[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(files, ", "), more)
+		shown := make([]string, len(files))
+		for j, f := range files {
+			shown[j] = g.inv.Path(f)
+		}
+		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(shown, ", "), more)
 	}
-	return out
+	k := n.list(heading+":", lines, g.inv.Cmd("resolve", "--path", "<file>"))
+	if k > 0 {
+		n.add(fmt.Sprintf(howToRead, g.inv.Cmd("explain", "<ID>")))
+	}
+	return k
 }
 
 func pendingOf(us []unreadChange) []pendingDecision {
@@ -127,33 +132,19 @@ func pendingOf(us []unreadChange) []pendingDecision {
 	return out
 }
 
-// inv is how to reach the corpus of the first of us.
-func inv(us []unreadChange) render.Invocation {
-	if len(us) == 0 {
-		return render.DefaultInvocation
-	}
-	return us[0].inv
-}
-
-// resolveAll is the command that lists every decision covering a file.
-func resolveAll(us []unreadChange) string {
-	return inv(us).Cmd("resolve", "--path", "<file>")
-}
-
 // maxNamedFiles is the most files named in one command that are looked up.
 const maxNamedFiles = 10
 
-// namedTargets returns the existing files, inside a corpus, that the Bash
-// command names as words of its own. It is a guess, and only decides what
-// the agent is told: a command can reach files it does not name, and what
-// it changed is found from the working tree (changes).
-func (h *handler) namedTargets() []fileTarget {
+// namedFiles returns the existing regular files that the Bash command names
+// as words of its own, as absolute paths. It is a guess, and decides only
+// what the agent is told and which working trees are watched: a command
+// can reach files it does not name, and what it changed is found from the
+// working tree.
+func (h *handler) namedFiles() []string {
 	words := strings.FieldsFunc(h.input.bashCommand(), func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("\"'`;|&<>(){}=,", r)
 	})
-	corpora := map[string]*corpus.Corpus{}
-	var seen []string
-	var out []fileTarget
+	var out []string
 	for _, w := range words {
 		if len(out) == maxNamedFiles {
 			break
@@ -166,10 +157,36 @@ func (h *handler) namedTargets() []fileTarget {
 			path = filepath.Join(h.input.Cwd, path)
 		}
 		path = filepath.Clean(path)
-		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || slices.Contains(seen, path) {
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || slices.Contains(out, path) {
 			continue
 		}
-		seen = append(seen, path)
+		out = append(out, path)
+	}
+	return out
+}
+
+// watchedRoots returns the corpus roots a Bash command may touch, as far as
+// can be told before it runs: the working directory's and those of the
+// files it names.
+func (h *handler) watchedRoots(named []string) []string {
+	var roots []string
+	add := func(dir string) {
+		if r, err := corpus.FindRoot(dir); err == nil && !slices.Contains(roots, r) {
+			roots = append(roots, r)
+		}
+	}
+	add(h.input.Cwd)
+	for _, p := range named {
+		add(filepath.Dir(p))
+	}
+	return roots
+}
+
+// namedTargets returns the files of named that are inside a corpus.
+func (h *handler) namedTargets(named []string) []fileTarget {
+	corpora := map[string]*corpus.Corpus{}
+	var out []fileTarget
+	for _, path := range named {
 		root, err := corpus.FindRoot(filepath.Dir(path))
 		if err != nil {
 			continue
