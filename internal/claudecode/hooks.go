@@ -168,13 +168,11 @@ func ensureTree(s *session.State, root string) {
 	if s.Turn.Trees[root] != nil {
 		return
 	}
-	snap, err := worktree.Take(root)
-	if err != nil {
-		return
-	}
 	if s.Turn.Trees == nil {
 		s.Turn.Trees = map[string]*session.Tree{}
 	}
+	// A tree outside Git is kept empty, so it is not tried again each time.
+	snap, _ := worktree.Take(root)
 	s.Turn.Trees[root] = &session.Tree{Base: snap, Last: snap}
 }
 

@@ -41,34 +41,59 @@ func Take(dir string) (*Snapshot, error) {
 	if err != nil {
 		return nil, ErrNotGit
 	}
-	s := &Snapshot{Top: strings.TrimSpace(string(top)), Dirty: map[string]string{}}
-	if head, err := git(dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil {
-		s.Head = strings.TrimSpace(string(head))
-	}
+	return take(dir, strings.TrimSpace(string(top)))
+}
+
+// take records the working tree under dir, whose top is top, with one Git
+// process: each hook that compares runs it, so it is kept to one.
+func take(dir, top string) (*Snapshot, error) {
 	// Paths are relative to the top of the working tree, whatever dir is.
-	out, err := git(dir, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--", ".")
+	out, err := git(dir, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all", "--", ".")
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range bytes.Split(out, []byte{0}) {
-		if len(entry) < 4 {
+	s := &Snapshot{Top: top, Dirty: map[string]string{}}
+	for _, e := range strings.Split(string(out), "\x00") {
+		var rel string
+		switch {
+		case strings.HasPrefix(e, "# branch.oid "):
+			if oid := strings.TrimPrefix(e, "# branch.oid "); oid != "(initial)" {
+				s.Head = oid
+			}
 			continue
+		case strings.HasPrefix(e, "1 "): // 1 XY sub mH mI mW hH hI path
+			rel = field(e, 8)
+		case strings.HasPrefix(e, "u "): // u XY sub m1 m2 m3 mW h1 h2 h3 path
+			rel = field(e, 10)
+		case strings.HasPrefix(e, "? "):
+			rel = e[2:]
 		}
-		rel := string(entry[3:])
-		s.Dirty[rel] = s.signature(rel)
+		if rel != "" {
+			s.Dirty[rel] = s.signature(rel)
+		}
 	}
 	return s, nil
 }
 
-// Since returns the files under dir that changed since before, as absolute
-// paths in sorted order, and a snapshot of now to compare later ones with.
+// field returns what follows the first n space-separated fields of e.
+func field(e string, n int) string {
+	parts := strings.SplitN(e, " ", n+1)
+	if len(parts) <= n {
+		return ""
+	}
+	return parts[n]
+}
+
+// Since returns the files under dir that changed since before, relative to
+// the top of the working tree with forward slashes, in sorted order, and a
+// snapshot of now to compare later ones with.
 func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
-	now, err := Take(dir)
+	if before == nil {
+		return nil, nil, fmt.Errorf("no snapshot to compare with")
+	}
+	now, err := take(dir, before.Top)
 	if err != nil {
 		return nil, nil, err
-	}
-	if before == nil || before.Top != now.Top {
-		return nil, now, fmt.Errorf("snapshot of another working tree")
 	}
 	changed := map[string]bool{}
 	for rel, sig := range before.Dirty {
@@ -90,9 +115,9 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 			changed[rel] = true
 		}
 	}
-	var out []string
+	out := make([]string, 0, len(changed))
 	for rel := range changed {
-		out = append(out, filepath.Join(now.Top, filepath.FromSlash(rel)))
+		out = append(out, rel)
 	}
 	slices.Sort(out)
 	return out, now, nil

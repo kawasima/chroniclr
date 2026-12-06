@@ -62,7 +62,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	put(t, filepath.Join(sub, "new"), "n\n")
 	put(t, filepath.Join(top, "other"), "outside sub\n")
 	changed, now := since(t, sub, before)
-	want := []string{filepath.Join(sub, "a"), filepath.Join(sub, "b"), filepath.Join(sub, "new")}
+	want := []string{"sub/a", "sub/b", "sub/new"}
 	if !slices.Equal(changed, want) {
 		t.Fatalf("got %v, want %v", changed, want)
 	}
@@ -70,7 +70,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	// stays as it was is not.
 	time.Sleep(10 * time.Millisecond)
 	put(t, filepath.Join(sub, "dirty"), "changed again\n")
-	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{filepath.Join(sub, "dirty")}) {
+	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"sub/dirty"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
@@ -81,7 +81,7 @@ func TestSinceSeesCommitsAndResets(t *testing.T) {
 	put(t, filepath.Join(top, "sub", "a"), "committed\n")
 	run(t, top, "commit", "-qam", "c")
 	changed, after := since(t, top, before)
-	if !slices.Equal(changed, []string{filepath.Join(top, "sub", "a")}) {
+	if !slices.Equal(changed, []string{"sub/a"}) {
 		t.Fatalf("commit: got %v", changed)
 	}
 	// A commit that no longer exists is compared as an empty tree.
@@ -89,6 +89,28 @@ func TestSinceSeesCommitsAndResets(t *testing.T) {
 	after.Head = "0123456789012345678901234567890123456789"
 	if changed, _ := since(t, top, after); len(changed) != 3 {
 		t.Fatalf("lost commit: got %v", changed)
+	}
+}
+
+func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
+	top, _ := filepath.EvalSymlinks(t.TempDir())
+	run(t, top, "init", "-q")
+	put(t, filepath.Join(top, "with space"), "x\n")
+	s, err := Take(top)
+	if err != nil || s.Head != "" || s.Dirty["with space"] == "" {
+		t.Fatalf("initial: %+v %v", s, err)
+	}
+	run(t, top, "add", ".")
+	run(t, top, "commit", "-qm", "a")
+	run(t, top, "checkout", "-qb", "other")
+	put(t, filepath.Join(top, "with space"), "other\n")
+	run(t, top, "commit", "-qam", "b")
+	run(t, top, "checkout", "-q", "-")
+	put(t, filepath.Join(top, "with space"), "main\n")
+	run(t, top, "commit", "-qam", "c")
+	exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "other").Run()
+	if s, _ := Take(top); s.Dirty["with space"] == "" || s.Head == "" {
+		t.Fatalf("conflict not recorded: %+v", s)
 	}
 }
 

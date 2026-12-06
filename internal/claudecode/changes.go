@@ -45,6 +45,9 @@ func (h *handler) changes(s *session.State, from func(*session.Tree) *worktree.S
 	byID := map[string]*unreadChange{}
 	for _, root := range roots {
 		tree := s.Turn.Trees[root]
+		if tree.Base == nil {
+			continue // not in Git
+		}
 		changed, now, err := worktree.Since(root, from(tree))
 		if now != nil && advance {
 			tree.Last = now
@@ -56,9 +59,20 @@ func (h *handler) changes(s *session.State, from func(*session.Tree) *worktree.S
 		if err != nil {
 			continue
 		}
-		for _, path := range changed {
-			t, ok := newTarget(c, h.input.Cwd, path)
-			if !ok || t.inCorpusDir() {
+		// Git reports paths as the repository stores them, so they need
+		// none of the forms corpus.RelPaths derives for a path an agent
+		// wrote; working them out for each of many files was most of the cost.
+		prefix := ""
+		if rels := corpus.RelPaths(now.Top, root); len(rels) > 0 {
+			prefix = rels[0] + "/"
+		}
+		inv := invocationFor(h.input.Cwd, root)
+		for _, rel := range changed {
+			if !strings.HasPrefix(rel, prefix) {
+				continue
+			}
+			t := fileTarget{corpus: c, rels: []string{strings.TrimPrefix(rel, prefix)}, inv: inv}
+			if t.inCorpusDir() {
 				continue
 			}
 			markEdited(s, root)
