@@ -1,0 +1,57 @@
+id: D-5RDAWRQTQ1QM
+question: Q-WXB3X2Z42W1Q
+statement: Keep what each agent received in a context of its own, the main agent's and one per subagent ID, and forget a subagent's at SubagentStop; at the end of a turn, count a decision as read if any context received it during the turn.
+rationale: A subagent does not see what the main agent read, so its edits are gated by its own reading. A change made through a shell command cannot be traced to the context that made it, so the end of a turn asks only whether anyone working in it read the decision, and does not make the main agent read again what a subagent already read.
+force: precedent
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+options:
+- id: O1
+  text: A context per agent, and readings during the turn counted at its end
+  chosen: true
+- id: O2
+  text: Ignore subagents and hold the main agent responsible at the end of the turn
+  chosen: false
+  rejectedBecause: A subagent would edit with the edit tools without being told the decisions first.
+- id: O3
+  text: Share the main agent's state with subagents
+  chosen: false
+  rejectedBecause: What the main agent read would let a subagent that never saw it edit.
+claims:
+- id: C1
+  text: PreToolUse and PostToolUse hook input for a subagent's tool call carries agent_id, and SubagentStop input carries agent_id.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: A subagent's tool calls carry the same agent_id throughout its run, the same one its SubagentStop carries, and the parent's session_id.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Run an acceptance scenario with a subagent that reads and edits covered files, and log the hook input.
+consequences:
+  acceptedTradeoffs:
+  - A subagent's context compacted while it runs is not reset.
+reconsiderWhen:
+- text: Subagent hook events turn out to carry another session ID, or a different agent_id per call.
+  claims:
+  - C2
+relations:
+- type: refines
+  target: D-WRCDVC3FAT37
+recorded:
+  at: '2026-12-06T04:46:02Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 14931b96664bd9cde278129ba96960ea9c2eba80

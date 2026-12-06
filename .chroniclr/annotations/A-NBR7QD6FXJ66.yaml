@@ -1,0 +1,15 @@
+id: A-NBR7QD6FXJ66
+target:
+  decision: D-WRCDVC3FAT37
+text: 'Subagents are now tracked (D-5RDAWRQTQ1QM): the three hashes are kept per context, the main agent''s and one per subagent, without other change.'
+provenance:
+  source: code:internal/session/state.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:14931b9
+recorded:
+  at: '2026-12-06T04:46:13Z'
+  by: agent:claude-code
+  session: 93e0646c-38f9-4111-893b-4e1143c38935
+  baseCommit: 14931b96664bd9cde278129ba96960ea9c2eba80
