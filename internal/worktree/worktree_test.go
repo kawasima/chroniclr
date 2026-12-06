@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,8 +153,15 @@ func TestTakeBeforeTheFirstCommit(t *testing.T) {
 			put(t, filepath.Join(top, "made later"), "y\n")
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "first")
-			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "made later" {
+			changed, s, err := Since(top, s)
+			if err != nil || len(changed) != 1 || changed[0] != "made later" {
 				t.Fatalf("after the first commit: %v %v", changed, err)
+			}
+			// The throwaway index is made in the repository's object format.
+			run(t, top, "rm", "-q", "--cached", "made later")
+			put(t, filepath.Join(top, "made later"), "z\n")
+			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "made later" {
+				t.Fatalf("compared with the commit: %v %v", changed, err)
 			}
 		})
 	}
@@ -281,63 +289,210 @@ func TestRetakeKeepsTheTopItWasGiven(t *testing.T) {
 	}
 }
 
-// What Since reports is what files hold, not how Git sees them: a commit or
-// reset moves HEAD, and so what is dirty, without touching a file (#15).
+// What Since reports is what files hold, not how Git sees them: a commit,
+// a reset or an index operation moves HEAD or the index, and so what is
+// dirty, without touching a file (#15). Every case also checks that
+// observing leaves the Git directory and the index as they were.
 func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 	t.Parallel()
-	commit := func(top string) { run(t, top, "add", "-A"); run(t, top, "commit", "-qm", "c") }
+	type step = func(t *testing.T, top string)
+	at := func(top string, rel ...string) string { return filepath.Join(append([]string{top}, rel...)...) }
+	edit := func(rel, text string) step { return func(t *testing.T, top string) { put(t, at(top, rel), text) } }
+	git := func(args ...string) step { return func(t *testing.T, top string) { run(t, top, args...) } }
+	commit := func(t *testing.T, top string) { run(t, top, "add", "-A"); run(t, top, "commit", "-qm", "c") }
+	steps := func(ss ...step) step {
+		return func(t *testing.T, top string) {
+			for _, s := range ss {
+				s(t, top)
+			}
+		}
+	}
+	must := func(err error) step {
+		return func(t *testing.T, _ string) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	remove := func(rel string) step { return func(t *testing.T, top string) { must(os.Remove(at(top, rel)))(t, top) } }
+	symlink := func(target, rel string) step {
+		return func(t *testing.T, top string) {
+			if !gitBool(top, "core.symlinks", true) {
+				t.Skip("Git keeps symbolic links as files here")
+			}
+			os.Remove(at(top, rel))
+			if err := os.Symlink(target, at(top, rel)); err != nil {
+				t.Skipf("no symbolic links here: %v", err)
+			}
+		}
+	}
 	cases := []struct {
 		name           string
-		before, during func(top string)
+		config         []string // git config key value, set first
+		before, during step
 		want           []string
 	}{
-		{"an edit", nil, func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n") }, []string{"sub/a"}},
-		{"an edit committed in the same step", nil, func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) }, []string{"sub/a"}},
-		{"an observed edit committed", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n") }, commit, nil},
-		{"an observed deletion committed", func(top string) { os.Remove(filepath.Join(top, "sub", "a")) }, commit, nil},
-		{"an observed rename committed", func(top string) { os.Rename(filepath.Join(top, "sub", "a"), filepath.Join(top, "sub", "c")) }, commit, nil},
-		{"reset --soft", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) },
-			func(top string) { run(t, top, "reset", "-q", "--soft", "HEAD~1") }, nil},
-		{"reset --mixed", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) },
-			func(top string) { run(t, top, "reset", "-q", "--mixed", "HEAD~1") }, nil},
-		{"reset --mixed leaving an added file untracked", func(top string) { put(t, filepath.Join(top, "sub", "c"), "c\n"); commit(top) },
-			func(top string) { run(t, top, "reset", "-q", "--mixed", "HEAD~1") }, nil},
-		{"reset --hard", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) },
-			func(top string) { run(t, top, "reset", "-q", "--hard", "HEAD~1") }, []string{"sub/a"}},
-		{"rm --cached", nil, func(top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, nil},
-		{"staged, then restored in the working tree", nil, func(top string) {
-			put(t, filepath.Join(top, "sub", "a"), "x\n")
-			run(t, top, "add", "sub/a")
-			put(t, filepath.Join(top, "sub", "a"), "a\n")
-		}, nil},
-		{"an edit staged", nil, func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); run(t, top, "add", "sub/a") }, []string{"sub/a"}},
-		{"a new file staged, then deleted", nil, func(top string) {
-			put(t, filepath.Join(top, "sub", "n"), "n\n")
-			run(t, top, "add", "sub/n")
-			os.Remove(filepath.Join(top, "sub", "n"))
-		}, nil},
-		{"rm --cached, then changed", nil, func(top string) {
-			run(t, top, "rm", "-q", "--cached", "sub/a")
-			put(t, filepath.Join(top, "sub", "a"), "x\n")
-		}, []string{"sub/a"}},
-		{"chmod +x", nil, func(top string) { os.Chmod(filepath.Join(top, "sub", "a"), 0o755) }, []string{"sub/a"}},
-		{"a new file", nil, func(top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, []string{"sub/n"}},
+		{name: "an edit", during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
+		{name: "an edit committed in the same step", during: steps(edit("sub/a", "x\n"), commit), want: []string{"sub/a"}},
+		{name: "an observed edit committed", before: edit("sub/a", "x\n"), during: commit},
+		{name: "an observed deletion committed", before: remove("sub/a"), during: commit},
+		{name: "an observed rename committed", before: func(t *testing.T, top string) { must(os.Rename(at(top, "sub", "a"), at(top, "sub", "c")))(t, top) }, during: commit},
+		{name: "reset --soft", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
+		{name: "reset --mixed", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --mixed leaving an added file untracked", before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --hard", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--hard", "HEAD~1"), want: []string{"sub/a"}},
+		{name: "rm --cached", during: git("rm", "-q", "--cached", "sub/a")},
+		{name: "rm --cached, then changed", during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "staged, then restored in the working tree", during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
+		{name: "an edit staged", during: steps(edit("sub/a", "x\n"), git("add", "sub/a")), want: []string{"sub/a"}},
+		{name: "a new file staged, then deleted", during: steps(edit("sub/n", "n\n"), git("add", "sub/n"), remove("sub/n"))},
+		{name: "a new file", during: edit("sub/n", "n\n"), want: []string{"sub/n"}},
+		{name: "chmod +x", during: func(t *testing.T, top string) { must(os.Chmod(at(top, "sub", "a"), 0o755))(t, top) }, want: modeChange(t, "sub/a")},
+		// Review of PR #18: the throwaway index must not take how the
+		// repository keeps its index.
+		{name: "rm --cached, then changed, with core.ignoreStat", config: []string{"core.ignoreStat", "true"},
+			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "rm --cached with core.ignoreStat", config: []string{"core.ignoreStat", "true"}, during: git("rm", "-q", "--cached", "sub/a")},
+		{name: "rm --cached, then changed, with core.splitIndex", config: []string{"core.splitIndex", "true"},
+			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		// Git compares by the repository's filters: line endings a clean
+		// filter removes are no difference.
+		{name: "line endings a filter removes", config: []string{"filter.lf.clean", "tr -d '\\r'"},
+			before: steps(edit(".gitattributes", "sub/a filter=lf\n"), commit),
+			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "a\r\n"))},
+		{name: "a symbolic link changed", before: steps(symlink("a", "sub/l"), commit), during: symlink("b", "sub/l"), want: []string{"sub/l"}},
+		{name: "a symbolic link kept while HEAD moves", before: steps(symlink("a", "sub/l"), commit, edit("sub/b", "x\n"), commit),
+			during: git("reset", "-q", "--mixed", "HEAD~1")},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			top := repo(t)
+			if tc.config != nil {
+				run(t, top, "config", tc.config[0], tc.config[1])
+			}
 			if tc.before != nil {
-				tc.before(top)
+				tc.before(t, top)
 			}
 			before, err := Take(top)
 			if err != nil {
 				t.Fatal(err)
 			}
-			tc.during(top)
+			tc.during(t, top)
+			gitDir := gitState(t, top)
 			if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
 				t.Fatalf("got %v, want %v", changed, tc.want)
 			}
+			if after := gitState(t, top); after != gitDir {
+				t.Fatalf("observing changed the Git directory: %s", lineDiff(gitDir, after))
+			}
 		})
+	}
+}
+
+// modeChange is what Since reports when the mode of rel changes: nothing
+// where Git does not track the executable bit (core.fileMode false, as on
+// Windows).
+func modeChange(t *testing.T, rel string) []string {
+	if !gitBool(repo(t), "core.fileMode", true) {
+		return nil
+	}
+	return []string{rel}
+}
+
+// gitBool is the boolean setting key of the repository at top, or def
+// where it is not set.
+func gitBool(top, key string, def bool) bool {
+	out, err := exec.Command("git", "-C", top, "config", "--type=bool", key).Output()
+	if err != nil {
+		return def
+	}
+	return strings.TrimSpace(string(out)) == "true"
+}
+
+// gitState lists the files of the Git directory with their sizes and
+// modification times, and the index's bytes. A shared index's time is left
+// out: Git freshens it whenever it reads a split index, status included, so
+// that it does not expire.
+func gitState(t *testing.T, top string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(filepath.Join(top, ".git"), func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(d.Name(), "sharedindex.") {
+			fmt.Fprintf(&b, "%s %d\n", path, fi.Size())
+			return nil
+		}
+		fmt.Fprintf(&b, "%s %d %s\n", path, fi.Size(), fi.ModTime())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := os.ReadFile(filepath.Join(top, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String() + string(index)
+}
+
+// lineDiff names the lines only one of a and b has.
+func lineDiff(a, b string) string {
+	as, bs := strings.Split(a, "\n"), strings.Split(b, "\n")
+	var out []string
+	for _, l := range as {
+		if !slices.Contains(bs, l) {
+			out = append(out, "- "+l)
+		}
+	}
+	for _, l := range bs {
+		if !slices.Contains(as, l) {
+			out = append(out, "+ "+l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// Only files under the directory observed are reported, whichever way they
+// are compared.
+func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	sub := filepath.Join(top, "sub")
+	before, err := Take(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"sub/a", "other"} {
+		run(t, top, "rm", "-q", "--cached", rel)
+		put(t, filepath.Join(top, filepath.FromSlash(rel)), "x\n")
+	}
+	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"sub/a"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// Too many files to name on a command line are found in the whole tree.
+func TestDifferFromManyFiles(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	s, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(top, "sub", "a"), "x\n")
+	rels := []string{"sub/a", "sub/b"}
+	for i := 0; len(strings.Join(rels, " ")) < maxPathArgs; i++ {
+		rels = append(rels, fmt.Sprintf("absent/%04d-with-a-long-name-to-fill-the-command-line", i))
+	}
+	differ, err := s.differFrom(s.Head, rels)
+	if err != nil || !slices.Equal(differ, []string{"sub/a"}) {
+		t.Fatalf("got %v %v", differ, err)
 	}
 }

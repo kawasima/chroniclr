@@ -280,10 +280,28 @@ func (s *Snapshot) isDirty(rel string) bool {
 	return ok
 }
 
+// ownIndex keeps the repository's settings for how an index is kept away
+// from the throwaway index differFrom makes, which is not the repository's.
+// They would mark its entries as assumed unchanged (core.ignoreStat), so
+// that Git compares nothing; write shared index files into the repository
+// (core.splitIndex); or take what a file system monitor or cache says for
+// files never compared (core.fsmonitor, core.untrackedCache, index.sparse).
+// The settings that say what a file holds, such as core.fileMode,
+// core.symlinks, line endings and filters, stay the repository's: they are
+// what Git compares by.
+var ownIndex = []string{"-c", "core.ignoreStat=false", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
+	"-c", "core.untrackedCache=false", "-c", "index.sparse=false"}
+
+// maxPathArgs bounds the bytes of paths named on one command line, well
+// under the shortest limit, Windows' 32,767 characters.
+const maxPathArgs = 16 << 10
+
 // differFrom returns those of rels, relative to Top, whose file in the
 // working tree differs from what the commit from holds, as Git compares
-// them: with its filters, modes and symbolic links. Only rels are put in a
-// throwaway index of from, so Git reads only their files. A file from does
+// them: with its filters, modes and symbolic links, so a difference those
+// leave out, such as line endings a filter normalizes, is none. Only rels
+// are put in a throwaway index of from, so Git reads only their files, and
+// the repository's index and Git directory are left as they were. A file from does
 // not hold differs if it is there now. A commit that no longer exists, or
 // none at all, holds nothing.
 func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
@@ -293,7 +311,13 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	}
 	var entries strings.Builder
 	if from != "" {
-		out, err := git(s.Top, "ls-tree", "-r", "-z", "--full-tree", from)
+		// Only the files compared are listed, unless naming them would make
+		// the command line too long for some systems.
+		args := []string{"ls-tree", "-r", "-z", "--full-tree", from}
+		if n := len(strings.Join(rels, " ")); n < maxPathArgs {
+			args = append(append(args, "--"), rels...)
+		}
+		out, err := git(s.Top, args...)
 		var exit *exec.ExitError
 		switch {
 		case errors.As(err, &exit):
@@ -332,10 +356,11 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	}
 	defer os.RemoveAll(tmp)
 	index := "GIT_INDEX_FILE=" + filepath.Join(tmp, "index")
-	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), "update-index", "-z", "--index-info"); err != nil {
+	update := append(slices.Clone(ownIndex), "update-index", "-z", "--index-info")
+	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), update...); err != nil {
 		return nil, err
 	}
-	diff, err := gitWith(s.Top, []string{index}, nil, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
+	diff, err := gitWith(s.Top, []string{index}, nil, append(slices.Clone(ownIndex), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")...)
 	if err != nil {
 		return nil, err
 	}
