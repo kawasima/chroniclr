@@ -2,7 +2,8 @@
   "description": "Chroniclr: deliver design decisions when code they cover is read or edited, and ask for new decisions to be recorded. Requires the chroniclr binary on PATH.",
   "hooks": {
     "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] },
+      { "hooks": [{ "type": "command", "command": "chroniclr version -q || echo \"Chroniclr: the chroniclr command is missing from PATH or older than this plugin, so the hooks do not run the program the plugin's skill describes. Ask the person you work for to install the release of the plugin: go install github.com/kawasima/chroniclr/cmd/chroniclr@latest\"" }] }
     ],
     "UserPromptSubmit": [
       { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }

@@ -42,7 +42,7 @@ The hooks call `chroniclr` from `PATH`. Then, in Claude Code:
 /plugin install chroniclr@chroniclr
 ```
 
-The command and the plugin are one release: the plugin's skill and hook settings describe the command the hooks run. Update them together, with `go install` as above and `claude plugin marketplace update chroniclr` followed by `claude plugin update chroniclr@chroniclr`; a running session picks them up with `/reload-plugins`. Claude Code replaces an installed plugin only when its version changes, so every change to either raises the version in `plugin/.claude-plugin/plugin.json`, which the command is built with; CI checks this. When a session starts with a plugin of another release than the command, the hook says so.
+The command and the plugin are one release: the plugin's skill and hook settings describe the command the hooks run. Update them together, with `go install` as above and `claude plugin marketplace update chroniclr` followed by `claude plugin update chroniclr@chroniclr`; a running session picks them up with `/reload-plugins`. Claude Code replaces an installed plugin only when its version changes, so the version, written once in `plugin/.claude-plugin/plugin.json` and built into the command, rises with every change to what is released: the plugin and every file the command is built from, as `go list` reports them. [`scripts/release`](scripts/release/main.go) checks that, and that the version is `MAJOR.MINOR.PATCH` and never goes down, in CI for each pull request and each push to the default branch. When a session starts, the command tells the agent and you if the plugin is another release, and the plugin tells the agent if the command is missing or older than the check.
 
 In the repository you want to record decisions for:
 
@@ -103,6 +103,7 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `validate [--page N]` | Check every record and the links between them, and report conflicts, forks and cycles |
 | `render [--out dir]` | Write decisions as Markdown for people |
 | `hook` | Handle a Claude Code hook event (used by the plugin) |
+| `version [-q]` | Print the release the command was built from; with `-q`, print nothing (the plugin uses it to find a command older than itself) |
 
 IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`; each page names the command for the next one, which fails if records changed in between. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory; paths given to it are still relative to the working directory.
 

@@ -84,30 +84,33 @@ jobs:
 
   # The command and the plugin are installed separately, and Claude Code
   # replaces an installed plugin only when its version changes, so a change
-  # to either is a new release. The version is written once, in the
-  # plugin's manifest, which the command embeds (version.go).
+  # to what is released must raise the version, and two releases must never
+  # share one. scripts/release says what is released and checks the rule.
+  # A push to the default branch is checked too: two pull requests that
+  # raise the version to the same value can merge without a conflict.
   release:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: A change to the command or the plugin has a new version
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: A change to what is released has a higher version
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          EVENT: ${{ github.event_name }}
+          CANONICAL: ${{ github.event.repository.default_branch }}
+          REF: ${{ github.ref_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
         run: |
-          set -eu
-          manifest=plugin/.claude-plugin/plugin.json
-          if git diff --quiet "$BASE" HEAD -- plugin cmd internal version.go go.mod go.sum ':(exclude,glob)**/*_test.go' ':(exclude)internal/**/testdata/**'; then
-            echo "Neither the command nor the plugin changed."
-            exit 0
+          if [ "$EVENT" = pull_request ]; then
+            go run ./scripts/release "$PR_BASE"
+          elif [ "$REF" != "$CANONICAL" ]; then
+            echo "Releases are made from $CANONICAL only."
+          elif [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            echo "The branch is new; there is no earlier state to compare with."
+          else
+            go run ./scripts/release "$PUSH_BEFORE"
           fi
-          before=$(git show "$BASE:$manifest" | jq -er .version)
-          after=$(jq -er .version "$manifest")
-          if [ "$before" = "$after" ]; then
-            echo "The command or the plugin changed, but $manifest still has version $after." >&2
-            echo "Raise it, or installed plugins keep the old skill and hook settings." >&2
-            exit 1
-          fi
-          echo "Version $before -> $after."

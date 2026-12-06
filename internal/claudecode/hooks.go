@@ -67,8 +67,14 @@ func (h *handler) dispatch() (*output, error) {
 	in := h.input
 	switch in.HookEventName {
 	case "SessionStart":
+		// Whether the releases match does not depend on the records or the
+		// session's state, and a start that failed is when it matters most.
 		out, err := h.sessionStart()
-		return withRelease(out), err
+		msg := releaseNotice()
+		if err != nil && msg != "" {
+			return tell(nil, fmt.Sprintf("%s Chroniclr could not start the session either: %v.", msg, err)), nil
+		}
+		return tell(out, msg), err
 	case "UserPromptSubmit":
 		// It also arrives when a background subagent reports back: work
 		// not settled stays (session.Work).
@@ -762,28 +768,37 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 	deliveredProblems(s, c.Root, untold, shown, reached)
 }
 
-// withRelease adds to a SessionStart output, for the agent and the person,
-// that the plugin Claude Code loaded is not the release the command was
-// built from: the skill and hook settings then describe another program
-// than the one the hooks run. The plugin's directory is known only to a
-// hook the plugin runs.
-func withRelease(out *output) *output {
+// releaseNotice says that the plugin Claude Code loaded is not the release
+// the command was built from, or "" when it is or no plugin runs the hook:
+// the skill and hook settings then describe another program than the one
+// the hooks run. The plugin's directory is known only to a hook the plugin
+// runs. A command older than this check is caught by the plugin itself,
+// which runs `chroniclr version -q` at the start of a session.
+func releaseNotice() string {
 	dir := os.Getenv("CLAUDE_PLUGIN_ROOT")
 	if dir == "" {
-		return out
+		return ""
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json"))
 	plugin := chroniclr.ManifestVersion(b)
 	if plugin == chroniclr.Version() {
-		return out
+		return ""
 	}
 	if plugin == "" {
 		plugin = "of unknown version"
 	} else {
 		plugin = "version " + plugin
 	}
-	msg := fmt.Sprintf("Chroniclr: the plugin Claude Code loaded is %s, but the chroniclr command is version %s, so the skill and hook settings do not match the program the hooks run. "+
+	return fmt.Sprintf("Chroniclr: the plugin Claude Code loaded is %s, but the chroniclr command is version %s, so the skill and hook settings do not match the program the hooks run. "+
 		"Install the same release of both: update the chroniclr plugin from /plugin and run /reload-plugins, and run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`.", plugin, chroniclr.Version())
+}
+
+// tell puts msg, for the agent and the person, before what a SessionStart
+// output already says.
+func tell(out *output, msg string) *output {
+	if msg == "" {
+		return out
+	}
 	if out == nil {
 		out = addContext("SessionStart", "")
 	}

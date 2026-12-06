@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/kawasima/chroniclr"
 	"io"
 	"io/fs"
 	"os"
@@ -208,6 +209,22 @@ func runExplain(env Env, args []string) error {
 	}
 	_, err = io.WriteString(env.Stdout, text)
 	return err
+}
+
+// runVersion prints the release. With -q it prints nothing: the plugin
+// runs it at the start of a session only to learn that the command exists
+// and knows its release, which a command older than the release check
+// does not.
+func runVersion(env Env, args []string) error {
+	fl := newFlags("version", env.Stderr)
+	quiet := fl.Bool("q", false, "print nothing; succeed only if this command knows its release")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if !*quiet {
+		fmt.Fprintf(env.Stdout, "chroniclr %s\n", chroniclr.Version())
+	}
+	return nil
 }
 
 // runHook never fails: a broken hook must not stop the agent's work.
