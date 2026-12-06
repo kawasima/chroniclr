@@ -80,7 +80,7 @@ func TestReceiptInRecordTextDoesNotCount(t *testing.T) {
 func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("A sentence of a long text that keeps going. ", 400)
-	e := explanation(long, long+"\n"+strings.Repeat("x", 3*PageBudget))
+	e := explanation(long[:decision.MaxStatement], long+"\n"+strings.Repeat("x", 3*PageBudget))
 	d := e.Decision
 	d.Rationale = long
 	for i := range 40 {
@@ -98,7 +98,10 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 	if r, ok := ParseReceipt(out); !ok || r.ContentHash != e.ContentHash() {
 		t.Fatalf("summary has no valid receipt")
 	}
-	for _, name := range []string{"Decision", "Rationale", "Reconsider when", "Options", "Claims"} {
+	if !strings.Contains(out, "## Decision\n\n"+d.Statement+"\n") {
+		t.Error("the statement, which an edit requires, is not whole")
+	}
+	for _, name := range []string{"Rationale", "Reconsider when", "Options", "Claims"} {
 		if !strings.Contains(out, "## "+name+"\n") && !strings.Contains(out, "\n"+name+": left out for space") {
 			t.Errorf("summary neither shows nor names %s", name)
 		}
@@ -261,13 +264,15 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 	}
 }
 
-// Long fields do not crowd out the parts that fit: what is too long is
-// named, and the rest is shown.
+// What an edit requires, the whole statement, the force with what it asks
+// and the lifecycle, is in every summary however long the rest is; what is
+// too long is named, and the rest is shown.
 func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
 	t.Parallel()
 	// Each part alone is over the budget, and so is the number of claims.
 	huge := strings.Repeat("x", 2*SummaryBudget)
-	e := explanation(huge, huge)
+	statement := "STATEMENT-START " + strings.Repeat("y", decision.MaxStatement-len("STATEMENT-START "))
+	e := explanation(statement, huge)
 	d := e.Decision
 	d.Rationale = "RATIONALE-START " + huge
 	d.Recorded.By = "agent:" + huge
@@ -281,12 +286,12 @@ func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
 	if len(out) > SummaryBudget {
 		t.Fatalf("summary is %d bytes", len(out))
 	}
-	for _, want := range []string{"Force: required", "Status: current", "Chroniclr-Explain-Receipt"} {
+	for _, want := range []string{"## Decision\n\n" + statement + "\n", "Force: required. " + decision.ForceRequired.Meaning(), "Status: current", "Chroniclr-Explain-Receipt"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q", want)
 		}
 	}
-	for _, name := range []string{"Decision", "Rationale", "Reconsider when", "Claims"} {
+	for _, name := range []string{"Rationale", "Reconsider when", "Claims"} {
 		if !strings.Contains(out, "\n"+name+": left out for space") {
 			t.Errorf("summary does not name %s, which is too long to show", name)
 		}

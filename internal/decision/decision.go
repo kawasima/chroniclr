@@ -87,6 +87,13 @@ type Decision struct {
 	Recorded Recorded `json:"recorded" yaml:"recorded"`
 }
 
+// MaxStatement is the most bytes a current decision's statement may have.
+// The statement is what an edit requires reading, so every summary shows
+// it whole, and it must fit a summary with room to spare; what does not
+// fit in it belongs in the rationale or the context. The corpus reports a
+// longer one (corpus.Corpus.checkCurrent).
+const MaxStatement = 2 * 1024
+
 // Validate checks the rules of a single decision that its JSON Schema cannot
 // state: local IDs and the references between parts of the decision. The
 // schema in spec/decision.schema.json defines the shape and is checked first.

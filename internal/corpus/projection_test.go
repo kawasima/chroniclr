@@ -2,6 +2,7 @@ package corpus
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -237,5 +238,25 @@ func TestAScopeInTheRecordDirectoryIsAnError(t *testing.T) {
 	mustCreate(t, root, next)
 	if hasDiagnostic(Load(root).Errors(), "scope-in-corpus", "") {
 		t.Error("a replaced decision's scope is reported")
+	}
+}
+
+// A current statement too long for a summary is an error of the corpus,
+// so no new record adds one, and superseding it removes it.
+func TestAStatementTooLongForASummaryIsAnError(t *testing.T) {
+	t.Parallel()
+	root := newRoot(t)
+	long := sampleDecision("D-0000000000A1", "src/**")
+	long.Statement = strings.Repeat("s", decision.MaxStatement+1)
+	mustCreate(t, root, long)
+	if !hasDiagnostic(Load(root).Errors(), "statement-too-long", "D-0000000000A1") {
+		t.Error("a statement over the bound is not reported")
+	}
+	next := sampleDecision("D-0000000000A2", "src/**")
+	next.Statement = strings.Repeat("s", decision.MaxStatement)
+	next.Supersedes = []string{"D-0000000000A1"}
+	mustCreate(t, root, next)
+	if hasDiagnostic(Load(root).Errors(), "statement-too-long", "") {
+		t.Error("a statement at the bound, or a replaced one, is reported")
 	}
 }

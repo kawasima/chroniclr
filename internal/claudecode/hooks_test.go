@@ -396,8 +396,8 @@ func TestHookOutputIsBoundedWithLongStatements(t *testing.T) {
 	for i := range 30 {
 		id := fmt.Sprintf("D-00000000%04d", i)
 		d := newDecision(id, decision.ForcePreferred, "src/**")
-		// Each one longer than a whole notice may be.
-		d.Statement = strings.Repeat("Very long statement without a line break. ", HookBudget/40)
+		// As long as a statement may be: a few fill a notice.
+		d.Statement = strings.Repeat("Very long statement without a line break. ", HookBudget/40)[:decision.MaxStatement]
 		mustCreate(t, root, id, d)
 	}
 	o := edit(t, root, "src/A.java")
@@ -406,6 +406,36 @@ func TestHookOutputIsBoundedWithLongStatements(t *testing.T) {
 	}
 	if o, _ := read(t, root, "src/A.java"); len(o.HookSpecificOutput.AdditionalContext) > HookBudget || o.HookSpecificOutput.AdditionalContext == "" {
 		t.Fatalf("read notice of %d bytes", len(o.HookSpecificOutput.AdditionalContext))
+	}
+}
+
+// An edit is let through only once the agent has received the summary
+// that holds the decision's whole statement and force, however long the
+// rest of the decision is: the receipt stands for the text that carries
+// what the edit requires.
+func TestTheSummaryThatLiftsARefusalHoldsTheWholeStatement(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	mustCreate(t, root, "Q-0000000000Q7", &decision.Question{ID: "Q-0000000000Q7", Text: "q", Recorded: rec})
+	d := newDecision("D-0000000000N1", decision.ForceRequired, "src/long/**")
+	d.Question = "Q-0000000000Q7"
+	d.Statement = "STATEMENT " + strings.Repeat("with a condition at the end ", 80)[:decision.MaxStatement-len("STATEMENT ")]
+	// Every other part asks for more than the summary has.
+	long := strings.Repeat("A part far longer than a summary. ", render.SummaryBudget/10)
+	d.Rationale, d.Context = long, long
+	d.ReconsiderWhen = []decision.Reconsideration{{Text: long}}
+	d.Options = []decision.Option{{ID: "O1", Text: long, Chosen: true}, {ID: "O2", Text: long, RejectedBecause: long}}
+	mustCreate(t, root, d.ID, d)
+	if !denied(edit(t, root, "src/long/A.java")) {
+		t.Fatal("edit not refused before reading")
+	}
+	s := summary(t, root, d.ID)
+	if !strings.Contains(s, d.Statement) || !strings.Contains(s, decision.ForceRequired.Meaning()) {
+		t.Fatalf("the summary lacks the statement or the force:\n%s", s)
+	}
+	bash(t, root, s)
+	if denied(edit(t, root, "src/long/A.java")) {
+		t.Fatal("edit refused after the summary was received")
 	}
 }
 

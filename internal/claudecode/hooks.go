@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/kawasima/chroniclr"
 	"io"
@@ -42,8 +43,12 @@ func Handle(in io.Reader, out io.Writer) error {
 	}
 	h := &handler{input: &input}
 	result, err := h.dispatch()
-	if err != nil {
-		result = withFailure(result, input.HookEventName, err)
+	switch {
+	case errors.Is(err, session.ErrLost):
+		// The hook did its work, on a state started over and saved.
+		result, err = tell(input.HookEventName, result, "Chroniclr: "+err.Error()+"."), nil
+	case err != nil:
+		result = failed(result, input.HookEventName, err)
 	}
 	if result != nil {
 		if werr := json.NewEncoder(out).Encode(result); werr != nil {
@@ -57,26 +62,25 @@ func Handle(in io.Reader, out io.Writer) error {
 // context.
 var contextEvents = map[string]bool{"SessionStart": true, "UserPromptSubmit": true, "PreToolUse": true, "PostToolUse": true, "PostToolUseFailure": true}
 
-// withFailure tells the agent and the person that a hook could not do its
-// work. A hook never stops the agent's work, but it must not let the work
-// go on as if it had been checked: what it decided before failing, such as
-// a refusal decided before the session's state could be saved, still goes
-// out, since telling something twice is safer than not at all.
-func withFailure(out *output, event string, err error) *output {
-	msg := fmt.Sprintf("Chroniclr could not finish its %s hook: %v. Decisions covering this work may not have been applied to it; tell the person you work for.", event, err)
-	if out == nil {
-		out = &output{}
+// failed tells the agent and the person that a hook could not do its
+// work. What lifts a refusal, and what keeps the question at the end of a
+// turn from being asked again, is recorded in the session's state, which a
+// failed hook may not have saved: a refusal from it might never be lifted,
+// and a turn might never end. So a hook that failed never refuses or
+// blocks; it says what it would have asked instead, since work going on
+// unchecked must not go on unnoticed.
+func failed(out *output, event string, err error) *output {
+	if out != nil {
+		if hs := out.HookSpecificOutput; hs != nil && hs.PermissionDecision == "deny" {
+			hs.AdditionalContext = strings.TrimSpace("Chroniclr would have refused this edit until:\n\n" + hs.PermissionDecisionReason + "\n\n" + hs.AdditionalContext)
+			hs.PermissionDecision, hs.PermissionDecisionReason = "", ""
+		}
+		if out.Decision == "block" {
+			out.SystemMessage = strings.TrimSpace(out.SystemMessage + " Chroniclr would have asked before the turn ended: " + out.Reason)
+			out.Decision, out.Reason = "", ""
+		}
 	}
-	out.SystemMessage = strings.TrimSpace(out.SystemMessage + " " + msg)
-	switch {
-	case out.HookSpecificOutput != nil && out.HookSpecificOutput.PermissionDecision != "":
-		out.HookSpecificOutput.PermissionDecisionReason += "\n\n" + msg
-	case out.HookSpecificOutput != nil:
-		out.HookSpecificOutput.AdditionalContext = strings.TrimSpace(msg + "\n\n" + out.HookSpecificOutput.AdditionalContext)
-	case contextEvents[event]:
-		out.HookSpecificOutput = &specificOutput{HookEventName: event, AdditionalContext: msg}
-	}
-	return out
+	return tell(event, out, fmt.Sprintf("Chroniclr could not finish its %s hook: %v. It neither refuses nor stops work when it cannot record that, so decisions covering this work may not have been applied to it: do what it would have asked, and tell the person you work for.", event, err))
 }
 
 type handler struct {
@@ -863,9 +867,16 @@ func tell(event string, out *output, msg string) *output {
 		return out
 	}
 	if out == nil {
-		out = addContext(event, "")
+		out = &output{}
 	}
-	out.SystemMessage = msg
-	out.HookSpecificOutput.AdditionalContext = strings.TrimSpace(msg + "\n\n" + out.HookSpecificOutput.AdditionalContext)
+	out.SystemMessage = strings.TrimSpace(out.SystemMessage + " " + msg)
+	switch hs := out.HookSpecificOutput; {
+	case hs != nil && hs.PermissionDecision != "":
+		hs.PermissionDecisionReason = strings.TrimSpace(msg + "\n\n" + hs.PermissionDecisionReason)
+	case hs != nil:
+		hs.AdditionalContext = strings.TrimSpace(msg + "\n\n" + hs.AdditionalContext)
+	case contextEvents[event]:
+		out.HookSpecificOutput = &specificOutput{HookEventName: event, AdditionalContext: msg}
+	}
 	return out
 }

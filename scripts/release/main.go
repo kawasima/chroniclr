@@ -17,11 +17,8 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -121,37 +118,49 @@ func rule(root string) (*decision.Decision, error) {
 
 // ruleAt returns the rule as the commit at held it.
 func ruleAt(at string) (*decision.Decision, error) {
-	if out, err := git("ls-tree", "--name-only", at, "--", corpus.DirName); err != nil || len(out) == 0 {
+	// The corpus as committed: each file's blob as Git stores it, read
+	// without the filters and attributes an export or a checkout applies.
+	out, err := git("ls-tree", "-r", "-z", "--full-tree", at, "--", corpus.DirName)
+	if err != nil || len(out) == 0 {
 		return nil, err
 	}
-	out, err := git("archive", "--format=tar", at, "--", corpus.DirName)
+	type file struct{ mode, path string }
+	var files []file
+	var objects strings.Builder
+	for _, e := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		meta, path, _ := strings.Cut(e, "\t")
+		f := strings.Fields(meta)          // mode, type, object
+		if len(f) == 3 && f[1] == "blob" { // a submodule has no files here
+			files = append(files, file{f[0], path})
+			objects.WriteString(f[2] + "\n")
+		}
+	}
+	cmd := exec.Command("git", "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(objects.String())
+	blobs, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("git cat-file --batch: %w", err)
 	}
 	dir, err := os.MkdirTemp("", "chroniclr-release-")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dir)
-	r := tar.NewReader(bytes.NewReader(out))
-	for {
-		h, err := r.Next()
-		if err == io.EOF {
-			break
+	for _, f := range files {
+		// Each blob is "<object> blob <size>\n<content>\n".
+		head, rest, _ := strings.Cut(string(blobs), "\n")
+		var size int
+		if _, err := fmt.Sscanf(head, "%s blob %d", new(string), &size); err != nil || size+1 > len(rest) {
+			return nil, fmt.Errorf("git cat-file --batch: unexpected %q", head)
 		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Typeflag != tar.TypeReg {
-			continue
-		}
-		p := filepath.Join(dir, filepath.FromSlash(h.Name))
-		b, err := io.ReadAll(r)
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(p), 0o755)
-		}
-		if err == nil {
-			err = os.WriteFile(p, b, 0o644)
+		b := rest[:size]
+		blobs = []byte(rest[size+1:])
+		p := filepath.Join(dir, filepath.FromSlash(f.path))
+		err := os.MkdirAll(filepath.Dir(p), 0o755)
+		if err == nil && f.mode == "120000" {
+			err = os.Symlink(b, p)
+		} else if err == nil {
+			err = os.WriteFile(p, []byte(b), 0o644)
 		}
 		if err != nil {
 			return nil, err

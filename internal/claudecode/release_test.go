@@ -3,6 +3,7 @@ package claudecode
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/kawasima/chroniclr"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/session"
 )
 
 // plugin makes a plugin directory whose manifest is manifest ("": none)
@@ -59,8 +61,8 @@ func TestReleaseNotice(t *testing.T) {
 
 // A hook that fails says so to the agent and the person, and what it
 // decided before failing still goes out: the release notice of a session
-// whose state cannot be kept, and a refusal decided before the state could
-// be saved.
+// whose state cannot be kept, and what a refusal asks, as a notice, since
+// a state that cannot be saved could never lift it.
 func TestAHookThatFailsSaysSoAndKeepsWhatItDecided(t *testing.T) {
 	plugin(t, `{"version":"0.0.1"}`)
 	notADir := filepath.Join(t.TempDir(), "state")
@@ -84,8 +86,27 @@ func TestAHookThatFailsSaysSoAndKeepsWhatItDecided(t *testing.T) {
 	defer os.Chmod(state, 0o700)
 	o = failing(t, root, map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
 		"tool_input": map[string]any{"file_path": filepath.Join(root, "src/ast/Node.java")}})
-	if o.HookSpecificOutput.PermissionDecision != "deny" || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "could not finish its PreToolUse hook") {
-		t.Errorf("edit: %+v", o.HookSpecificOutput)
+	hs := o.HookSpecificOutput
+	if hs.PermissionDecision != "" || !strings.Contains(hs.AdditionalContext, "could not finish its PreToolUse hook") ||
+		!strings.Contains(hs.AdditionalContext, "would have refused this edit") || !strings.Contains(hs.AdditionalContext, "D-0000000000R1") {
+		t.Errorf("edit: %+v", hs)
+	}
+}
+
+// A hook that failed never blocks, since what would lift the block is
+// recorded in a state it may not have saved: a refusal would stand for
+// every edit, and the question at the end of a turn would keep the turn
+// from ending. It says what it would have asked.
+func TestAFailedHookNeverBlocks(t *testing.T) {
+	t.Parallel()
+	err := errors.New("disk full")
+	o := failed(&output{HookSpecificOutput: &specificOutput{HookEventName: "PreToolUse", PermissionDecision: "deny", PermissionDecisionReason: "Read D-1."}}, "PreToolUse", err)
+	if hs := o.HookSpecificOutput; hs.PermissionDecision != "" || !strings.Contains(hs.AdditionalContext, "Read D-1.") || !strings.Contains(hs.AdditionalContext, "disk full") {
+		t.Errorf("refusal: %+v", hs)
+	}
+	o = failed(&output{Decision: "block", Reason: "Record it."}, "Stop", err)
+	if o.Decision != "" || o.Reason != "" || !strings.Contains(o.SystemMessage, "Record it.") || !strings.Contains(o.SystemMessage, "disk full") {
+		t.Errorf("stop: %+v", o)
 	}
 }
 
@@ -139,5 +160,21 @@ func TestThePluginRegistersWhatTheHooksHandle(t *testing.T) {
 		if f.Hooks[ev] == nil {
 			t.Errorf("%s is handled but not registered", ev)
 		}
+	}
+}
+
+// A state that cannot be read is started over, and the hook that finds it
+// says so and does its work: a refusal from it stands, since the new state
+// is saved and can lift it.
+func TestALostStateIsToldAndTheHookStillDecides(t *testing.T) {
+	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	root := repo(t)
+	mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "src/ast/**"))
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	dir, _ := session.Dir()
+	os.WriteFile(filepath.Join(dir, sessionID(t)+".json"), []byte("{"), 0o644)
+	o := edit(t, root, "src/ast/Node.java")
+	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "started over") {
+		t.Fatalf("got %+v", o)
 	}
 }

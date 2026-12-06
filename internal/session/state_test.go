@@ -262,7 +262,7 @@ func TestAnUnreadableStateIsStartedOverAndTold(t *testing.T) {
 	dir := stateDir(t)
 	os.WriteFile(filepath.Join(dir, "s1.json"), []byte("{"), 0o644)
 	called := false
-	if err := Update("s1", false, func(*State) error { called = true; return nil }); !errors.Is(err, errLost) || !called {
+	if err := Update("s1", false, func(*State) error { called = true; return nil }); !errors.Is(err, ErrLost) || !called {
 		t.Fatalf("called=%v err=%v", called, err)
 	}
 	if err := Update("s1", false, func(*State) error { return nil }); err != nil {

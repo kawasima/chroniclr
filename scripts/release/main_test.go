@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
+	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 )
 
@@ -46,7 +50,9 @@ func TestTheRuleCoversWhatIsReleased(t *testing.T) {
 	}
 	s := []decision.Scope{d.Scope}
 	for _, p := range []string{manifest, "plugin/hooks/hooks.json", "plugin/skills/chroniclr/SKILL.md", "go.mod", "go.sum",
-		"version.go", "cmd/chroniclr/main.go", "spec/decision.schema.json", "internal/worktree/meta_windows.go", "internal/new/pkg/x.go"} {
+		"version.go", "cmd/chroniclr/main.go", "spec/decision.schema.json", "internal/worktree/meta_windows.go", "internal/new/pkg/x.go",
+		// The plugin is copied whole: what Go leaves out of a build is still in it.
+		"plugin/skills/chroniclr/testdata/example.yaml", "plugin/skills/chroniclr/examples/example_test.go"} {
 		if !released(p, s) {
 			t.Errorf("%s is not released", p)
 		}
@@ -56,5 +62,28 @@ func TestTheRuleCoversWhatIsReleased(t *testing.T) {
 		if released(p, s) {
 			t.Errorf("%s is released", p)
 		}
+	}
+}
+
+// The earlier rule is read from the commit as stored, whatever the
+// attributes say about exporting it.
+func TestTheEarlierRuleIsReadAsCommitted(t *testing.T) {
+	records, err := filepath.Abs(filepath.Join("..", "..", corpus.DirName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(filepath.Join(dir, corpus.DirName), os.DirFS(records)); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte(corpus.DirName+"/** export-ignore\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+	}
+	t.Chdir(dir)
+	if d, err := ruleAt("HEAD"); err != nil || d == nil {
+		t.Fatalf("ruleAt: %v, %v", d, err)
 	}
 }

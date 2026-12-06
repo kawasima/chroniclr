@@ -143,7 +143,7 @@ func (c *Corpus) project() {
 	c.checkDerivationCycles()
 	c.checkQuestionHierarchy()
 	c.checkClaims()
-	c.checkScopes()
+	c.checkCurrent()
 
 	sort.SliceStable(c.Diagnostics, func(i, j int) bool {
 		a, b := c.Diagnostics[i], c.Diagnostics[j]
@@ -248,13 +248,21 @@ func stronglyConnected(nodes []string, next func(string) []string) map[string]in
 	return comp
 }
 
-// checkScopes reports a current decision whose scope names files under
-// .chroniclr/, which no scope covers: the decision would never be told
-// where its author meant it to be.
-func (c *Corpus) checkScopes() {
+// checkCurrent reports what keeps a current decision from working as its
+// author meant. A scope that names files under .chroniclr/, which no scope
+// covers, is never told where it was meant to be. A statement over
+// decision.MaxStatement does not fit the summary an edit requires: the
+// summary shows it whole anyway, beyond its budget. Both are found where
+// records are read, not refused there, since a published record cannot
+// change; superseding it fixes both, and a new record cannot add either.
+func (c *Corpus) checkCurrent() {
 	for _, id := range sortedIDs(c.Decisions) {
 		if c.lifecycle[id] != Current {
 			continue
+		}
+		if n := len(c.Decisions[id].Statement); n > decision.MaxStatement {
+			c.report(SeverityError, "statement-too-long", c.RecordPath(id), []string{id}, []string{key("statement-too-long", id)},
+				"%s's statement is %d bytes, more than %d: an edit requires reading it whole; supersede it with a statement that says only what was decided, and the rest in rationale or context", id, n, decision.MaxStatement)
 		}
 		for _, p := range c.Decisions[id].Scope.Include {
 			if InCorpusDir(p) {

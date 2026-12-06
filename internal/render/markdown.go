@@ -44,8 +44,15 @@ type block struct {
 }
 
 // An entry is one item of a block: its head, which the summary shows, and
-// its detail, which only the full form has. Both end with a line break.
-type entry struct{ head, detail string }
+// its detail, which only the full form has. Both end with a line break. A
+// core entry is what an edit requires knowing of the decision: its
+// statement, its force with what that asks, and its lifecycle. The summary
+// always shows it, whatever else is long, and decision.MaxStatement keeps
+// it within the summary's budget.
+type entry struct {
+	head, detail string
+	core         bool
+}
 
 func titled(name, section string, entries ...entry) block {
 	return block{name: name, heading: "\n## " + name + "\n\n", section: section, entries: entries}
@@ -90,24 +97,38 @@ func (k block) size() int {
 }
 
 // abridge renders the block in at most room bytes: whole if it fits,
-// otherwise the heads of the entries that fit whole, in order, and a note
-// of the rest. Text is never cut: what does not fit is left out and
-// named, so a condition is never lost from the end of a sentence. If no
-// head fits, it renders the stub.
+// otherwise its core entries and the heads of the other entries that fit
+// whole, in order, and a note of the rest. Text is never cut: what does not
+// fit is left out and named, so a condition is never lost from the end of
+// a sentence. A block with no core entry and no head that fits renders the
+// stub. Core entries are shown even beyond room.
 func (k block) abridge(room int) string {
 	if k.size() <= room {
 		return k.full()
 	}
+	used := len(k.heading)
+	for _, en := range k.entries {
+		if en.core {
+			used += len(en.head)
+		}
+	}
 	var heads strings.Builder
 	shown := 0
 	for _, en := range k.entries {
-		if len(k.heading)+heads.Len()+len(en.head)+len(k.note(len(k.entries)-shown-1)) <= room {
+		fits := used+len(en.head)+len(k.note(len(k.entries)-shown-1)) <= room
+		if en.core || fits {
 			heads.WriteString(en.head)
 			shown++
+		}
+		if !en.core && fits {
+			used += len(en.head)
 		}
 	}
 	if shown == 0 {
 		return k.stub()
+	}
+	if shown == len(k.entries) && k.size() == len(k.heading)+heads.Len() {
+		return k.full() // core entries beyond room, and nothing left out
 	}
 	return k.heading + heads.String() + k.note(len(k.entries)-shown)
 }
@@ -139,8 +160,6 @@ func fair(demands []int, total int) []int {
 func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	d := e.Decision
 	var b strings.Builder
-	// The statement is the Decision block, which the budget may leave
-	// out whole, never in part.
 	fmt.Fprintf(&b, "# %s\n", d.ID)
 	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">"))
 	if len(tail) > maxTail {
@@ -148,7 +167,8 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s>`.\n", d.ID, strings.Join(Sections, "|"))
 	}
 	ks := blocks(e, inv)
-	// Every block gets at least the room of its stub. The rest is shared fairly among
+	// Every block gets at least the room of its core entries, or of its
+	// stub. The rest is shared fairly among
 	// the blocks by what each lacks to be whole. A block shown in part may
 	// use less than it was given; what it leaves is shared again, until a
 	// round shows nothing more.
@@ -157,7 +177,8 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	total := SummaryBudget - b.Len() - len(tail) - receiptRoom
 	spare := total
 	for i, k := range ks {
-		out[i] = k.abridge(len(k.stub()))
+		// Its least form, or the whole block if that is shorter.
+		out[i] = k.abridge(len(k.abridge(0)))
 		room[i] = len(out[i])
 		spare -= room[i]
 	}
@@ -233,6 +254,12 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 			add(titled(name, section, entry{head: para(s)}))
 		}
 	}
+	core := func(k block) block {
+		for i := range k.entries {
+			k.entries[i].core = true
+		}
+		return k
+	}
 
 	add(block{name: "Status", heading: "\n", section: "related", entries: statusEntries(e, inv)})
 	if q := e.Question; q != nil {
@@ -242,7 +269,7 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 		}
 		add(titled("Question "+q.ID, "context", en))
 	}
-	text("Decision", "context", d.Statement)
+	add(core(titled("Decision", "context", entry{head: para(d.Statement)})))
 	text("Rationale", "context", d.Rationale)
 	add(reconsiderBlock(d))
 	add(criteriaBlock("Criteria", d.Criteria))
@@ -331,7 +358,12 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 	if len(d.Scope.Exclude) > 0 {
 		scope += " (excluding " + strings.Join(d.Scope.Exclude, ", ") + ")"
 	}
-	ls := []string{"Force: " + string(d.Force) + ". " + d.Force.Meaning(), "Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By, "Status: " + string(e.Status.Lifecycle)}
+	// The force and the lifecycle are what an edit requires.
+	es := []entry{
+		{head: "Force: " + string(d.Force) + ". " + d.Force.Meaning() + "\n", core: true},
+		{head: "Status: " + string(e.Status.Lifecycle) + "\n", core: true},
+	}
+	ls := []string{"Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By}
 	if n := len(e.Unreadable); n > 0 {
 		ls = append(ls, incomplete(n, "this explanation", inv))
 	}
@@ -350,9 +382,8 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 	for _, dg := range e.Diagnostics {
 		ls = append(ls, diagnosticLabel(dg)+": "+dg.Message)
 	}
-	es := make([]entry, len(ls))
-	for i, l := range ls {
-		es[i] = entry{head: l + "\n"}
+	for _, l := range ls {
+		es = append(es, entry{head: l + "\n"})
 	}
 	return es
 }
