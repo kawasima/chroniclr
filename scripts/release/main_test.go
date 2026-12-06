@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/query"
+)
 
 // The rules, given the changed paths, what is released and the versions.
 func TestCheck(t *testing.T) {
@@ -53,6 +59,35 @@ func TestInputsAreWhatTheCommandIsBuiltFrom(t *testing.T) {
 	for p := range in {
 		if len(p) > 8 && p[len(p)-8:] == "_test.go" {
 			t.Errorf("test %s is counted as released", p)
+		}
+	}
+}
+
+// The required rule that covers the plugin manifest covers every file the
+// command is built from, so that an agent changing any of them is told the
+// rule first; its scope is written by hand and can fall behind the build.
+func TestEveryReleaseInputIsInTheRuleScope(t *testing.T) {
+	t.Chdir("../..")
+	in, err := inputs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := corpus.Load(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rule *decision.Decision
+	for _, m := range query.Resolve(c, manifest).Matches {
+		if m.Decision.Force == decision.ForceRequired {
+			rule = m.Decision
+		}
+	}
+	if rule == nil {
+		t.Fatalf("no required decision covers %s", manifest)
+	}
+	for p := range in {
+		if _, ok := corpus.MatchScope(rule.Scope, p); !ok {
+			t.Errorf("%s is built into the command but outside the scope of %s", p, rule.ID)
 		}
 	}
 }
