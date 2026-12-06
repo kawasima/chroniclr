@@ -86,9 +86,11 @@ jobs:
   # replaces an installed plugin only when its version changes, so a change
   # to what is released must raise the version, and two releases must never
   # share one. scripts/release says what is released and checks the rule.
-  # A push to the default branch is checked too: two pull requests that
-  # raise the version to the same value can merge without a conflict.
+  # It runs on pull requests only: the default branch requires this check
+  # on a branch up to date with it, so two pull requests cannot both merge
+  # with the same version.
   release:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,18 +101,5 @@ jobs:
           go-version-file: go.mod
       - name: A change to what is released has a higher version
         env:
-          EVENT: ${{ github.event_name }}
-          CANONICAL: ${{ github.event.repository.default_branch }}
-          REF: ${{ github.ref_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "$EVENT" = pull_request ]; then
-            go run ./scripts/release "$PR_BASE"
-          elif [ "$REF" != "$CANONICAL" ]; then
-            echo "Releases are made from $CANONICAL only."
-          elif [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
-            echo "The branch is new; there is no earlier state to compare with."
-          else
-            go run ./scripts/release "$PUSH_BEFORE"
-          fi
+        run: go run ./scripts/release "$PR_BASE"
