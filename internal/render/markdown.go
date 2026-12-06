@@ -1,7 +1,6 @@
 package render
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -77,12 +77,18 @@ func (k block) full() string {
 // directory the reader asks from. It is not the receipt's content hash,
 // which names what was recorded about the decision and decides what must
 // be read again before an edit.
+//
+// Each block is hashed as its section and its text, as fields: a section
+// is the blocks of its name, so text that would read the same
+// concatenated but falls in other sections, or across other block
+// boundaries, is another explanation.
 func shown(ks []block) string {
-	h := sha256.New()
+	fields := make([]string, 0, 2*len(ks))
 	for _, k := range ks {
-		io.WriteString(h, k.full())
+		fields = append(fields, k.section, k.full())
 	}
-	return hex.EncodeToString(h.Sum(nil)[:8])
+	sum := digest.Fields(fields...)
+	return hex.EncodeToString(sum[:8])
 }
 
 // written is the block in full, or nothing if it has no entries.

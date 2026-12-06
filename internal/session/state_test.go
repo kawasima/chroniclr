@@ -294,3 +294,15 @@ func TestARelativeStateDirectoryIsRefused(t *testing.T) {
 		t.Fatalf("got %q", d)
 	}
 }
+
+// Different diagnostics have different fingerprints, whatever their
+// fields hold: a separator inside a field does not end it.
+func TestFingerprintKeepsFieldsApart(t *testing.T) {
+	t.Parallel()
+	a := corpus.Diagnostic{Code: "c", Subjects: []string{"a\x00"}}
+	b := corpus.Diagnostic{Code: "c", Subjects: []string{"a", ""}}
+	c := corpus.Diagnostic{Code: "c", Subjects: []string{"a"}, Violations: []string{""}}
+	if Fingerprint(a) == Fingerprint(b) || Fingerprint(b) == Fingerprint(c) {
+		t.Fatal("two diagnostics have one fingerprint")
+	}
+}

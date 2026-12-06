@@ -185,7 +185,7 @@ func runExplain(env Env, args []string) error {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--of <content hash>] [--page <n>]]")
+		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--of <digest>] [--page <n>]]")
 	}
 	c, err := loadCorpus(env)
 	if err != nil {

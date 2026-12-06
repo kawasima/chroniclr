@@ -508,3 +508,33 @@ func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
 		t.Error("the rationale is not named")
 	}
 }
+
+// The digest names the blocks, not their text run together: blocks whose
+// text reads the same concatenated, but which fall in other sections or
+// across other boundaries, are another explanation, as with a claim's
+// source that ends in what reads as the context block (review of PR #19).
+func TestTheDigestKeepsTheBlocksApart(t *testing.T) {
+	t.Parallel()
+	claims := func(text string) block { return block{section: "claims", entries: []entry{{head: text}}} }
+	context := func(text string) block { return block{section: "context", entries: []entry{{head: text}}} }
+	for _, pair := range [][2][]block{
+		{{claims("ABC"), context("DEF")}, {claims("ABCDEF")}},
+		{{claims("ABC")}, {context("ABC")}},
+		{{claims("AB"), claims("C")}, {claims("A"), claims("BC")}},
+	} {
+		if shown(pair[0]) == shown(pair[1]) {
+			t.Errorf("%+v and %+v have one digest", pair[0], pair[1])
+		}
+	}
+	withSource := func(source, context string) *query.Explanation {
+		e := explanation("Keep.", context)
+		e.Decision.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact",
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: source}}}
+		return e
+	}
+	a := blocks(withSource("test:fixture", "Additional context)"), DefaultInvocation)
+	b := blocks(withSource("test:fixture)\n\n## Context\n\nAdditional context", ""), DefaultInvocation)
+	if shown(a) == shown(b) {
+		t.Error("a source that reads as the context block has the digest of the context block")
+	}
+}

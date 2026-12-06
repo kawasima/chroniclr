@@ -12,7 +12,6 @@
 package session
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,10 +21,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/filelock"
 	"github.com/kawasima/chroniclr/internal/worktree"
 )
@@ -445,15 +446,12 @@ func (s *Context) Known(id, hash string) bool {
 // violation appeared or grew (corpus.Diagnostic.Grows): a conflict among
 // different decisions is news even when it is no larger.
 func Fingerprint(d corpus.Diagnostic) string {
-	h := sha256.New()
-	for _, part := range [][]string{{d.Code}, d.Subjects, d.Violations, {d.Message}} {
-		for _, x := range part {
-			h.Write([]byte(x))
-			h.Write([]byte{0})
-		}
-		h.Write([]byte{1})
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	fields := []string{d.Code, strconv.Itoa(len(d.Subjects))}
+	fields = append(fields, d.Subjects...)
+	fields = append(fields, strconv.Itoa(len(d.Violations)))
+	fields = append(fields, d.Violations...)
+	sum := digest.Fields(append(fields, d.Message)...)
+	return hex.EncodeToString(sum[:16])
 }
 
 // Reach is how far a problem reached the agent.
