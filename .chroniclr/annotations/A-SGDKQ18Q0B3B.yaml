@@ -1,0 +1,15 @@
+id: A-SGDKQ18Q0B3B
+target:
+  decision: D-XHNM45AAP9Q1
+  claim: C1
+text: 'assertedBy human:kawasima is wrong. The comment on issue #5 this claim comes from was written by an agent, Claude Code in session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0, and posted from the maintainer''s account with gh issue comment; the account that posts a text does not make its author. The claim is the agent''s own observation of that earlier session. Its text and status are unaffected.'
+provenance:
+  source: Claude Code transcript of session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 (local, not in Git), the gh issue comment 5 call at 2026-12-06T03:02:09Z
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-06T09:11:59Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 69e2b2567b39198b06a9bac764d609944a6fb52e

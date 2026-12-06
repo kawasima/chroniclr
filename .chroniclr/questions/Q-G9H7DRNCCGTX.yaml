@@ -1,0 +1,8 @@
+id: Q-G9H7DRNCCGTX
+text: How do the command and the Claude Code plugin stay at the same release?
+background: The command is installed with go install and the plugin with Claude Code's plugin manager; the plugin's skill and hook settings describe the command the hooks run.
+recorded:
+  at: '2026-12-06T09:11:51Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 69e2b2567b39198b06a9bac764d609944a6fb52e
