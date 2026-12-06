@@ -1,0 +1,118 @@
+# Chroniclr
+
+Decision continuity for coding agents.
+
+Coding agents inherit code, but not the reasoning behind it. Every new session risks repeating an approach that was already rejected, undoing a deliberate design choice, or keeping a decision whose original assumptions no longer hold.
+
+Chroniclr records software design decisions together with the questions, options, criteria, assumptions and evidence that shaped them, and hands that context to the agent when it reads or edits code the decision covers. It is meant as a successor to Architecture Decision Records for a time when many decisions are made, and read, by agents.
+
+The goal is not to make agents obey past decisions. It is to let them understand a decision, then keep it, work around it, or revise it for a stated reason.
+
+Chroniclr is local-first and Git-native. Decisions are YAML files in your repository, reviewed in the same pull requests as the code. The engine is deterministic and calls no LLM; interpreting decisions is left to the agent that is already working on your code.
+
+## How it works
+
+A decision is recorded with the question it answers, the options that were considered, the criteria they were judged on, the arguments for and against each option, and the claims those arguments rest on. Each claim says whether it is a fact, an assumption, a requirement, a preference or an earlier decision, whether it has been verified, who asserted it, who wrote it down, and whether the text quotes, summarizes, infers from or observes its source. A decision also says what would justify revisiting it.
+
+Each decision has a scope of file globs. With the Claude Code plugin installed:
+
+- At session start the agent learns that the repository records decisions, and which required decisions cover the whole repository.
+- When the agent reads a file, it gets a one-line notice for each decision covering that file, once per decision.
+- When the agent edits a file covered by a `required` or `preferred` decision it has not read in its current context, the edit is refused with the decision IDs. The agent runs `chroniclr explain <ID>` and retries. What is enforced is knowing the decision, not obeying it. At most eight decisions must be read for one edit; further ones covering the file are named with the edit without stopping it.
+- When a turn that edited code ends, the agent is asked once whether it settled a question, replaced a decision, rejected an option or relied on an unverified assumption, and to record it if so.
+
+`chroniclr challenge <ID>` lists what a decision rests on that could be questioned: unverified or inferred claims and what depends on them, broader questions found later, the options that were turned down, the criteria and their weight at the time, and the decisions it is based on.
+
+Records are never rewritten. Replacing a decision, withdrawing it, recording that a claim turned out to be false, or noting that a question was really part of a broader one each adds a new file. What applies now is derived from those files, and the reasoning a decision had when it was made stays separate from what was learned later.
+
+## Install
+
+```sh
+go install github.com/kawasima/chroniclr/cmd/chroniclr@latest
+```
+
+The hooks call `chroniclr` from `PATH`. Then, in Claude Code:
+
+```
+/plugin marketplace add kawasima/chroniclr
+/plugin install chroniclr@chroniclr
+```
+
+In the repository you want to record decisions for:
+
+```sh
+chroniclr init
+```
+
+This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set.
+
+## Example
+
+Record the question, then the decision. IDs, timestamps and who recorded what are filled in by Chroniclr from the environment, never taken from the input.
+
+```sh
+chroniclr question record <<'JSON'
+{"text": "How should syntax tree nodes represent whether their references are resolved?"}
+JSON
+# Recorded Q-2H8M1C0Q4V7A (...)
+
+chroniclr record <<'JSON'
+{
+  "question": "Q-2H8M1C0Q4V7A",
+  "statement": "Keep separate types for pre-analysis and post-analysis nodes.",
+  "rationale": "Post-analysis code must never see an unresolved reference, and two types let the compiler enforce that.",
+  "force": "preferred",
+  "scope": {"include": ["src/ast/**"]},
+  "criteria": [{"id": "K1", "text": "Invalid states must be unrepresentable", "priority": "must"}],
+  "options": [
+    {"id": "O1", "text": "Two record types", "chosen": true},
+    {"id": "O2", "text": "One type with an analyzed flag", "chosen": false,
+     "rejectedBecause": "It was implemented and let analyzed nodes keep unresolved references."}
+  ],
+  "arguments": [{"option": "O2", "criterion": "K1", "stance": "con", "text": "The flag and the references can disagree.", "claims": ["C1"]}],
+  "claims": [{"id": "C1", "text": "The single-type version produced analyzed nodes with unresolved references.",
+              "kind": "fact", "status": "confirmed",
+              "provenance": {"source": "git:4f2a91c", "assertedBy": "human:maintainer", "extraction": "summary"}}],
+  "reconsiderWhen": [{"text": "A single type can statically guarantee both phases' invariants."}]
+}
+JSON
+```
+
+See [`spec/examples/`](spec/examples/) for complete records, including an annotation and a reframing.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `init` | Create `.chroniclr/` |
+| `question record` | Record a question (JSON on stdin) |
+| `record` | Record a decision (JSON on stdin) |
+| `supersede <ID>...` | Record a decision that replaces the given ones; several IDs merge a fork |
+| `withdraw <ID> --reason ...` | Take a decision out of effect without replacing it |
+| `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
+| `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
+| `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
+| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints one part in full: context, reconsider, arguments, claims, consequences, annotations or related |
+| `challenge <ID>` | Show what a decision rests on that could be questioned |
+| `validate [--page N]` | Check every record and the links between them, and report conflicts, forks and cycles |
+| `render [--out dir]` | Write decisions as Markdown for people |
+| `hook` | Handle a Claude Code hook event (used by the plugin) |
+
+IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`; each page names the command for the next one, which fails if records changed in between. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory; paths given to it are still relative to the working directory.
+
+A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
+
+## Limits
+
+- Hooks see the Read, Edit, Write, MultiEdit and NotebookEdit tools. Files changed through Bash (`sed`, scripts, code generators) are not checked.
+- Subagents are not covered. Hook events from subagents are ignored, so a subagent's edits are not checked.
+- The hooks guide an agent working in good faith. They are not a security boundary: an agent that can write any file in the repository can also edit `.chroniclr/`. Use review, protected branches and CI for enforcement.
+- Scopes are file globs. Symbols, endpoints and database objects cannot be targeted yet.
+
+## Specification
+
+The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). Chroniclr validates every record against these schemas when it loads or writes it, and a test checks that the Go types hold every field the schemas allow.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

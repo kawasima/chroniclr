@@ -1,0 +1,192 @@
+# Chroniclr semantics
+
+This document defines what Chroniclr records mean and how the current state is derived from them. The JSON Schemas in this directory define the shape of each record; this document defines everything a schema cannot.
+
+## Records
+
+The corpus is the `.chroniclr/` directory at the repository root. It holds five kinds of record, one YAML file each:
+
+| Kind | Directory | ID prefix | Meaning |
+| --- | --- | --- | --- |
+| Question | `questions/` | `Q-` | A problem that is decided, possibly more than once over time |
+| Decision | `decisions/` | `D-` | A snapshot of one answer to a question and of the deliberation behind it |
+| Withdrawal | `withdrawals/` | `W-` | Takes a decision out of effect without replacing it |
+| Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, or a verdict on one of its claims |
+| Reframing | `reframings/` | `R-` | A relation between two questions, typically that one is broader than the other |
+
+A file is named after the ID of the record it holds (`D-7K3F9Q2M8X4C.yaml`). An ID is its kind letter, a hyphen and 12 characters of Crockford Base32 (60 random bits). IDs carry no order and no meaning. Tools may accept any unique prefix of an ID that has at least two characters after the hyphen as input, but records always store full IDs.
+
+Criteria (`K1`), options (`O1`) and claims (`C1`) inside a decision have IDs that are unique within that decision. From outside, a claim is addressed as the pair of decision ID and claim ID. Because decisions never change, the pair is stable.
+
+## File format
+
+Records are YAML restricted to the JSON data model. The same rules apply to JSON given to the CLI as input:
+
+- one document per file
+- mapping keys are strings, and a key appears once per mapping
+- no anchors, aliases, merge keys or explicit tags
+- no fields other than those the schema defines
+
+Comments are allowed and carry no meaning. Values are interpreted by YAML 1.2 core rules; quote strings that would otherwise read as numbers or booleans. Keys match field names exactly, including case, and `null` is not a value: leave the field out instead.
+
+Writers produce the same bytes for the same record: fields in schema order, two-space indentation, no line folding, block scalars for text with line breaks.
+
+## Invariants
+
+Immutability. A tool never changes or deletes an existing record file. Every operation creates exactly one new file.
+
+Atomic creation. A record becomes visible under its final name only when it is complete, and creating a record whose file already exists fails without touching that file.
+
+Referential integrity. Every ID a record refers to names an existing record of the expected kind, and every claim, option and criterion an annotation or argument refers to exists in its decision.
+
+Deterministic projection. The derived state depends only on the contents of the records, never on file system order, file times or the time of evaluation.
+
+Explicit conflict. Contradictions are reported, never resolved implicitly. In particular, no rule prefers a record because it is newer.
+
+Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if it makes an error appear or grow (see Validation). Errors that are already there do not block records that leave them as they are or make them smaller, so an inconsistency left by a merge can be repaired one record at a time. While any record file cannot be read, nothing is written: the unreadable file might hold the competing answer or the decision the new record refers to, so the check cannot be made.
+
+The CLI upholds immutability and atomic creation. Nothing stops a person or an agent from editing the files directly; `validate`, review and CI are the safeguards there.
+
+## Decisions
+
+`statement` is what was chosen and `rationale` why, in a few sentences. Both are required, as are `scope` and `reconsiderWhen`. A `required` or `preferred` decision must name its `question`. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
+
+- `criteria` are the axes the options were judged on, with the `priority` each had at the time. A change in priorities can change the right answer even when facts and options are unchanged, which is why the weights are part of the record.
+- `options` are the answers considered. Every option states `chosen`, and exactly one is `true`. A rejected option may say why in `rejectedBecause`.
+- `arguments` are reasons for (`pro`) or against (`con`) an option, optionally with respect to a criterion, resting on claims.
+- `claims` are the statements the arguments rest on. See below.
+- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly.
+- `reconsiderWhen` states what would justify revisiting the decision, with at least one condition. It is what keeps a recorded decision revisable rather than fixed.
+- `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual.
+
+A decision answers at most one question. A decision without a question is allowed; it answers a question that was never written down.
+
+### Force
+
+`force` says how a decision binds later work inside its `scope`:
+
+| Force | Meaning | Hook behavior |
+| --- | --- | --- |
+| `required` | Must hold inside the scope. Departing from it means revisiting the decision itself, openly. | An edit in scope is refused until the agent has read the decision in its current context. |
+| `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
+| `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
+
+`precedent` is the default, so recording many small decisions does not constrain unrelated work. What hooks enforce is reading a decision, never obeying it.
+
+### Scope
+
+`scope.include` and `scope.exclude` are glob patterns over repository-relative paths with `/` separators, in doublestar syntax (`**` matches any number of directories). A path is in scope if it matches an include pattern and no exclude pattern. Files under `.chroniclr/` are never in scope.
+
+Paths are matched in their clean form, such as `src/ast/Node.java`, so a pattern with an empty, `.` or `..` segment could never match and is refused: write `src/**`, not `./src/**`, `/src/**` or `src/`. A file is matched under every name it is reached by: the path as written, the path with symbolic links resolved, and, on a case-insensitive file system, the path in the case the file system stores, so `SRC/Ast/Node.java` is in the same scopes as `src/ast/Node.java`.
+
+## Claims
+
+A claim is one statement that can be checked, confirmed or refuted on its own. A sentence that mixes an observation with a norm ("pre-analysis data may hold unresolved references; post-analysis data must not") is two claims.
+
+- `kind`: `fact`, `assumption`, `requirement`, `preference` or `decision`. Who said something and whether it is true are separate questions: a maintainer's statement of fact is a `fact` that may still be wrong, while a maintainer's ruling is a `requirement` or `decision` whose force does not depend on being true.
+- `status`: `unverified`, `confirmed` or `refuted`, as known when the decision was recorded.
+- `assumed`: the decision went ahead treating the claim as true without having verified it. Not knowing (status `unverified`) and choosing to proceed anyway (`assumed: true`) are recorded separately. An assumed claim has status `unverified` and a `verifyBy`.
+- `verifyBy`: what would settle the claim.
+- `provenance.source`: where the claim comes from, such as `code:path`, `git:<commit>`, `github:issue:123#comment-456` or a URL. It is required unless `extraction` is `inference`: a quote, a summary and an observation are of something, and the record says of what.
+- `provenance.revision`: the version of the source that was read, such as `git:<commit>`. Code, configuration and documents change, so a claim about them without a revision cannot be checked later against what the recorder saw.
+- `provenance.excerpt`: the words of the source that the claim rests on.
+- `provenance.assertedBy`: who made the claim. `provenance.recordedBy`: who wrote it into the corpus. The recorder is filled in by the tool from the environment and cannot be supplied as input.
+- `provenance.extraction`: `quote` (verbatim), `summary` (the recorder's paraphrase), `inference` (the recorder's conclusion, not stated by the source) or `observation` (read directly from code, configuration or measurement). An observation and an interpretation of it are separate claims: that `pom.xml` sets release 8 is an observation; that Java 8 compatibility is required is an inference from it.
+
+Actors are written `human`, `human:<name>`, `agent` or `agent:<name>`.
+
+## Annotations
+
+An annotation adds knowledge found after a decision was made, without changing the decision.
+
+- With `target.claim` and `status`, it is a later verdict on that claim.
+- Otherwise it is later-found context about the decision.
+
+Reasons found later are not reasons the decision had. They are shown apart from the decision's own deliberation.
+
+Verdicts are not merged and not ordered. A claim's status in the decision and every later verdict count equally: if any of them confirms the claim and any refutes it, all remain and the decision is reported as having conflicting verdicts. A claim recorded as refuted and later confirmed is such a conflict, not an update.
+
+## Lifecycle
+
+A decision's lifecycle is derived:
+
+1. `withdrawn` if any withdrawal names it;
+2. otherwise `superseded` if any decision lists it in `supersedes`;
+3. otherwise `current`.
+
+Only a supersession between decisions outside a common cycle counts. If decisions supersede each other in a cycle, none of them is superseded by another member of the cycle: they stay current and the cycle is reported as an error, so no decision disappears from what applies to the code because of it.
+
+A superseded decision stays superseded when its successor is withdrawn. Returning to an earlier answer is a new decision that says so.
+
+A decision may supersede several decisions. That is how a fork is merged: when parallel branches each supersede the same decision, the predecessor has two current successors (the current decisions reached by following supersession forward, past superseded and withdrawn ones), which `validate` reports until one decision supersedes both.
+
+Only current decisions apply to code. Superseded and withdrawn decisions remain readable as history.
+
+A refuted claim, or conflicting verdicts on a claim, produce a warning on the decision. They never change its lifecycle or its force: whether the decision still stands is for a person or an agent to judge, and to record.
+
+## Questions and reframings
+
+A question holds only the problem's identity and background. The options and criteria considered belong to each decision, because they can change between decisions on the same question, and changing a question must not change what an earlier decision meant.
+
+A question with no current decision is an open question. That is a normal state, not an error.
+
+A reframing relates `from` to `to` with `relation`: `broader` means `to` is broader than `from`, `narrower` the opposite, `related` neither. The `broader` and `narrower` reframings together form a hierarchy: the parent of a question is the broader one, whichever way the reframing was written. Ancestors and descendants follow the hierarchy transitively. `related` is never followed further: a question related to a related question is not related, and a question that is both related and an ancestor is listed as an ancestor. A cycle in the hierarchy is an error. Reframing adds structure; it changes no question and no decision, and it does not withdraw decisions on the narrower question. Recording when and why a problem was seen differently is part of the context later readers need.
+
+## Validation
+
+Loading a corpus computes the lifecycle of every decision together with a list of diagnostics. Each diagnostic has a severity, a code, the records it concerns and a message. `validate` prints them all, or one page of them with `--page`, and fails if any is an error; `resolve`, `explain`, `challenge` and the hooks show the ones that concern the decisions they show.
+
+Long output of `validate`, `resolve`, `explain --section` and `challenge` is paged. It is rebuilt from the corpus for each page, and a record added in between moves the page boundaries, so a page that is not the last names the next with `--of <digest>`, the digest of the output it was cut from; when the output no longer has that digest the command fails and says to start again from page 1, instead of skipping or repeating records.
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `unreadable` | error | The file is outside the YAML subset, fails the schema, or breaks a rule within the record, such as exactly one chosen option or an argument naming a claim the decision does not have. |
+| `missing-reference` | error | A record names a question, decision or claim that does not exist. |
+| `supersedes-cycle` | error | Decisions supersede each other in a cycle. |
+| `derivation-cycle` | error | `based_on` and `refines` form a cycle. |
+| `question-cycle` | error | The question hierarchy has a cycle. |
+| `fork` | error | A decision has more than one current successor. |
+| `competing-answers` | error | More than one current decision answers the same question. |
+| `conflict` | error | Two current decisions `conflicts_with` each other. |
+| `requirement-lapsed` | warning | A current decision `requires` one that is no longer current. |
+| `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current. |
+| `claim-refuted` | warning | A claim has been refuted. |
+| `claim-conflict` | warning | A claim has both confirming and refuting verdicts. |
+
+Each diagnostic also names the violations it consists of: the rule and the records it binds, such as competing answers to one question, a fork below one replaced decision, or one unreadable file with its content. A violation's size is the number of records the diagnostic names. Violations, not messages, decide whether a new record adds a problem, and whether an agent has already been told about one: a violation is new if it was not there before, and it grows if it names more records than before.
+
+A file that cannot be read is left out, and everything else is still loaded. A query that could depend on it says that its answer may be incomplete: `resolve` when a decision or withdrawal file cannot be read, `explain` and `challenge` when any record file cannot. A decision ID prefix is unique only if no unreadable decision file also starts with it. "No decision covers this file" is only said when every decision and withdrawal could be read.
+
+A query shows the diagnostics of every record it was built from, not only of the decision asked about: `explain` and `challenge` show a cycle among the questions around the decision's question, or a problem of a related decision.
+
+## Delivery to agents
+
+`explain` prints a summary of a decision and of everything shown with it, and `explain --section <name>` prints one section of it in full, in pages of at most 16 KiB. The sections divide everything an explanation holds:
+
+| Section | Holds |
+| --- | --- |
+| `context` | the question with its background, the statement, the rationale and the context |
+| `reconsider` | the conditions for reconsidering |
+| `arguments` | the criteria, the options and the arguments for and against them |
+| `claims` | the claims with their provenance and later verdicts |
+| `consequences` | the expected consequences and accepted trade-offs |
+| `annotations` | what was added after the decision, with provenance |
+| `related` | force, scope, lifecycle, successors, withdrawals, every diagnostic, reframings of the question and related decisions |
+
+The summary is made of parts in order of importance: how the decision stands, its question, statement, rationale, conditions for reconsidering, options, criteria, claims, consequences, annotations (newest first), related decisions and context. Each part has a share of the 8 KiB budget, which it keeps however long the other parts are, and passes on what it does not use. A part that leaves anything out says so and names its section, which has all of it. The summary ends with the receipt. `challenge` and `resolve` are paged like sections. A page that is not the last one says how to get the next.
+
+The summary ends with a receipt line:
+
+```
+Chroniclr-Explain-Receipt: D-7K3F9Q2M8X4C sha256:<content> payload=sha256:<text>
+```
+
+`sha256:<content>` covers the canonical JSON of everything `explain` shows, so a new annotation, reframing, withdrawal or successor changes it. `payload` covers the text above the receipt line, with trailing whitespace removed. The summary counts as received only if the receipt is the last line of the output and the payload hash matches the text before it, so output that was cut short, filtered, combined with other output or redirected carries no receipt. A receipt line inside a record's text is not the last line.
+
+The reading an edit requires is bounded. An edit requires the summaries of at most eight binding decisions, required ones first and then by ID, so at most 64 KiB however large the corpus or the decisions are, and an agent whose context is reset half-way can read it again and go on. Whether that fits depends on the agent and on how much of its context is already used; the bound makes it possible, not certain. Limiting what must be read does not hide what exists: further binding decisions covering the file that the agent has not been told about are named with the edit, as context that does not stop it. Refusing an edit is how the hook stops one, not how it tells things, so only two things refuse: a required summary that has not been read, and a corpus that has just become incomplete as far as the agent knows (described below). However many further decisions or unreadable files there are, they add no refusal.
+
+Every command Chroniclr tells an agent to run works as printed from the agent's working directory. The hooks find the corpus from the path of the file being read or edited, not from the working directory; when the working directory is outside that repository, the commands they suggest carry `--root <repository>`, a global option every command accepts. Paths in a suggested command are written as the command will read them, relative to the working directory (or absolute when the file is not below it), written with forward slashes on every platform, and arguments are quoted for a POSIX shell, which is what Claude Code runs commands in (Git Bash on Windows). A diagnostic message names at most ten records; the diagnostic itself keeps them all.
+
+The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR` or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once its current summary has been received; when its content changed since, the refusal says so, even if a newer one-line summary was shown in between, and the summary shows the newest annotations first. Hooks record only what their output actually contained, and keep apart what it contained in different ways: a decision or problem whose line was shown, and one that was only counted in the "and N more" of a list cut short, with the command that lists them. A counted item is known to exist, so it is not announced again before an edit, but it was not shown, so a notice that lists items, such as the one after reading a file, still lists it. Each hook's output is at most 8 KiB: notices take items in order of importance while they fit. A problem is told once per context for as long as it stands, identified by its content and its corpus: a conflict among other decisions is told even if it is no larger, the same problem in another checkout is told, and a problem that was fixed and comes back is told again. (Whether a record is accepted compares violations by size instead; see Validation.) When decision or withdrawal files cannot be read and the agent has been told of none of them, the first edit that could be affected is refused once with that news, and the next attempt goes ahead; a file that breaks while the agent already knows of others is told with the edit. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent was told. Subagents are not tracked. State not changed for 30 days is removed, each session under its own lock.
+
+A turn starts at `UserPromptSubmit`. If a turn edited a file outside `.chroniclr/`, the first `Stop` of that turn is blocked once with a request to record what was decided, and later `Stop`s in the turn pass.

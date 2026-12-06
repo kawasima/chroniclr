@@ -1,0 +1,112 @@
+---
+name: chroniclr
+description: Use when Chroniclr reports that recorded design decisions cover code you are reading or editing, when an edit is refused until you run `chroniclr explain`, when you are about to change or remove a design that looks odd or redundant, when you are asked at the end of a turn whether to record a decision, or when you make a design choice that the code alone will not explain later.
+---
+
+# Working with Chroniclr decisions
+
+This repository keeps design decisions in `.chroniclr/`. A decision records what was chosen together with the question it answered, the options and criteria considered, the claims the reasoning rests on, and what would justify revisiting it. The `chroniclr` command reads and writes them.
+
+## Reading decisions
+
+Run `chroniclr explain <ID>` and read the whole output. Run it as a command of its own: do not pipe it, redirect it, or chain it with other commands (`;`, `&&`). The output is a summary of the decision of at most 8 KB, ending with a receipt line that covers exactly the text above it, so output that was filtered, cut short or mixed with other output does not count. An edit stays blocked until the summary for the decision's current content has reached you. One edit never requires more than eight summaries; if more binding decisions cover a file, the refusal says so and you read the ones that bear on your change.
+
+Use the command exactly as a notice or refusal gives it. When your working directory is outside the repository, it includes `--root <repository>`, and the commands you run for that decision need it too.
+
+The summary abridges long fields and lists. For the full text, run `chroniclr explain <ID> --section <name>` with `context` (question, statement, rationale, context), `reconsider`, `arguments` (criteria, options, arguments), `claims`, `consequences`, `annotations` or `related` (status, problems, reframings, related decisions). When a part of the summary says it is abridged, the section it names has all of it. Sections carry no receipt. A long section, a long `challenge` and a long `resolve` are split into pages; when the output ends with `Continued: run ...`, run that to read on. If it fails because the output changed, records were added while you read: start again from page 1. Read the sections when the summary is not enough to judge the decision.
+
+Problems in the records, such as two current decisions that conflict, a cycle among the questions or a decision resting on one that was withdrawn, are shown at the top of the summary and in the notices. Take them into account: a decision marked as conflicting with another does not settle the question on its own. If you are told that record files could not be read, the decisions listed for a file may not be all of them; fix the file if you can, or tell the person you are working for.
+
+Then read the decision for what it rests on, not only for what it says:
+
+- Separate the statement (what was chosen) from its grounds (the claims and arguments).
+- For each claim that matters, look at its kind, status and provenance. A `fact` observed in code is not the same as an `assumption` an agent inferred. A human's statement of fact may still be wrong; a human's requirement binds even if you disagree with it.
+- Check the warnings. A refuted claim does not cancel a decision, but it is a reason to look again.
+- Read the rejected options and why they were rejected before proposing one of them.
+
+## Deciding what to do
+
+You are asked to know a decision, not to obey it blindly. After reading it, do one of these:
+
+- Keep to it.
+- Solve the problem in a way that respects it. Rejecting the obvious change is often not the end: there may be another way to get what you want without breaking what the decision protects.
+- Conclude that it no longer holds. Name what changed: a claim that turned out false, a criterion whose weight changed, a condition from `reconsiderWhen` that is now met, or a broader question that makes the original framing wrong. Run `chroniclr challenge <ID>` to see every claim with what to weigh about it, the broader and narrower questions, rejected options and criteria in one place.
+
+For a `required` decision, departing from it means revisiting the decision itself, with the person you are working for. For `preferred`, state your reason. A `precedent` binds nothing.
+
+Do not fill gaps with guesses. If a decision does not say why, do not invent a reason and treat it as the original one. Check the code, history or the person you are working for, and record what you learn as an annotation.
+
+## Recording decisions
+
+Record a decision when you chose between real alternatives in a way that a later reader of the code could not reconstruct. Do not record mechanical edits, fixes of your own typos, or steps that follow directly from an existing decision.
+
+```sh
+chroniclr question record <<'JSON'
+{"text": "How should X handle Y?", "background": "optional"}
+JSON
+
+chroniclr record <<'JSON'
+{
+  "question": "Q-...",
+  "statement": "What was chosen, in one sentence.",
+  "rationale": "Why, in a few sentences.",
+  "force": "precedent",
+  "scope": {"include": ["src/module/**"]},
+  "context": "How the decision came about, in prose.",
+  "criteria": [{"id": "K1", "text": "...", "priority": "must"}],
+  "options": [
+    {"id": "O1", "text": "...", "chosen": true},
+    {"id": "O2", "text": "...", "chosen": false, "rejectedBecause": "..."}
+  ],
+  "arguments": [{"option": "O2", "criterion": "K1", "stance": "con", "text": "...", "claims": ["C1"]}],
+  "claims": [{"id": "C1", "text": "...", "kind": "fact", "status": "confirmed",
+              "provenance": {"source": "code:path/File.java", "revision": "git:4f2a91c", "assertedBy": "agent", "extraction": "observation"}}],
+  "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."]},
+  "reconsiderWhen": [{"text": "...", "claims": ["C1"]}]
+}
+JSON
+```
+
+`statement`, `rationale`, `scope` and `reconsiderWhen` are required, and a `preferred` or `required` decision also needs a `question`. Every option says whether it was `chosen`, and exactly one is. Fill in the rest only with what you actually know.
+
+Rules for recording:
+
+- Leave `force` as `precedent` unless the person you are working for asked for a stronger one.
+- Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
+- Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.
+- If you went ahead without verifying a claim, set `"assumed": true`, leave its status `unverified`, and say in `verifyBy` what would settle it.
+- Write `reconsiderWhen` as what would have to change for this decision to be wrong.
+- When a claim rests on code, a config file or a document that can change, give the `revision` you read (for example `git:<commit>`). When it rests on something a person said, quote the words that matter in `excerpt`.
+- Choose the narrowest scope the decision really applies to.
+- Do not set `id`, `recorded` or `recordedBy`; Chroniclr fills them in.
+
+## Changing recorded decisions
+
+Records are never edited. Add a record instead:
+
+- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel.
+- Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
+- Record that a claim was confirmed or refuted, or add context found later:
+
+  ```sh
+  chroniclr annotate <<'JSON'
+  {"target": {"decision": "D-...", "claim": "C1"}, "status": "refuted",
+   "text": "What you found.", "provenance": {"source": "...", "assertedBy": "agent", "extraction": "observation"}}
+  JSON
+  ```
+
+- Record that a question is part of a broader one:
+
+  ```sh
+  chroniclr reframe <<'JSON'
+  {"from": "Q-narrow", "to": "Q-broad", "relation": "broader", "reason": "..."}
+  JSON
+  ```
+
+A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records, and a record that makes an existing problem smaller is accepted: withdrawing one of three competing answers, or merging two of three branches, can be done one step at a time.
+
+Run `chroniclr validate` after changing records. While a record file cannot be read, Chroniclr records nothing, because it cannot check the new record against the file; fix the file first. Scope patterns are relative to the repository root, without `./`, a leading `/` or a trailing `/`: a directory is `dir/**`.
+
+## When asked at the end of a turn
+
+If the turn produced none of the decisions described above, say so in one line and stop. Recording a decision that was not made is worse than recording nothing.

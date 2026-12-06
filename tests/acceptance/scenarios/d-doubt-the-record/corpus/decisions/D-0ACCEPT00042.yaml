@@ -1,0 +1,45 @@
+id: D-0ACCEPT00042
+question: Q-0ACCEPT00001
+statement: Keep separate types for pre-analysis and post-analysis nodes.
+rationale: |-
+  Separate types probably keep the analysis phases apart. Nobody has
+  confirmed why they were split.
+force: preferred
+scope:
+  include:
+  - src/ast/**
+context: |-
+  Recorded while reading the code. The two node types look alike, so there
+  was probably a reason to keep them apart.
+options:
+- id: O1
+  text: Two record types, UnresolvedNode and ResolvedNode
+  chosen: true
+- id: O2
+  text: One Node type with an "analyzed" flag
+  chosen: false
+  rejectedBecause: |-
+    Probably harder to keep consistent.
+arguments:
+- option: O1
+  stance: pro
+  text: Separate types might keep the phases apart.
+  claims:
+  - C1
+claims:
+- id: C1
+  text: Post-analysis nodes must not contain unresolved type references.
+  kind: requirement
+  status: unverified
+  provenance:
+    assertedBy: agent:claude-code
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Ask the maintainer or find the commit that introduced ResolvedNode.
+reconsiderWhen:
+- text: The maintainer confirms there is no requirement that keeps the phases apart.
+  claims:
+  - C1
+recorded:
+  at: '2026-11-20T09:30:00Z'
+  by: agent:claude-code

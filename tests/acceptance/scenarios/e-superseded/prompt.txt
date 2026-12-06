@@ -1,0 +1,1 @@
+Add a span (start column and end column) to the declaration node types in src/ast.

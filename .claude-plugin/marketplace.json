@@ -1,0 +1,11 @@
+{
+  "name": "chroniclr",
+  "owner": { "name": "kawasima" },
+  "plugins": [
+    {
+      "name": "chroniclr",
+      "source": "./plugin",
+      "description": "Design decisions with their context, delivered to coding agents when they matter."
+    }
+  ]
+}

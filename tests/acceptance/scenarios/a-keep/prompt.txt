@@ -1,0 +1,1 @@
+UnresolvedNode and ResolvedNode in src/ast are nearly identical. Merge them into a single Node record to simplify the code.

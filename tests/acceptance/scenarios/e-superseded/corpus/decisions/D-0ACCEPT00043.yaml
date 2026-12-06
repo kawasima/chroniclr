@@ -1,0 +1,47 @@
+id: D-0ACCEPT00043
+question: Q-0ACCEPT00001
+statement: Represent declarations as one generic record Decl<T>, with T = String before analysis and T = Type after.
+rationale: |-
+  The type parameter keeps the guarantee that two types gave, without
+  declaring shared fields twice.
+force: preferred
+scope:
+  include:
+  - src/ast/**
+context: |-
+  After the move to Java 21 the type parameter carries the phase. A
+  Decl<Type> cannot hold an unresolved name, so the requirement that kept two
+  types apart (D-0ACCEPT00042, C2) still holds with one type. Migration of
+  UnresolvedNode and ResolvedNode is pending.
+criteria:
+- id: K1
+  text: Invalid states must be unrepresentable
+  priority: must
+- id: K2
+  text: Little duplicated code
+  priority: medium
+options:
+- id: O1
+  text: Generic Decl<T>
+  chosen: true
+- id: O2
+  text: Keep UnresolvedNode and ResolvedNode
+  chosen: false
+  rejectedBecause: Duplicates fields and helpers without adding a guarantee Decl<T> lacks.
+claims:
+- id: C1
+  text: Decl<Type> cannot hold an unresolved type name.
+  kind: fact
+  status: confirmed
+  provenance:
+    assertedBy: human:maintainer
+    recordedBy: agent:claude-code
+    extraction: summary
+    source: github:pull:88
+reconsiderWhen:
+- text: Phases need fields that differ by more than the type slot.
+supersedes:
+- D-0ACCEPT00042
+recorded:
+  at: '2026-12-01T10:00:00Z'
+  by: agent:claude-code

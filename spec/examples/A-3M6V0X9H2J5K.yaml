@@ -1,0 +1,14 @@
+id: A-3M6V0X9H2J5K
+target:
+  decision: D-7K3F9Q2M8X4C
+  claim: C2
+status: confirmed
+text: The code generator dereferences resolved types without checks, so the requirement still holds.
+provenance:
+  source: code:src/codegen/Emitter.java
+  assertedBy: agent:claude-code
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-03T14:00:00Z'
+  by: agent:claude-code

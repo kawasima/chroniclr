@@ -1,0 +1,196 @@
+package session
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kawasima/chroniclr/internal/corpus"
+)
+
+func stateDir(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	t.Setenv("CHRONICLR_STATE_DIR", d)
+	return d
+}
+
+func load(t *testing.T, sid string) *State {
+	t.Helper()
+	var got *State
+	if err := Update(sid, true, func(s *State) error { got = s; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestExplainedIsTiedToContent(t *testing.T) {
+	stateDir(t)
+	Update("s1", true, func(s *State) error {
+		s.Receive("D-1", "h1")
+		s.Notify("D-1", "h1") // must not lower what was received
+		return nil
+	})
+	s := load(t, "s1")
+	if !s.Explained("D-1", "h1") || s.Explained("D-1", "h2") {
+		t.Fatal("explained state does not follow the content hash")
+	}
+	Update("s1", true, func(s *State) error { s.NextEpoch(); return nil })
+	if s := load(t, "s1"); s.Notified("D-1", "h1") || s.Epoch != 1 {
+		t.Fatal("epoch reset did not forget deliveries")
+	}
+	if s := load(t, "s2"); len(s.Decisions) != 0 {
+		t.Fatal("sessions share state")
+	}
+}
+
+// Review P1-2 (second round): a new problem in a corpus is told even after
+// another one was, and a grown one is told again.
+// Being told is about content: a problem is told once per corpus and
+// context, a different one is told even if it is no larger, and one that
+// was fixed and came back is told again.
+func TestProblemsAreToldByContent(t *testing.T) {
+	s := &State{Decisions: map[string]Seen{}}
+	tell := func(root string, ds ...corpus.Diagnostic) int {
+		s.Forget(root, ds)
+		got := s.Unshown(root, ds)
+		for _, d := range got {
+			s.Reached(root, d, Shown)
+		}
+		return len(got)
+	}
+	ab := corpus.Diagnostic{Code: "competing-answers", Subjects: []string{"D1", "D2"}, Violations: []string{"competing-answers Q1"}, Message: "D1, D2 compete"}
+	ac := corpus.Diagnostic{Code: "competing-answers", Subjects: []string{"D1", "D3"}, Violations: []string{"competing-answers Q1"}, Message: "D1, D3 compete"}
+	steps := []struct {
+		root string
+		ds   []corpus.Diagnostic
+		want int
+	}{
+		{"/r", []corpus.Diagnostic{ab}, 1},
+		{"/r", []corpus.Diagnostic{ab}, 0},        // told once
+		{"/r", []corpus.Diagnostic{ac}, 1},        // other decisions, same size
+		{"/worktree", []corpus.Diagnostic{ac}, 1}, // another checkout
+		{"/r", nil, 0},                     // fixed
+		{"/r", []corpus.Diagnostic{ac}, 1}, // and back
+	}
+	for i, st := range steps {
+		if got := tell(st.root, st.ds...); got != st.want {
+			t.Fatalf("step %d: told %d, want %d", i, got, st.want)
+		}
+	}
+	if got := s.Unshown("/r", []corpus.Diagnostic{ab}); len(got) != 1 {
+		t.Fatal("Unshown marked something")
+	}
+	s.NextEpoch()
+	if got := s.Unshown("/r", []corpus.Diagnostic{ac}); len(got) != 1 {
+		t.Fatal("problem not told again after a context reset")
+	}
+}
+
+// Review 4: being counted in a list cut short is not being shown, and
+// neither lowers the other.
+func TestCountedIsNotShown(t *testing.T) {
+	s := &State{Decisions: map[string]Seen{}}
+	s.Count("D-1", "h1")
+	if !s.Known("D-1", "h1") || s.Notified("D-1", "h1") || s.Known("D-1", "h2") {
+		t.Fatal("counted decision")
+	}
+	s.Notify("D-1", "h1")
+	s.Count("D-1", "h1")
+	if !s.Notified("D-1", "h1") {
+		t.Fatal("counting lowered a shown decision")
+	}
+	d := corpus.Diagnostic{Code: "unreadable", Message: "x"}
+	s.Reached("/r", d, Counted)
+	if len(s.Unknown("/r", []corpus.Diagnostic{d})) != 0 || len(s.Unshown("/r", []corpus.Diagnostic{d})) != 1 {
+		t.Fatal("counted problem")
+	}
+	s.Reached("/r", d, Shown)
+	s.Reached("/r", d, Counted)
+	if len(s.Unshown("/r", []corpus.Diagnostic{d})) != 0 {
+		t.Fatal("counting lowered a shown problem")
+	}
+}
+
+// Review P2-5 (second round): pruning never takes a session's lock from
+// under a hook that uses it, and spares a session that becomes active while
+// it waits.
+func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
+	dir := stateDir(t)
+	for _, sid := range []string{"idle", "busy"} {
+		Update(sid, true, func(s *State) error { return nil })
+		old := time.Now().Add(-48 * time.Hour)
+		os.Chtimes(filepath.Join(dir, sid+".json"), old, old)
+		// Taking a lock does not touch its file, so a long-lived
+		// session's lock file looks old.
+		os.Chtimes(filepath.Join(dir, sid+".lock"), old, old)
+	}
+	entered := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		Update("busy", true, func(s *State) error {
+			close(entered)
+			time.Sleep(100 * time.Millisecond) // Prune runs meanwhile
+			s.Turn.Edited = true
+			return nil
+		})
+		close(done)
+	}()
+	<-entered
+	Prune(24 * time.Hour)
+	<-done
+	if _, err := os.Stat(filepath.Join(dir, "idle.json")); err == nil {
+		t.Error("idle session kept")
+	}
+	if !load(t, "busy").Turn.Edited {
+		t.Error("an active session was pruned")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "busy.lock")); err != nil {
+		t.Error("the lock file of an active session was removed")
+	}
+}
+
+func TestUpdateWithoutCreateLeavesUnknownSessionsAlone(t *testing.T) {
+	dir := stateDir(t)
+	called := false
+	if err := Update("s1", false, func(*State) error { called = true; return nil }); err != nil || called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("files created: %v", entries)
+	}
+}
+
+func TestConcurrentUpdatesAreNotLost(t *testing.T) {
+	stateDir(t)
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := Update("s1", true, func(s *State) error {
+				s.Notify(fmt.Sprintf("D-%d", i), "h")
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(load(t, "s1").Decisions); n != 40 {
+		t.Fatalf("lost updates: %d of 40", n)
+	}
+}
+
+func TestRejectsUnsafeSessionID(t *testing.T) {
+	dir := stateDir(t)
+	if err := Update("../evil", true, func(*State) error { return nil }); err == nil {
+		t.Fatal("accepted path traversal in session id")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil.json")); err == nil {
+		t.Fatal("wrote outside the state directory")
+	}
+}

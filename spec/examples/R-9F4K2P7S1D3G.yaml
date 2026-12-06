@@ -1,0 +1,10 @@
+id: R-9F4K2P7S1D3G
+from: Q-2H8M1C0Q4V7A
+to: Q-5R1T8W3N6B0E
+relation: broader
+reason: |-
+  Whether references are resolved is one of several guarantees that differ
+  between phases. Deciding it alone hid the general question.
+recorded:
+  at: '2026-12-02T10:05:00Z'
+  by: human:maintainer

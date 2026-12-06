@@ -1,0 +1,1 @@
+Analyzer throws on the first unknown type. Decide whether it should keep doing that or collect every error as a diagnostic, and implement your choice.

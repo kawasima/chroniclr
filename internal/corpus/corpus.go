@@ -1,0 +1,266 @@
+// Package corpus loads and stores the decision corpus kept under .chroniclr/.
+package corpus
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/kawasima/chroniclr/internal/decision"
+)
+
+// DirName is the corpus directory at the repository root.
+const DirName = ".chroniclr"
+
+// ErrNoCorpus is returned when no .chroniclr directory is found.
+var ErrNoCorpus = errors.New("no .chroniclr directory found; run `chroniclr init`")
+
+var kindDirs = map[decision.Kind]string{
+	decision.KindQuestion:   "questions",
+	decision.KindDecision:   "decisions",
+	decision.KindReframing:  "reframings",
+	decision.KindWithdrawal: "withdrawals",
+	decision.KindAnnotation: "annotations",
+}
+
+// KindDir returns the directory (relative to the corpus dir) that holds records of kind k.
+func KindDir(k decision.Kind) string { return kindDirs[k] }
+
+// Corpus is the in-memory view of every record in .chroniclr/.
+type Corpus struct {
+	// Root is the repository root (the directory containing .chroniclr).
+	Root        string
+	Questions   map[string]*decision.Question
+	Decisions   map[string]*decision.Decision
+	Withdrawals map[string]*decision.Withdrawal
+	Annotations map[string]*decision.Annotation
+	Reframings  map[string]*decision.Reframing
+	// Diagnostics lists every problem found while loading and checking the
+	// corpus, including files that could not be read. Loading continues past
+	// unreadable files; they are left out of the corpus.
+	Diagnostics []Diagnostic
+
+	loadProblems  []Diagnostic
+	lifecycle     map[string]string
+	supersededBy  map[string][]string
+	withdrawnBy   map[string][]string
+	annotationsOf map[string][]string
+	// answersOf and reframingsOf index decisions and reframings by
+	// question, so per-question lookups do not scan the corpus.
+	answersOf    map[string][]string
+	reframingsOf map[string][]string
+	// successors memoizes CurrentSuccessors.
+	successors map[string][]string
+	// diagnosticsOf indexes Diagnostics by subject.
+	diagnosticsOf map[string][]int
+}
+
+// FindRoot walks up from start to the nearest directory containing .chroniclr.
+func FindRoot(start string) (string, error) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", err
+	}
+	for {
+		if fi, err := os.Stat(filepath.Join(dir, DirName)); err == nil && fi.IsDir() {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", ErrNoCorpus
+		}
+		dir = parent
+	}
+}
+
+// Load reads every record under root/.chroniclr. A broken file becomes a
+// Problem and does not stop the rest from loading. The result does not depend
+// on the order the filesystem lists files in.
+func Load(root string) (*Corpus, error) {
+	c := &Corpus{
+		Root:        root,
+		Questions:   map[string]*decision.Question{},
+		Decisions:   map[string]*decision.Decision{},
+		Withdrawals: map[string]*decision.Withdrawal{},
+		Annotations: map[string]*decision.Annotation{},
+		Reframings:  map[string]*decision.Reframing{},
+	}
+	for _, err := range []error{
+		loadKind(c, decision.KindQuestion, c.Questions),
+		loadKind(c, decision.KindDecision, c.Decisions),
+		loadKind(c, decision.KindWithdrawal, c.Withdrawals),
+		loadKind(c, decision.KindAnnotation, c.Annotations),
+		loadKind(c, decision.KindReframing, c.Reframings),
+	} {
+		if err != nil {
+			return nil, err
+		}
+	}
+	c.project()
+	return c, nil
+}
+
+// loadKind reads every file of kind k into into, keyed by ID.
+func loadKind[T any, PT interface {
+	*T
+	Record
+}](c *Corpus, k decision.Kind, into map[string]PT) error {
+	paths, err := recordFiles(filepath.Join(c.Root, DirName, KindDir(k)))
+	if err != nil {
+		return err
+	}
+	type result struct {
+		path string
+		rec  PT
+		sum  string
+		err  error
+	}
+	results := make([]result, len(paths))
+	// Opening files dominates load time on some systems (it is a system
+	// call per file, slowed further by file system security agents), so
+	// files are read in parallel. Results are kept in path order, so the
+	// outcome does not depend on scheduling.
+	workers := min(len(paths), 2*runtime.GOMAXPROCS(0), 32)
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				p := paths[i]
+				v := PT(new(T))
+				sum, err := readRecord(p, k, v)
+				if err == nil {
+					err = checkFileID(p, idOf(v))
+				}
+				results[i] = result{p, v, sum, err}
+			}
+		}()
+	}
+	for i := range paths {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	for _, r := range results {
+		if r.err != nil {
+			rel := filepath.ToSlash(filepath.Join(DirName, KindDir(k), filepath.Base(r.path)))
+			c.loadProblems = append(c.loadProblems, Diagnostic{Severity: SeverityError, Code: "unreadable", Path: r.path,
+				Subjects: []string{strings.TrimSuffix(filepath.Base(r.path), ".yaml")},
+				// The content is part of the violation: a file broken in a
+				// new way is a new problem.
+				Violations: []string{key("unreadable", rel, r.sum)},
+				Message:    fmt.Sprintf("%s could not be read: %v", rel, r.err),
+				kind:       k, cause: r.err})
+			continue
+		}
+		into[idOf(r.rec)] = r.rec
+	}
+	return nil
+}
+
+func idOf(v any) string {
+	switch r := v.(type) {
+	case *decision.Decision:
+		return r.ID
+	case *decision.Question:
+		return r.ID
+	case *decision.Withdrawal:
+		return r.ID
+	case *decision.Annotation:
+		return r.ID
+	case *decision.Reframing:
+		return r.ID
+	}
+	panic(fmt.Sprintf("unknown record type %T", v))
+}
+
+func recordFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".yaml") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		out = append(out, filepath.Join(dir, e.Name()))
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// readRecord decodes the record at path into v and returns a hash of the
+// file's content.
+func readRecord(path string, k decision.Kind, v Record) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	h := hex.EncodeToString(sum[:8])
+	g, err := ParseYAML(data)
+	if err != nil {
+		return h, err
+	}
+	return h, DecodeRecord(k, g, v)
+}
+
+func checkFileID(path, id string) error {
+	if want := strings.TrimSuffix(filepath.Base(path), ".yaml"); want != id {
+		return fmt.Errorf("id %q does not match file name %q", id, want)
+	}
+	return nil
+}
+
+// Lookup resolves a full ID or a unique prefix of one.
+func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
+	ref = strings.ToUpper(strings.TrimSpace(ref))
+	if !strings.HasPrefix(ref, "D-") || len(ref) < 4 {
+		return nil, fmt.Errorf("decision id %q is too short; give at least two characters after D-", ref)
+	}
+	if d, ok := c.Decisions[ref]; ok {
+		return d, nil
+	}
+	var found []*decision.Decision
+	for id, d := range c.Decisions {
+		if strings.HasPrefix(id, ref) {
+			found = append(found, d)
+		}
+	}
+	// A decision that could not be read is still a decision the prefix may
+	// name: not found and could not be read are different answers, and a
+	// prefix is only unique if it is unique among both.
+	var unreadable []Diagnostic
+	for _, d := range c.Unreadable(decision.KindDecision) {
+		if strings.HasPrefix(d.Subjects[0], ref) {
+			unreadable = append(unreadable, d)
+		}
+	}
+	switch {
+	case len(found) == 1 && len(unreadable) == 0:
+		return found[0], nil
+	case len(found) == 0 && len(unreadable) == 1:
+		d := unreadable[0]
+		return nil, fmt.Errorf("decision %s exists but could not be read: %w", d.Subjects[0], d.cause)
+	case len(found) == 0:
+		return nil, fmt.Errorf("decision %s not found", ref)
+	case len(unreadable) > 0:
+		return nil, fmt.Errorf("decision prefix %s is ambiguous (%d matches, %d of them could not be read)", ref, len(found)+len(unreadable), len(unreadable))
+	default:
+		return nil, fmt.Errorf("decision prefix %s is ambiguous (%d matches)", ref, len(found))
+	}
+}

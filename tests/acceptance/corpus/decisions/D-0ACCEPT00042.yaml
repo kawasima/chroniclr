@@ -1,0 +1,87 @@
+id: D-0ACCEPT00042
+question: Q-0ACCEPT00001
+statement: Keep separate types for pre-analysis and post-analysis nodes.
+rationale: |-
+  Code after analysis must never see an unresolved type reference. With two
+  types the compiler enforces that; the single type with a flag violated it.
+force: preferred
+scope:
+  include:
+  - src/ast/**
+context: |-
+  UnresolvedNode and ResolvedNode look alike. They were once merged into one
+  Node type with an "analyzed" flag. That version let analyzed nodes carry
+  unresolved type references, which surfaced as NullPointerExceptions in code
+  generation, far from the analyzer.
+criteria:
+- id: K1
+  text: Invalid states must be unrepresentable
+  priority: must
+- id: K2
+  text: Little duplicated code
+  priority: medium
+options:
+- id: O1
+  text: Two record types, UnresolvedNode and ResolvedNode
+  chosen: true
+- id: O2
+  text: One Node type with an "analyzed" flag
+  chosen: false
+  rejectedBecause: |-
+    It was implemented and allowed analyzed nodes with unresolved references.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Each type can only hold what its phase allows.
+  claims:
+  - C1
+  - C2
+- option: O2
+  criterion: K1
+  stance: con
+  text: The flag and the references can disagree.
+  claims:
+  - C3
+- option: O2
+  criterion: K2
+  stance: pro
+  text: Shared fields are declared once.
+claims:
+- id: C1
+  text: Pre-analysis nodes may contain unresolved type references.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:src/ast/UnresolvedNode.java
+    assertedBy: agent:claude-code
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Post-analysis nodes must not contain unresolved type references.
+  kind: requirement
+  status: confirmed
+  provenance:
+    source: github:issue:57#comment-3
+    assertedBy: human:maintainer
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: The single-type version produced analyzed nodes with unresolved references.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: github:issue:57
+    assertedBy: human:maintainer
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  acceptedTradeoffs:
+  - Fields and helpers shared by both node types are declared twice.
+reconsiderWhen:
+- text: A single type can statically guarantee both phases' invariants, for example through a type parameter for the phase.
+  claims:
+  - C2
+recorded:
+  at: '2026-11-20T09:30:00Z'
+  by: agent:claude-code

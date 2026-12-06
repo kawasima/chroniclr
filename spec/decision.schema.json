@@ -1,0 +1,436 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/decision.schema.json",
+  "title": "Chroniclr decision",
+  "description": "An immutable snapshot of an answer to a question and the deliberation behind it. Stored as .chroniclr/decisions/<id>.yaml. Every decision states why it was chosen and what would justify revisiting it; a decision that binds later work (required or preferred) also names the question it answers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "statement",
+    "rationale",
+    "force",
+    "scope",
+    "reconsiderWhen",
+    "recorded"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/decisionId"
+    },
+    "question": {
+      "type": "string",
+      "pattern": "^Q-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "statement": {
+      "$ref": "#/$defs/text"
+    },
+    "rationale": {
+      "$ref": "#/$defs/text",
+      "description": "Why the chosen answer was chosen, in prose. Arguments and claims may give the reasoning in structure as well."
+    },
+    "force": {
+      "enum": [
+        "required",
+        "preferred",
+        "precedent"
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "include"
+      ],
+      "properties": {
+        "include": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/glob"
+          }
+        },
+        "exclude": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/glob"
+          }
+        }
+      }
+    },
+    "context": {
+      "type": "string"
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^K[0-9]+$"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "priority": {
+            "enum": [
+              "must",
+              "high",
+              "medium",
+              "low"
+            ]
+          }
+        }
+      }
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "text",
+          "chosen"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^O[0-9]+$"
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "chosen": {
+            "type": "boolean"
+          },
+          "rejectedBecause": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "arguments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "option",
+          "stance",
+          "text"
+        ],
+        "properties": {
+          "option": {
+            "type": "string",
+            "pattern": "^O[0-9]+$"
+          },
+          "criterion": {
+            "type": "string",
+            "pattern": "^K[0-9]+$"
+          },
+          "stance": {
+            "enum": [
+              "pro",
+              "con"
+            ]
+          },
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^C[0-9]+$"
+            }
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/claim"
+      }
+    },
+    "consequences": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "acceptedTradeoffs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "reconsiderWhen": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "$ref": "#/$defs/text"
+          },
+          "claims": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^C[0-9]+$"
+            }
+          }
+        }
+      },
+      "minItems": 1,
+      "description": "What would have to change for this decision to be wrong. At least one condition is required: a decision that cannot say when it should be revisited cannot be revised deliberately."
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "target"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "based_on",
+              "refines",
+              "requires",
+              "conflicts_with"
+            ]
+          },
+          "target": {
+            "$ref": "#/$defs/decisionId"
+          }
+        }
+      }
+    },
+    "supersedes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/decisionId"
+      }
+    },
+    "recorded": {
+      "$ref": "#/$defs/recorded"
+    }
+  },
+  "$defs": {
+    "decisionId": {
+      "type": "string",
+      "pattern": "^D-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "glob": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "(^|/)(\\.{1,2})?(/|$)"
+      },
+      "description": "Matched against clean repository-relative paths, so it has no empty, \".\" or \"..\" segment; a directory is written \"dir/**\"."
+    },
+    "actor": {
+      "type": "string",
+      "pattern": "^(human|agent)(:.+)?$"
+    },
+    "recorded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "by"
+      ],
+      "properties": {
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "by": {
+          "$ref": "#/$defs/actor"
+        },
+        "session": {
+          "type": "string"
+        },
+        "baseCommit": {
+          "type": "string"
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "kind",
+        "status",
+        "provenance"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^C[0-9]+$"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "assumption",
+            "requirement",
+            "preference",
+            "decision"
+          ]
+        },
+        "status": {
+          "enum": [
+            "unverified",
+            "confirmed",
+            "refuted"
+          ]
+        },
+        "assumed": {
+          "type": "boolean"
+        },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
+        "verifyBy": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "allOf": [
+        {
+          "description": "A claim the decision went ahead on without verifying it is unverified by definition, and says what would settle it.",
+          "if": {
+            "properties": {
+              "assumed": {
+                "const": true
+              }
+            },
+            "required": [
+              "assumed"
+            ]
+          },
+          "then": {
+            "properties": {
+              "status": {
+                "const": "unverified"
+              }
+            },
+            "required": [
+              "verifyBy"
+            ]
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assertedBy",
+        "recordedBy",
+        "extraction"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/text",
+          "description": "Where the claim comes from. Required unless extraction is inference: a quote, a summary or an observation is of something, and the record must say of what."
+        },
+        "assertedBy": {
+          "$ref": "#/$defs/actor"
+        },
+        "recordedBy": {
+          "$ref": "#/$defs/actor"
+        },
+        "extraction": {
+          "enum": [
+            "quote",
+            "summary",
+            "inference",
+            "observation"
+          ]
+        },
+        "revision": {
+          "$ref": "#/$defs/text",
+          "description": "The version of the source that was read, such as git:<commit>, when the source can change."
+        },
+        "excerpt": {
+          "$ref": "#/$defs/text",
+          "description": "The part of the source the claim was taken from, as it read at the time."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "extraction": {
+                "enum": [
+                  "quote",
+                  "summary",
+                  "observation"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "source"
+            ]
+          }
+        }
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Text that is not blank."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "force": {
+            "enum": [
+              "required",
+              "preferred"
+            ]
+          }
+        },
+        "required": [
+          "force"
+        ]
+      },
+      "then": {
+        "required": [
+          "question"
+        ]
+      }
+    }
+  ]
+}

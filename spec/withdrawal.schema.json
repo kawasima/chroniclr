@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/withdrawal.schema.json",
+  "title": "Chroniclr withdrawal",
+  "description": "Takes a decision out of effect without replacing it. Stored as .chroniclr/withdrawals/<id>.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "decision",
+    "reason",
+    "recorded"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^W-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "decision": {
+      "$ref": "decision.schema.json#/$defs/decisionId"
+    },
+    "reason": {
+      "$ref": "decision.schema.json#/$defs/text"
+    },
+    "recorded": {
+      "$ref": "decision.schema.json#/$defs/recorded"
+    }
+  }
+}

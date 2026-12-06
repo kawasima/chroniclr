@@ -1,0 +1,20 @@
+{
+  "description": "Chroniclr: deliver design decisions when code they cover is read or edited, and ask for new decisions to be recorded. Requires the chroniclr binary on PATH.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Read|Bash|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
+    ]
+  }
+}

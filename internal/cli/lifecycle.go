@@ -1,0 +1,226 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
+)
+
+func runRecord(env Env, args []string) error {
+	fl := newFlags("record", env.Stderr)
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	root, err := corpusRoot(env)
+	if err != nil {
+		return err
+	}
+	m, err := readObject(env)
+	if err != nil {
+		return err
+	}
+	if _, ok := m["supersedes"]; ok {
+		return errors.New("use `chroniclr supersede <id>...` to replace decisions")
+	}
+	if err := completeDecision(m, recorded(env, root)); err != nil {
+		return err
+	}
+	return publish(env, root, decision.KindDecision, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+		var d decision.Decision
+		return &d, decodeInput(decision.KindDecision, m, id, &d)
+	})
+}
+
+// runSupersede records a new decision (JSON on stdin) that replaces the
+// decisions named as arguments. Several arguments merge parallel successors.
+func runSupersede(env Env, args []string) error {
+	fl := newFlags("supersede", env.Stderr)
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(reorder(args)); err != nil {
+		return err
+	}
+	if fl.NArg() == 0 {
+		return errors.New("usage: chroniclr supersede <decision-id>... < decision.json")
+	}
+	root, err := corpusRoot(env)
+	if err != nil {
+		return err
+	}
+	m, err := readObject(env)
+	if err != nil {
+		return err
+	}
+	if _, ok := m["supersedes"]; ok {
+		return errors.New("give the superseded decisions as arguments, not in the input")
+	}
+	if err := completeDecision(m, recorded(env, root)); err != nil {
+		return err
+	}
+	return publish(env, root, decision.KindDecision, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+		var olds []any
+		question, same := "", true
+		for i, ref := range fl.Args() {
+			d, err := c.Lookup(ref)
+			if err != nil {
+				return nil, err
+			}
+			if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
+				return nil, fmt.Errorf("%s is %s, not current; supersede the decision that is in effect", d.ID, st.Lifecycle)
+			}
+			olds = append(olds, d.ID)
+			if i == 0 {
+				question = d.Question
+			} else if d.Question != question {
+				same = false
+			}
+		}
+		m["supersedes"] = olds
+		if _, ok := m["question"]; !ok && same && question != "" {
+			m["question"] = question // the successor answers the same question
+		}
+		var d decision.Decision
+		return &d, decodeInput(decision.KindDecision, m, id, &d)
+	})
+}
+
+func runWithdraw(env Env, args []string) error {
+	fl := newFlags("withdraw", env.Stderr)
+	reason := fl.String("reason", "", "why the decision no longer applies (required)")
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(reorder(args)); err != nil {
+		return err
+	}
+	if fl.NArg() != 1 || strings.TrimSpace(*reason) == "" {
+		return errors.New(`usage: chroniclr withdraw <decision-id> --reason "..."`)
+	}
+	root, err := corpusRoot(env)
+	if err != nil {
+		return err
+	}
+	rec := recorded(env, root)
+	return publish(env, root, decision.KindWithdrawal, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+		d, err := c.Lookup(fl.Arg(0))
+		if err != nil {
+			return nil, err
+		}
+		if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
+			return nil, fmt.Errorf("%s is already %s", d.ID, st.Lifecycle)
+		}
+		m := map[string]any{"decision": d.ID, "reason": *reason}
+		if err := setRecorded(m, rec); err != nil {
+			return nil, err
+		}
+		var w decision.Withdrawal
+		return &w, decodeInput(decision.KindWithdrawal, m, id, &w)
+	})
+}
+
+func runAnnotate(env Env, args []string) error {
+	fl := newFlags("annotate", env.Stderr)
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	root, err := corpusRoot(env)
+	if err != nil {
+		return err
+	}
+	m, err := readObject(env)
+	if err != nil {
+		return err
+	}
+	if err := forbid(m, "id", "recorded"); err != nil {
+		return err
+	}
+	rec := recorded(env, root)
+	if p, ok := m["provenance"].(map[string]any); ok {
+		if _, has := p["recordedBy"]; has {
+			return errors.New("provenance.recordedBy is assigned by chroniclr; leave it out")
+		}
+		p["recordedBy"] = rec.By
+	}
+	if err := setRecorded(m, rec); err != nil {
+		return err
+	}
+	return publish(env, root, decision.KindAnnotation, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+		if t, ok := m["target"].(map[string]any); ok {
+			if ref, ok := t["decision"].(string); ok {
+				d, err := c.Lookup(ref)
+				if err != nil {
+					return nil, err
+				}
+				t["decision"] = d.ID // records keep full IDs
+			}
+		}
+		var a decision.Annotation
+		return &a, decodeInput(decision.KindAnnotation, m, id, &a)
+	})
+}
+
+func runReframe(env Env, args []string) error {
+	return recordSimple(env, args, "reframe", decision.KindReframing, func() corpus.Record { return &decision.Reframing{} })
+}
+
+func runQuestion(env Env, args []string) error {
+	if len(args) == 0 || args[0] != "record" {
+		return errors.New("usage: chroniclr question record < question.json")
+	}
+	return recordSimple(env, args[1:], "question record", decision.KindQuestion, func() corpus.Record { return &decision.Question{} })
+}
+
+// recordSimple records a question or reframing read from stdin as is.
+func recordSimple(env Env, args []string, name string, k decision.Kind, newRec func() corpus.Record) error {
+	fl := newFlags(name, env.Stderr)
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	root, err := corpusRoot(env)
+	if err != nil {
+		return err
+	}
+	m, err := readObject(env)
+	if err != nil {
+		return err
+	}
+	if err := forbid(m, "id", "recorded"); err != nil {
+		return err
+	}
+	if err := setRecorded(m, recorded(env, root)); err != nil {
+		return err
+	}
+	return publish(env, root, k, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+		r := newRec()
+		return r, decodeInput(k, m, id, r)
+	})
+}
+
+func publish(env Env, root string, k decision.Kind, asJSON bool, build func(*corpus.Corpus, string) (corpus.Record, error)) error {
+	id, path, err := corpus.Publish(root, k, build)
+	if err != nil {
+		return err
+	}
+	return reportCreated(env, asJSON, id, path)
+}
+
+// reorder moves flags before positional arguments so "withdraw D-1 --reason x" works.
+func reorder(args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+			if !strings.Contains(a, "=") && a != "--json" && a != "-json" && i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}

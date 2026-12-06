@@ -1,0 +1,3 @@
+tests/acceptance/results/
+*.test
+*.out

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/annotation.schema.json",
+  "title": "Chroniclr annotation",
+  "description": "Knowledge found after a decision was made: later context, or a verdict on one of its claims. Stored as .chroniclr/annotations/<id>.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "target",
+    "text",
+    "provenance",
+    "recorded"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^A-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision"
+      ],
+      "properties": {
+        "decision": {
+          "$ref": "decision.schema.json#/$defs/decisionId"
+        },
+        "claim": {
+          "type": "string",
+          "pattern": "^C[0-9]+$"
+        }
+      }
+    },
+    "status": {
+      "enum": [
+        "unverified",
+        "confirmed",
+        "refuted"
+      ]
+    },
+    "text": {
+      "$ref": "decision.schema.json#/$defs/text"
+    },
+    "provenance": {
+      "$ref": "decision.schema.json#/$defs/provenance"
+    },
+    "recorded": {
+      "$ref": "decision.schema.json#/$defs/recorded"
+    }
+  },
+  "dependentSchemas": {
+    "status": {
+      "properties": {
+        "target": {
+          "required": [
+            "decision",
+            "claim"
+          ]
+        }
+      }
+    }
+  }
+}
