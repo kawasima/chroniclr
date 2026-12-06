@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -26,6 +27,9 @@ func runRecord(env Env, args []string) error {
 	if _, ok := m["supersedes"]; ok {
 		return errors.New("use `chroniclr supersede <id>...` to replace decisions")
 	}
+	if _, ok := m["force"]; !ok {
+		m["force"] = string(decision.ForcePrecedent)
+	}
 	if err := completeDecision(m, recorded(env, root)); err != nil {
 		return err
 	}
@@ -37,6 +41,12 @@ func runRecord(env Env, args []string) error {
 
 // runSupersede records a new decision (JSON on stdin) that replaces the
 // decisions named as arguments. Several arguments merge parallel successors.
+// Without a force in the input the successor takes the strongest force of
+// the decisions it replaces: they already bound its scope, so the default
+// of record, precedent, would weaken it silently. Without a question it
+// answers the question they share. An input that gives a weaker force or
+// another question is recorded, and the command says what changed, since
+// an agent may have copied the value from an example rather than chosen it.
 func runSupersede(env Env, args []string) error {
 	fl := newFlags("supersede", env.Stderr)
 	asJSON := fl.Bool("json", false, "print the result as JSON")
@@ -57,12 +67,19 @@ func runSupersede(env Env, args []string) error {
 	if _, ok := m["supersedes"]; ok {
 		return errors.New("give the superseded decisions as arguments, not in the input")
 	}
+	// Whether the input gave these, before the build below fills them in;
+	// Publish may call the build more than once.
+	_, forceGiven := m["force"]
+	_, questionGiven := m["question"]
 	if err := completeDecision(m, recorded(env, root)); err != nil {
 		return err
 	}
-	return publish(env, root, decision.KindDecision, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
+	var notes []string // what the successor changes about the decisions it replaces
+	err = publish(env, root, decision.KindDecision, *asJSON, func(c *corpus.Corpus, id string) (corpus.Record, error) {
 		var olds []any
 		question, same := "", true
+		strongest := decision.ForcePrecedent
+		var preds []*decision.Decision
 		for i, ref := range fl.Args() {
 			d, err := c.Lookup(ref)
 			if err != nil {
@@ -72,6 +89,10 @@ func runSupersede(env Env, args []string) error {
 				return nil, fmt.Errorf("%s is %s, not current; supersede the decision that is in effect", d.ID, st.Lifecycle)
 			}
 			olds = append(olds, d.ID)
+			preds = append(preds, d)
+			if d.Force.Stronger(strongest) {
+				strongest = d.Force
+			}
 			if i == 0 {
 				question = d.Question
 			} else if d.Question != question {
@@ -79,12 +100,51 @@ func runSupersede(env Env, args []string) error {
 			}
 		}
 		m["supersedes"] = olds
-		if _, ok := m["question"]; !ok && same && question != "" {
+		if !questionGiven && same && question != "" {
 			m["question"] = question // the successor answers the same question
 		}
+		if !forceGiven {
+			m["force"] = string(strongest)
+		}
 		var d decision.Decision
-		return &d, decodeInput(decision.KindDecision, m, id, &d)
+		if err := decodeInput(decision.KindDecision, m, id, &d); err != nil {
+			return nil, err
+		}
+		notes = supersedeNotes(preds, &d)
+		return &d, nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, n := range notes {
+		fmt.Fprintf(env.Stderr, "Note: %s\n", n)
+	}
+	return nil
+}
+
+// supersedeNotes says what a successor gives up of the decisions it
+// replaces: a force they had, or a question they answered.
+func supersedeNotes(preds []*decision.Decision, d *decision.Decision) []string {
+	var notes, weaker, left []string
+	for _, p := range preds {
+		if p.Force.Stronger(d.Force) {
+			weaker = append(weaker, fmt.Sprintf("%s (%s)", p.ID, p.Force))
+		}
+		if p.Question != "" && p.Question != d.Question && !slices.Contains(left, p.Question) {
+			left = append(left, p.Question)
+		}
+	}
+	if len(weaker) > 0 {
+		notes = append(notes, fmt.Sprintf("the successor is %s, weaker than %s.", d.Force, strings.Join(weaker, ", ")))
+	}
+	if len(left) > 0 {
+		answers := d.Question
+		if answers == "" {
+			answers = "no question"
+		}
+		notes = append(notes, fmt.Sprintf("the successor answers %s, not %s.", answers, strings.Join(left, ", ")))
+	}
+	return notes
 }
 
 func runWithdraw(env Env, args []string) error {

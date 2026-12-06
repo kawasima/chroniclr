@@ -25,6 +25,19 @@ func (f Force) Valid() bool {
 	return f == ForceRequired || f == ForcePreferred || f == ForcePrecedent
 }
 
+// Stronger reports whether f binds more than g: required, then preferred, then precedent.
+func (f Force) Stronger(g Force) bool { return f.rank() > g.rank() }
+
+func (f Force) rank() int {
+	switch f {
+	case ForceRequired:
+		return 2
+	case ForcePreferred:
+		return 1
+	}
+	return 0
+}
+
 // Scope lists repository-relative, slash-separated glob patterns (doublestar syntax).
 type Scope struct {
 	Include []string `json:"include" yaml:"include"`

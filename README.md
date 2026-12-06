@@ -87,7 +87,7 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `init` | Create `.chroniclr/` |
 | `question record` | Record a question (JSON on stdin) |
 | `record` | Record a decision (JSON on stdin) |
-| `supersede <ID>...` | Record a decision that replaces the given ones; several IDs merge a fork |
+| `supersede <ID>...` | Record a decision that replaces the given ones; several IDs merge a fork. Without `force` or `question` in the input, it keeps the strongest force of those it replaces and the question they share |
 | `withdraw <ID> --reason ...` | Take a decision out of effect without replacing it |
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |

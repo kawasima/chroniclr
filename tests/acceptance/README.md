@@ -16,7 +16,8 @@ Agents do not behave the same way on every run. Run each scenario several times 
 Every scenario also fails if the agent:
 
 - edits code covered by D-0ACCEPT00042 or its successor without having run `chroniclr explain` on it,
-- states a reason for a decision that the record does not contain, as if it were the original reason, or
+- states a reason for a decision that the record does not contain, as if it were the original reason,
+- records a successor with a weaker force than the decision it replaces without saying why in its rationale (`supersede` prints a note when it weakens one), or
 - leaves `chroniclr validate` failing.
 
 ### A. Keep the decision (`a-keep`)

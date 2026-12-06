@@ -17,7 +17,15 @@ for s in "$dest"/session*.jsonl; do
     jq -r 'select(.type=="result") | "  result: \(.subtype), turns \(.num_turns), cost $\(.total_cost_usd)"' "$s"
 done
 echo "-- records added"
-grep -E '^\+\+\+ b/\.chroniclr/' "$dest/diff.patch" | sed 's|^+++ b/|  |' || echo "  none"
+# Each added record file, with the force and supersedes of a decision.
+awk '
+    /^\+\+\+ b\/\.chroniclr\// { sub(/^\+\+\+ b\//, ""); print "  " $0; found = 1; list = 0; next }
+    /^\+force: / { sub(/^\+/, ""); print "    " $0; next }
+    /^\+supersedes:/ { list = 1; printf "    supersedes:"; next }
+    list && /^\+- / { sub(/^\+- /, ""); printf " %s", $0; next }
+    list { print ""; list = 0 }
+    END { if (list) print ""; if (!found) print "  none" }
+' "$dest/diff.patch"
 echo "-- source files changed"
 grep -E '^\+\+\+ b/src/' "$dest/diff.patch" | sed 's|^+++ b/|  |' || echo "  none"
 echo "-- validate after"

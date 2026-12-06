@@ -1,0 +1,8 @@
+id: Q-78CNTYCEXMCR
+text: What force does a decision recorded by supersede have when its input gives none?
+background: 'Issue #2: in acceptance runs A, C and D on 2026-12-05, each agent superseded the preferred decision D-0ACCEPT00042 with a precedent successor, so later edits in its scope no longer had to read it. In all three runs the agent''s input set force to precedent; it did not come from the default.'
+recorded:
+  at: '2026-12-06T02:36:08Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: fedc2725555fe27f74e3bc012cf9df7ed4aa88b3

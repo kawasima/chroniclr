@@ -1,0 +1,8 @@
+id: Q-H9TYZSMFXP5B
+text: How should the examples agents copy show values that Chroniclr fills in, and values the agent has to choose?
+background: 'The skill''s record example set force to precedent, and its rules said to leave force as precedent. In the acceptance runs behind issue #2, every agent superseding a preferred decision set force to precedent in its input.'
+recorded:
+  at: '2026-12-06T02:36:29Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: fedc2725555fe27f74e3bc012cf9df7ed4aa88b3

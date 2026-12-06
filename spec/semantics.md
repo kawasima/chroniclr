@@ -71,7 +71,7 @@ A decision answers at most one question. A decision without a question is allowe
 | `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
 | `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
 
-`precedent` is the default, so recording many small decisions does not constrain unrelated work. What hooks enforce is reading a decision, never obeying it.
+`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
 
 ### Scope
 

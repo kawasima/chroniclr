@@ -1,0 +1,137 @@
+id: D-VSAPP1XWZ84B
+question: Q-H9TYZSMFXP5B
+statement: Agent-facing examples decide nothing. They leave out what Chroniclr fills in or derives (a decision's force, a claim's status), write a value to fill in as <...>, list the values of a choice ("pro|con", "true|false"), and keep concrete values only for local labels such as K1. A test in spec/ gives every field of every example a rule and fails on a field without one.
+rationale: A value in an example becomes the agent's input unless the agent replaces it, and Chroniclr cannot tell a copied value from a chosen one. Left-out fields get the default or the inherited value; a listed choice or an unfilled ID is refused by the schema, so an example copied unedited is not recorded. Free text, a scope or a source cannot be refused that way, so they are written so that a copy is visibly unfilled. Giving every field a rule, rather than looking for known bad values, makes a field added to an example fail the test until someone decides how it is shown.
+force: preferred
+scope:
+  include:
+  - plugin/skills/**
+  - spec/skill_test.go
+criteria:
+- id: K1
+  text: A record holds no value that nobody chose
+  priority: must
+- id: K2
+  text: The rule holds after later edits of the examples
+  priority: high
+options:
+- id: O1
+  text: 'Give every example field a rule: omit, text, label, placeholder or listed choice; test all of them'
+  chosen: true
+- id: O2
+  text: Keep concrete example values and tell agents in prose to replace them
+  chosen: false
+  rejectedBecause: A concrete value is recorded whether or not the agent judged it, and nothing shows that it was copied.
+- id: O3
+  text: Have the CLI refuse a weaker force in supersede unless a flag acknowledges it
+  chosen: false
+  rejectedBecause: It handles force only; a copied claim status, extraction or chosen flag would still be recorded.
+- id: O4
+  text: Test only that no example value is one of the schema's enum values
+  chosen: false
+  rejectedBecause: It was implemented first and missed chosen, a boolean, and every concrete value outside an enum, such as a scope, a source or a revision; it would also flag text that happens to equal an enum value.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: The agents' input carried the same force the skill's example and rule gave.
+  claims:
+  - C1
+  - C2
+  - C3
+- option: O4
+  criterion: K2
+  stance: con
+  text: A check for known bad values misses kinds of values nobody listed.
+  claims:
+  - C4
+- option: O1
+  criterion: K2
+  stance: pro
+  text: The test fails on the skill at develop, naming each field that decides something.
+  claims:
+  - C5
+claims:
+- id: C1
+  text: At develop, the skill's record example set force to precedent and claims[].status to confirmed, and its rules said to leave force as precedent unless asked for a stronger one.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:plugin/skills/chroniclr/SKILL.md
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:99182d5
+    excerpt: Leave `force` as `precedent` unless the person you are working for asked for a stronger one.
+- id: C2
+  text: In acceptance runs A, C and D on 2026-12-05, the agent's supersede input set force to precedent.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: tests/acceptance/results/{a-keep/20261205T231141,c-revisit/20261205T231300,d-doubt-the-record/20261205T231355}/1 (local run output, not in Git)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    excerpt: '"force": "precedent"'
+- id: C3
+  text: The agents set force to precedent because the skill's example and rule said so.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    source: C1 and C2
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Rerun acceptance scenarios A, C and D with the changed skill and check the successor's force.
+- id: C4
+  text: The enum-only test passed on a skill whose options set chosen to true and false and whose claim gave a concrete source and revision.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:spec/skill_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:fedc272
+- id: C5
+  text: TestSkillExamplesLeaveChoicesToTheAgent reports 26 fields on the skill at develop.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:spec/skill_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C6
+  text: Agents will pick one of the listed choices rather than give up when the schema refuses the list.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: 'Acceptance scenario W: session 1 records a decision from the skill''s example.'
+consequences:
+  expected:
+  - An example copied unedited is refused, naming the allowed values of each choice.
+  acceptedTradeoffs:
+  - The examples are not valid input as written.
+  - A placeholder in free text, a scope or a source is recorded if the agent leaves it; only its look says it was not filled in.
+reconsiderWhen:
+- text: Agents stall or guess badly when the schema refuses a listed choice.
+  claims:
+  - C6
+- text: Rerun scenarios still record a weaker successor without a reason.
+  claims:
+  - C3
+- text: Chroniclr gains a way to tell a value the agent chose from one it copied.
+relations:
+- type: requires
+  target: D-AD285KSDDDYT
+recorded:
+  at: '2026-12-06T02:36:29Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: fedc2725555fe27f74e3bc012cf9df7ed4aa88b3

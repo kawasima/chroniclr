@@ -609,3 +609,85 @@ func TestChallengeSaysWhenAReframingCouldNotBeRead(t *testing.T) {
 		t.Fatalf("challenge:\n%s", out)
 	}
 }
+
+func TestSupersedeKeepsForceUnlessInputWeakensIt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	q1 := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
+	q2 := recordJSON(t, dir, `{"text":"How to store symbols?"}`, "question", "record")
+	body := func(extra string) string {
+		return `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"s","scope":{"include":["src/**"]}` + extra + `}`
+	}
+	force := func(id string) string {
+		t.Helper()
+		for _, line := range strings.Split(run(t, dir, "", nil, "explain", id).stdout, "\n") {
+			if f, ok := strings.CutPrefix(line, "Force: "); ok {
+				return f
+			}
+		}
+		return ""
+	}
+
+	if f := force(recordJSON(t, dir, body(""), "record")); f != "precedent" {
+		t.Fatalf("record without force: %s, want precedent", f)
+	}
+
+	pref := recordJSON(t, dir, body(`,"question":"`+q1+`","force":"preferred"`), "record")
+	next := recordJSON(t, dir, body(""), "supersede", pref)
+	if f := force(next); f != "preferred" {
+		t.Fatalf("successor without force: %s, want preferred", f)
+	}
+
+	req := recordJSON(t, dir, body(`,"question":"`+q2+`","force":"required"`), "record")
+	r := run(t, dir, body(`,"question":"`+q1+`"`), nil, "supersede", next, req, "--json")
+	var created struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &created)
+	merged := created.ID
+	if f := force(merged); f != "required" {
+		t.Fatalf("merge without force: %s, want the strongest, required", f)
+	}
+	if !strings.Contains(r.stderr, "answers "+q1+", not "+q2) {
+		t.Fatalf("leaving a question unanswered not reported: %q", r.stderr)
+	}
+
+	r = run(t, dir, body(`,"force":"precedent"`), nil, "supersede", merged, "--json")
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if !strings.Contains(r.stderr, "precedent, weaker than "+merged+" (required)") {
+		t.Fatalf("weakening not reported: %q", r.stderr)
+	}
+	var weak struct{ ID string }
+	json.Unmarshal([]byte(r.stdout), &weak)
+	if f := force(weak.ID); f != "precedent" {
+		t.Fatalf("explicitly weakened successor stored as %s", f)
+	}
+	if r := run(t, dir, body(`,"force":7`), nil, "supersede", weak.ID); r.code == 0 || !strings.Contains(r.stderr, "force") {
+		t.Fatalf("a force that is not a string: code %d, %s", r.code, r.stderr)
+	}
+	if r := run(t, dir, "", nil, "validate"); r.code != 0 {
+		t.Fatalf("validate: %s %s", r.stdout, r.stderr)
+	}
+}
+
+// The harm in issue #2 was that later edits no longer had to read the
+// replaced decision. This checks that through the hook, not only the force.
+func TestSupersededPreferredDecisionStillBlocksUnreadEdits(t *testing.T) {
+	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	q := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
+	old := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q+`","statement":"Two types","force":"preferred","scope":{"include":["src/**"]}}`, "record")
+	next := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"One generic type","scope":{"include":["src/**"]}}`, "supersede", old)
+
+	ev, _ := json.Marshal(map[string]any{"session_id": "s1", "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(dir, "src", "A.java")}})
+	r := run(t, dir, string(ev), nil, "hook")
+	if r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if !strings.Contains(r.stdout, `"permissionDecision":"deny"`) || !strings.Contains(r.stdout, next) {
+		t.Fatalf("edit under the successor of a preferred decision was not refused: %s", r.stdout)
+	}
+}
