@@ -752,8 +752,9 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 }
 
 // A working tree that cannot be observed is told at every hook that
-// observes, until it can be: work going on unchecked must not go on
-// unnoticed.
+// observes, until it can be, and the work that went unobserved then until
+// the end of a turn tells it: work going on unchecked must not go on
+// unnoticed, and observing again does not observe what came before.
 func TestATreeThatCannotBeObservedIsTold(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)
@@ -763,7 +764,7 @@ func TestATreeThatCannotBeObservedIsTold(t *testing.T) {
 	git(t, root, "config", "core.repositoryformatversion", "1")
 	git(t, root, "config", "extensions.chroniclrTest", "x")
 	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
-	const told = "could not observe these working trees"
+	const told = UnobservedHeading
 	if _, raw := fire(t, root, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"}); !strings.Contains(raw, told) {
 		t.Fatalf("prompt: %s", raw)
 	}
@@ -775,8 +776,15 @@ func TestATreeThatCannotBeObservedIsTold(t *testing.T) {
 		t.Fatalf("stop: %s", raw)
 	}
 	os.WriteFile(config, good, 0o644)
+	if ctx := shell(t, root, nil, "gen", ""); !strings.Contains(ctx, told) {
+		t.Fatalf("the work before it could be observed is not told: %s", ctx)
+	}
+	if _, raw := fire(t, root, map[string]any{"hook_event_name": "Stop"}); !strings.Contains(raw, told) {
+		t.Fatalf("stop after it could be observed: %s", raw)
+	}
+	fire(t, root, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"})
 	if ctx := shell(t, root, nil, "gen", ""); strings.Contains(ctx, told) {
-		t.Fatalf("told after it could be observed: %s", ctx)
+		t.Fatalf("told after the end of a turn told it: %s", ctx)
 	}
 }
 
@@ -795,5 +803,24 @@ func TestUnreadableHookInputIsTold(t *testing.T) {
 		if !strings.Contains(out.String(), "Chroniclr could not finish") {
 			t.Errorf("%s: %q", in, out.String())
 		}
+	}
+}
+
+// A nested repository removed takes away files that can no longer be
+// listed: the decisions whose scope reaches into it are told.
+func TestARemovedNestedRepositoryTellsTheDecisionsUnderIt(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	d := newDecision("D-NESTED000001", decision.ForceRequired, "nested/src/**")
+	mustCreate(t, root, d.ID, d)
+	write(t, root, "nested/src/A.java", "class A {}\n")
+	git(t, filepath.Join(root, "nested"), "init", "-q", "--template=")
+	git(t, filepath.Join(root, "nested"), "add", ".")
+	git(t, filepath.Join(root, "nested"), "commit", "-qm", "init")
+	start(t, root)
+	preShell(t, root, nil, "rm -rf nested")
+	os.RemoveAll(filepath.Join(root, "nested"))
+	if ctx := shell(t, root, nil, "rm -rf nested", ""); !strings.Contains(ctx, d.ID) || !strings.Contains(ctx, "nested/") {
+		t.Fatalf("not told:\n%s", ctx)
 	}
 }

@@ -22,6 +22,16 @@
 // setting the times back, as NTFS allows for its change time. Elsewhere a
 // file is identified by a hash of its content.
 //
+// A repository nested in the tree, a submodule checked out or a repository
+// Git does not track, has files of its own, which the outer HEAD does not
+// hold: a submodule's entry holds a commit of the other repository. So a
+// snapshot holds every nested repository there is, clean or not, as a
+// snapshot of its own; which repositories there are is found apart from
+// what state they are in. Two snapshots compare each repository with
+// itself; one that appeared changed every file it holds, and one that is
+// gone changed every file under its directory, which can no longer be
+// listed and is named as the directory, with a trailing slash.
+//
 // Two snapshots show the difference between two moments, not the history
 // between them: a file changed and restored between them is not seen.
 package worktree
@@ -51,11 +61,16 @@ type Snapshot struct {
 	// Dirty maps each modified, deleted or untracked file, relative to Top
 	// with forward slashes, to what it holds.
 	Dirty map[string]File `json:"dirty,omitempty"`
-	// Nested maps each working tree inside this one that Git shows, a
-	// submodule that differs from what is recorded for it or a repository
-	// that is not tracked, by its path relative to Top with a trailing
-	// slash, to its snapshot. Its files are files of this tree too.
+	// Nested maps each repository inside this one, a submodule checked out
+	// or a repository Git does not track, by its path relative to Top with
+	// a trailing slash, to its snapshot. Its files are files of this tree
+	// too.
 	Nested map[string]*Snapshot `json:"nested,omitempty"`
+	// Links are the paths of the submodules Head holds, relative to Top,
+	// and LinksOf is the Head they were listed for: they depend only on
+	// that commit, so a later snapshot at the same Head takes them over.
+	Links   []string `json:"links,omitempty"`
+	LinksOf string   `json:"linksOf,omitempty"`
 	// differs holds the dirty files that Git's status alone shows to hold
 	// something other than HEAD does. It is not kept: it is only true of
 	// this HEAD.
@@ -80,12 +95,13 @@ type File struct {
 var ErrNotGit = errors.New("not in a Git working tree")
 
 // Take records the working tree under dir. Ignored files are left out.
-func Take(dir string) (*Snapshot, error) {
+// prev, an earlier snapshot of it or nil, only saves work.
+func Take(dir string, prev *Snapshot) (*Snapshot, error) {
 	top, prefix, err := locate(dir)
 	if err != nil {
 		return nil, err
 	}
-	return take(top, prefix)
+	return take(top, prefix, prev)
 }
 
 // locate returns the working tree dir is in, found as Git finds it by
@@ -123,7 +139,7 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	now, err := take(top, prefix)
+	now, err := take(top, prefix, before)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -219,52 +235,18 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 			changed[rel] = true
 		}
 	}
-	// A nested working tree is compared the same way. Git shows one only
-	// while it differs from what is recorded for it, so one that no longer
-	// shows is looked at once more, and one that did not show held what
-	// the earlier HEAD recorded for it, or nothing.
-	for path, b := range before.Nested {
-		if s.Nested[path] != nil {
-			continue
+	// Each nested repository is compared with itself. One that appeared
+	// changed every file it holds, as from a repository with nothing; one
+	// that is gone changed every file under its directory.
+	for path := range before.Nested {
+		if s.Nested[path] == nil {
+			changed[path] = true
 		}
-		// Only a repository at that path is that tree: Take would go up
-		// to this one.
-		dir := filepath.Join(s.Top, filepath.FromSlash(path))
-		_, err := os.Lstat(filepath.Join(dir, ".git"))
-		var n *Snapshot
-		if err == nil {
-			n, err = take(dir, "")
-		}
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			// It is gone, and with it every file it held. Those can no
-			// longer be listed: its directory is named, with the files
-			// known to be dirty.
-			changed[strings.TrimSuffix(path, "/")] = true
-			for rel := range b.Dirty {
-				changed[path+rel] = true
-			}
-			continue
-		case err != nil:
-			return nil, err
-		}
-		if s.Nested == nil {
-			s.Nested = map[string]*Snapshot{}
-		}
-		s.Nested[path] = n
 	}
 	for path, n := range s.Nested {
 		b := before.Nested[path]
 		if b == nil {
-			from, err := held()
-			if err != nil {
-				return nil, err
-			}
-			head, err := s.recorded(from, path)
-			if err != nil {
-				return nil, err
-			}
-			b = &Snapshot{Top: n.Top, Head: head}
+			b = &Snapshot{Top: n.Top}
 		}
 		inner, err := n.since(b, "")
 		if err != nil {
@@ -277,27 +259,38 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 	return changed, nil
 }
 
-// recorded returns the commit that the commit from records at path, a
-// submodule's, or "" if it records none there.
-func (s *Snapshot) recorded(from, path string) (string, error) {
-	if from == "" {
-		return "", nil
+// links returns the paths of the submodules the commit Head holds under
+// prefix, taken over from prev when it listed them for the same commit.
+func (s *Snapshot) links(prefix string, prev *Snapshot) ([]string, error) {
+	switch {
+	case s.Head == "":
+		return nil, nil
+	case prev != nil && prev.LinksOf == s.Head:
+		return prev.Links, nil
 	}
-	out, err := git(s.Top, "ls-tree", "-z", "--full-tree", from, "--", strings.TrimSuffix(path, "/"))
+	spec := prefix
+	if spec == "" {
+		spec = "."
+	}
+	out, err := git(s.Top, "ls-tree", "-r", "-z", "--full-tree", s.Head, "--", spec)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// mode SP type SP object TAB path
-	if f := strings.Fields(strings.SplitN(string(out), "\t", 2)[0]); len(f) == 3 && f[1] == "commit" {
-		return f[2], nil
+	var links []string
+	for _, e := range strings.Split(string(out), "\x00") {
+		// mode SP type SP object TAB path
+		if meta, rel, ok := strings.Cut(e, "\t"); ok && strings.Contains(meta, " commit ") {
+			links = append(links, rel)
+		}
 	}
-	return "", nil
+	return links, nil
 }
 
 // take records the working tree at top, or the part of it under prefix,
-// with one Git process, and one more for each working tree nested in it:
+// with one Git process, one more when HEAD is a commit whose submodules
+// prev did not list, and the same again for each repository nested in it:
 // every hook that compares runs it.
-func take(top, prefix string) (*Snapshot, error) {
+func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	spec := prefix
 	if spec == "" {
 		spec = "."
@@ -313,14 +306,11 @@ func take(top, prefix string) (*Snapshot, error) {
 	}
 	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}}
 	removed := map[string]bool{}
-	nest := func(path string) error {
-		n, err := take(filepath.Join(top, filepath.FromSlash(path)), "")
-		if s.Nested == nil {
-			s.Nested = map[string]*Snapshot{}
-		}
-		s.Nested[path+"/"] = n
-		return err
-	}
+	// Where repositories may be nested: the submodules in the index, which
+	// are HEAD's but for those the status shows, and the repositories Git
+	// does not track.
+	linked := map[string]bool{}
+	var nested []string
 	for _, e := range strings.Split(string(out), "\x00") {
 		var rel string
 		switch {
@@ -332,10 +322,8 @@ func take(top, prefix string) (*Snapshot, error) {
 		case strings.HasPrefix(e, "1 "): // 1 XY sub mH mI mW hH hI path
 			rel = field(e, 8)
 			if e[5] == 'S' { // the sub field
-				// A submodule: what changed is in its own working tree.
-				if err := nest(rel); err != nil {
-					return nil, err
-				}
+				// A submodule, in the index while its mode there is one.
+				linked[rel] = strings.HasPrefix(field(e, 4), "160000 ")
 				continue
 			}
 			// Exactly one of the index and the working tree differs from
@@ -354,9 +342,7 @@ func take(top, prefix string) (*Snapshot, error) {
 			rel = e[2:]
 			if dir, ok := strings.CutSuffix(rel, "/"); ok {
 				// Git lists a repository it does not track as one entry.
-				if err := nest(dir); err != nil {
-					return nil, err
-				}
+				nested = append(nested, dir)
 				continue
 			}
 			s.differs[rel] = true
@@ -372,6 +358,44 @@ func take(top, prefix string) (*Snapshot, error) {
 	// An untracked file removed from the index may be what HEAD holds.
 	for rel := range removed {
 		delete(s.differs, rel)
+	}
+	links, err := s.links(prefix, prev)
+	if err != nil {
+		return nil, err
+	}
+	s.Links, s.LinksOf = links, s.Head
+	for _, rel := range links {
+		if _, ok := linked[rel]; !ok {
+			linked[rel] = true
+		}
+	}
+	// A submodule is a repository while it is checked out: its directory
+	// holds .git. One that is not has no files.
+	for rel, in := range linked {
+		if !in {
+			continue
+		}
+		_, err := os.Lstat(filepath.Join(top, filepath.FromSlash(rel), ".git"))
+		switch {
+		case err == nil:
+			nested = append(nested, rel)
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, err
+		}
+	}
+	for _, rel := range nested {
+		var p *Snapshot
+		if prev != nil {
+			p = prev.Nested[rel+"/"]
+		}
+		n, err := take(filepath.Join(top, filepath.FromSlash(rel)), "", p)
+		if err != nil {
+			return nil, err
+		}
+		if s.Nested == nil {
+			s.Nested = map[string]*Snapshot{}
+		}
+		s.Nested[rel+"/"] = n
 	}
 	return s, nil
 }
@@ -558,23 +582,31 @@ func (s *Snapshot) between(from, prefix string) ([]string, error) {
 	if spec == "" {
 		spec = "."
 	}
-	var out []byte
-	var err error
+	// A submodule's entry is not a file: its files are its repository's.
+	var rels []string
 	switch to := s.Head; {
 	case from == "" && to == "":
 		return nil, nil
 	case from == "" || to == "":
-		out, err = git(s.Top, "ls-tree", "-r", "--name-only", "-z", "--full-tree", from+to, "--", spec)
+		out, err := git(s.Top, "ls-tree", "-r", "-z", "--full-tree", from+to, "--", spec)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range strings.Split(string(out), "\x00") {
+			// mode SP type SP object TAB path
+			if meta, rel, ok := strings.Cut(e, "\t"); ok && !strings.Contains(meta, " commit ") {
+				rels = append(rels, rel)
+			}
+		}
 	default:
-		out, err = git(s.Top, "diff", "--name-only", "-z", "--no-renames", from, to, "--", spec)
-	}
-	if err != nil {
-		return nil, err
-	}
-	var rels []string
-	for _, rel := range strings.Split(string(out), "\x00") {
-		if rel != "" {
-			rels = append(rels, rel)
+		out, err := git(s.Top, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", from, to, "--", spec)
+		if err != nil {
+			return nil, err
+		}
+		for _, rel := range strings.Split(string(out), "\x00") {
+			if rel != "" {
+				rels = append(rels, rel)
+			}
 		}
 	}
 	return rels, nil

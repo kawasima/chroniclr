@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -143,7 +144,9 @@ var events = map[string]func(*handler) (*output, error){
 			if rerr == nil {
 				s.Work.Meet(root)
 			}
-			return tell("UserPromptSubmit", nil, unobserved(&s.Work))
+			n := newNotice()
+			person, _ := unobserved(n, &s.Work)
+			return told("UserPromptSubmit", nil, n, person)
 		})
 		return tell("UserPromptSubmit", out, releaseNotice()), err
 	},
@@ -156,7 +159,9 @@ var events = map[string]func(*handler) (*output, error){
 			if h.input.AgentID != "" {
 				s.EndAgent(h.input.AgentID)
 			}
-			return tell("SubagentStop", nil, unobserved(&s.Work))
+			n := newNotice()
+			person, _ := unobserved(n, &s.Work)
+			return told("SubagentStop", nil, n, person)
 		})
 	},
 	"PreToolUse": func(h *handler) (*output, error) {
@@ -360,9 +365,14 @@ func sortedDecisionIDs(c *corpus.Corpus) []string {
 }
 
 // HookBudget is the most bytes of text one hook adds to the agent's
-// context. Every item a notice lists is bounded (render.FirstLine), and the
-// notice takes items in order of importance while they fit.
+// context. A notice takes items in order of importance while they fit in
+// what tell leaves it, and tell adds at most two messages of maxTold
+// outside it: the release notice, and that the hook could not finish or
+// started its state over.
 const HookBudget = 8 * 1024
+
+// maxTold is the most bytes of one message tell adds.
+const maxTold = 1024
 
 // notice is the text of one hook's message. Items are added in order of
 // importance and only while they fit in HookBudget. What did not fit was
@@ -375,11 +385,11 @@ type notice struct {
 	limit int
 }
 
-func newNotice() *notice { return &notice{limit: HookBudget} }
+func newNotice() *notice { return newNoticeWithin(0) }
 
 // newNoticeWithin is a notice that leaves room bytes of HookBudget for
-// text the caller adds after it.
-func newNoticeWithin(room int) *notice { return &notice{limit: HookBudget - room} }
+// text the caller adds after it, besides what tell adds.
+func newNoticeWithin(room int) *notice { return &notice{limit: HookBudget - 2*(maxTold+2) - room} }
 
 func (n *notice) String() string { return n.b.String() }
 
@@ -482,13 +492,16 @@ const StopChangeHeading = "Chroniclr: files observed to change fall under decisi
 // question was asked stays with the work. The changes of a tree the check
 // covered to the end are settled; the others stay, and the end of the next
 // turn checks them again.
-func (h *handler) beforeStop(s *session.State) (out *output) {
+func (h *handler) beforeStop(s *session.State) *output {
 	observed := s.Work.ObserveAll()
-	// What could not be observed is told whatever else the end of the turn
-	// does, without keeping it from ending.
-	defer func() { out = tell("Stop", out, unobserved(&s.Work)) }()
+	// Only the checklist has room kept for it; everything that grows with
+	// the work goes through the notice and its budget. What could not be
+	// observed is told first, whatever else the end of the turn does,
+	// without keeping it from ending.
+	n := newNoticeWithin(len(StopChecklist) + 1)
+	person, reached := unobserved(n, &s.Work)
 	if s.Turn.Prompted {
-		return nil
+		return told("Stop", nil, n, person)
 	}
 	// Code changed whether or not its decisions can be read.
 	for _, root := range s.Work.Roots() {
@@ -499,9 +512,6 @@ func (h *handler) beforeStop(s *session.State) (out *output) {
 			}
 		}
 	}
-	// Only the checklist has room kept for it; everything that grows with
-	// the work goes through the notice and its budget.
-	n := newNoticeWithin(len(StopChecklist) + 1)
 	for _, root := range h.checkChanges(s, n, observed, audience{
 		told:      session.EndOfTurn,
 		ctx:       &s.Context,
@@ -509,12 +519,16 @@ func (h *handler) beforeStop(s *session.State) (out *output) {
 		heading:   StopChangeHeading,
 		howToRead: "and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
 	}) {
-		s.Work.Settle(root)
+		// Settling drops a gap in what was observed, which must have been
+		// told first.
+		if _, gap := s.Work.Unobserved()[root]; !gap || reached[root] {
+			s.Work.Settle(root)
+		}
 	}
 	// What the check tells concerns changed code, so a turn that edited
 	// nothing has nothing to tell.
 	if !s.Turn.Edited {
-		return nil
+		return told("Stop", nil, n, person)
 	}
 	s.Turn.Prompted = true
 	for _, root := range s.Turn.Roots {
@@ -526,7 +540,7 @@ func (h *handler) beforeStop(s *session.State) (out *output) {
 	if reason != "" {
 		reason += "\n"
 	}
-	return &output{Decision: "block", Reason: reason + StopChecklist}
+	return told("Stop", &output{Decision: "block", Reason: reason + StopChecklist}, nil, person)
 }
 
 type pendingDecision struct {
@@ -823,8 +837,10 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 		for _, root := range roots {
 			s.Work.Meet(root) // first met here: compared from now on
 		}
+		observed := s.Work.ObserveAll()
 		n := newNotice()
-		h.checkChanges(s, n, s.Work.ObserveAll(), audience{
+		person, _ := unobserved(n, &s.Work)
+		h.checkChanges(s, n, observed, audience{
 			told:      agent,
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
@@ -841,31 +857,36 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 				hinted[target.corpus.Root] = true
 			}
 		}
-		var out *output
-		if n.b.Len() > 0 {
-			out = addContext(event, n.String())
-		}
-		return tell(event, out, unobserved(&s.Work))
+		return told(event, nil, n, person)
 	})
 }
 
-// unobserved says which working trees could not be recorded or observed
-// the last time it was tried, and why, or "" when none: what changes there
-// other than with the edit tools is not found until it can be, and work
-// going on unchecked must not go on unnoticed.
-func unobserved(w *session.Work) string {
-	failed := w.Failed()
-	if len(failed) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("Chroniclr could not observe these working trees, so files changed there other than with the edit tools are not checked against their decisions until it can; tell the person you work for:")
+// UnobservedHeading opens the list of working trees where work goes or
+// went unobserved.
+const UnobservedHeading = "Chroniclr could not observe all the work in these working trees, so files changed there other than with the edit tools are not all checked against their decisions; tell the person you work for:"
+
+// unobserved lists in n, first, the working trees where work goes or went
+// unobserved, with why (session.Work.Unobserved): what changed there other
+// than with the edit tools is not checked against their decisions, and
+// work going on unchecked must not go on unnoticed. It returns the text
+// it added, for the person too, and the roots it reached.
+func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
+	why := w.Unobserved()
+	var roots, lines, names []string
 	for _, root := range w.Roots() {
-		if why := failed[root]; why != "" {
-			fmt.Fprintf(&b, "\n- %s: %s", render.PathWord(root), render.OneLine(why))
+		if why[root] != "" {
+			roots = append(roots, root)
+			lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), render.OneLine(why[root])))
+			names = append(names, render.PathWord(root))
 		}
 	}
-	return b.String()
+	before := n.b.Len()
+	_, k := n.list(UnobservedHeading, lines, names, "", "")
+	reached := map[string]bool{}
+	for _, root := range roots[:k] {
+		reached[root] = true
+	}
+	return strings.TrimSpace(n.b.String()[before:]), reached
 }
 
 // appendProblems tells the agent about errors in a corpus it has not been
@@ -907,11 +928,38 @@ func releaseNotice() string {
 		"Install the same release of both, the command first: run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`, then `claude plugin marketplace update chroniclr` and `claude plugin update chroniclr@chroniclr`, and start a new session.", plugin, chroniclr.Version())
 }
 
+// told is the output of event: out, or else what n holds as context for
+// the agent where event takes it, with person shown to the person.
+func told(event string, out *output, n *notice, person string) *output {
+	if out == nil && n != nil && n.b.Len() > 0 && contextEvents[event] {
+		out = addContext(event, n.String())
+	}
+	if person != "" {
+		if out == nil {
+			out = &output{}
+		}
+		out.SystemMessage = person
+	}
+	return out
+}
+
 // tell puts msg, for the agent and the person, before what the output of
-// event already says.
+// event already says. A message longer than maxTold, which only what an
+// error says can make it, is cut after its last word that fits.
 func tell(event string, out *output, msg string) *output {
 	if msg == "" {
 		return out
+	}
+	if len(msg) > maxTold {
+		const more = " …"
+		cut := strings.LastIndexByte(msg[:maxTold-len(more)+1], ' ')
+		if cut < 0 {
+			cut = maxTold - len(more)
+			for !utf8.RuneStart(msg[cut]) {
+				cut--
+			}
+		}
+		msg = msg[:cut] + more
 	}
 	if out == nil {
 		out = &output{}

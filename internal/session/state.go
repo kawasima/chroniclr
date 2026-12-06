@@ -12,6 +12,7 @@
 package session
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -117,12 +118,18 @@ type Tree struct {
 	// in a Git working tree.
 	Met bool `json:"met,omitempty"`
 	// Last is the working tree at the last observation, or nil when there
-	// is none: outside Git, or not recorded yet.
+	// is none: outside Git, or not recorded yet. A turn compares from its
+	// own record, but keeps the last for what it saves.
 	Last *worktree.Snapshot `json:"last,omitempty"`
 	// Failed is why the last attempt to record or observe the tree failed,
 	// or "" when it did not: until one succeeds, what changes in the tree
 	// other than with the edit tools is not found, and the hooks say so.
 	Failed string `json:"failed,omitempty"`
+	// Gap is why part of the work in the tree went unobserved, or "": a
+	// record taken after an attempt failed compares only from then on, so
+	// what changed before it is not known. That stays a fact once the tree
+	// can be observed again, until the changes are settled.
+	Gap string `json:"gap,omitempty"`
 	// Changed holds the files observed to change and not settled, relative
 	// to the corpus root. A file changed and restored between two
 	// observations is not in it.
@@ -149,9 +156,8 @@ const EndOfTurn = "end of turn"
 // told about them, stay.
 func (w *Work) Restart() {
 	for root, tree := range w.Trees {
-		last := tree.Last
-		tree.Met, tree.Last = false, nil
-		w.meet(root, last)
+		tree.Met = false
+		w.Meet(root)
 	}
 }
 
@@ -160,18 +166,16 @@ func (w *Work) Restart() {
 // made: from now on only what is read and told afterwards counts for it.
 func (w *Work) Settle(root string) {
 	if tree := w.Trees[root]; tree != nil {
-		tree.Changed, tree.Ended, tree.Told = nil, nil, nil
+		tree.Changed, tree.Ended, tree.Told, tree.Gap = nil, nil, nil, ""
 	}
 }
 
 // Meet records the working tree of the corpus at root if it was not
 // recorded in this turn. A directory outside Git is recorded as such, so it
 // is not tried again; any other failure is kept in Failed and tried again
-// the next time.
-func (w *Work) Meet(root string) { w.meet(root, nil) }
-
-// meet is Meet, with the tree's last snapshot when there was one.
-func (w *Work) meet(root string, last *worktree.Snapshot) {
+// the next time. A record taken after a failure leaves a Gap: the work
+// until then was not observed.
+func (w *Work) Meet(root string) {
 	tree := w.Trees[root]
 	if tree != nil && tree.Met {
 		return
@@ -183,10 +187,13 @@ func (w *Work) meet(root string, last *worktree.Snapshot) {
 		}
 		w.Trees[root] = tree
 	}
-	snap, err := worktree.Take(root)
+	snap, err := worktree.Take(root, tree.Last)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
 		tree.Failed = err.Error()
 		return
+	}
+	if tree.Failed != "" {
+		tree.Gap = tree.Failed
 	}
 	tree.Met, tree.Last, tree.Failed = true, snap, ""
 }
@@ -236,16 +243,17 @@ func (w *Work) ObserveAll() map[string]bool {
 	return observed
 }
 
-// Failed returns, per root, why its tree could not be recorded or observed
-// the last time it was tried.
-func (w *Work) Failed() map[string]string {
-	failed := map[string]string{}
+// Unobserved returns, per root, why work in its tree went or goes
+// unobserved: the last attempt to record or observe it failed, or a record
+// taken after a failure left a gap not yet settled.
+func (w *Work) Unobserved() map[string]string {
+	out := map[string]string{}
 	for root, tree := range w.Trees {
-		if tree.Failed != "" {
-			failed[root] = tree.Failed
+		if why := cmp.Or(tree.Failed, tree.Gap); why != "" {
+			out[root] = why
 		}
 	}
-	return failed
+	return out
 }
 
 // Roots returns the roots of the trees, sorted.

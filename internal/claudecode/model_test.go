@@ -33,10 +33,14 @@ import (
 //   - ask: the first end of a turn asks while code changes are kept.
 //   - problems: each agent working on changes is told once each time a
 //     record breaks; a record fixed and broken again breaks again.
+//   - unobserved: every shell command and end of a turn says that work
+//     goes unobserved while an observation fails, and that it went
+//     unobserved after a tree was recorded afresh following a failure,
+//     until an end of a turn that settles the tree.
 //
 // Observation itself can fail: Git cannot read a broken index. A tree that
 // could not be recorded is recorded at the next observation that can, and
-// compared from then on.
+// compared from then on; so is one recorded afresh at a prompt.
 //
 // A window runs from one settling of the tree to the next. The model below
 // keeps what the test did; it shares nothing with the hooks' state but the
@@ -110,6 +114,9 @@ type model struct {
 	// recorded.
 	gitBroken, met bool
 	index          []byte
+	// Whether the last attempt to observe failed, and whether work went
+	// unobserved since the tree was last settled.
+	failed, gap bool
 	// Breakings of the record: which one this is, whether a hook has read
 	// the records since it was fixed, and the breaking each agent was told.
 	breaking   int
@@ -196,6 +203,8 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			m.met = !m.gitBroken
 			if m.met {
 				m.rebase()
+			} else {
+				m.failed = true
 			}
 			m.prompted = false
 		case k < 10 && r.Intn(3) == 0:
@@ -253,8 +262,11 @@ func (m *model) write(rel, text string) {
 // head is what HEAD holds; "" is absent.
 var head = map[string]string{"src/ast/Node.java": "class X {}\n", "src/util/Strings.java": "class X {}\n"}
 
-// rebase is a prompt recording the trees again.
+// rebase is a prompt recording the trees again. After a failure, what
+// changed until then is not known.
 func (m *model) rebase() {
+	m.gap = m.gap || m.failed
+	m.failed = false
 	m.observed = map[string]string{}
 	for f, c := range m.content {
 		m.observed[f] = c
@@ -265,6 +277,7 @@ func (m *model) rebase() {
 func (m *model) observe() bool {
 	switch {
 	case m.gitBroken:
+		m.failed = true
 		return false
 	case !m.met:
 		m.met = true
@@ -277,7 +290,16 @@ func (m *model) observe() bool {
 		}
 		m.observed[f] = c
 	}
+	m.failed = false
 	return true
+}
+
+// unobserved checks that out says work goes or went unobserved exactly
+// when it does.
+func (m *model) unobserved(out string) {
+	if told, want := strings.Contains(out, UnobservedHeading), m.failed || m.gap; told != want {
+		m.t.Errorf("unobserved: told %v, want %v (failed %v, gap %v):\n%s", told, want, m.failed, m.gap, out)
+	}
 }
 
 // codeChanged reports whether changes to code are kept.
@@ -385,6 +407,7 @@ func (m *model) shell(agent, explain string) {
 	}
 	out := shell(m.t, m.cwd, map[string]any{"agent_id": agent}, "chroniclr explain x", stdout)
 	m.observe()
+	m.unobserved(out)
 	m.problems(agent, out)
 	if agent == "" {
 		for _, id := range decisionIDs.FindAllString(out, -1) {
@@ -416,6 +439,7 @@ func (m *model) shell(agent, explain string) {
 func (m *model) stop() {
 	o := stop(m.t, m.cwd)
 	observed := m.observe()
+	m.unobserved(o.Reason + o.SystemMessage)
 	if m.prompted {
 		if o.Decision != "" {
 			m.t.Errorf("asked twice: %+v", o)
@@ -451,6 +475,9 @@ func (m *model) stop() {
 			m.t.Errorf("reach: the end of a turn did not name %v:\n%s", left, o.Reason)
 		}
 	}
+	if len(m.changed) == 0 && observed {
+		m.gap = false // settled with nothing to check
+	}
 	if len(m.changed) == 0 || len(m.stateChanged()) > 0 {
 		return
 	}
@@ -471,7 +498,7 @@ func (m *model) stop() {
 			m.t.Errorf("settle: settled with %s beyond the required ones untold", id)
 		}
 	}
-	m.changed = map[string]bool{}
+	m.changed, m.gap = map[string]bool{}, false
 	m.window, m.toldShell, m.namedAtStop = map[string]map[string]bool{}, map[string]map[string]bool{}, map[string]bool{}
 }
 

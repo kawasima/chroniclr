@@ -577,8 +577,9 @@ func TestSupersededDecisionNoLongerApplies(t *testing.T) {
 }
 
 type stopOut struct {
-	Decision string `json:"decision"`
-	Reason   string `json:"reason"`
+	Decision      string `json:"decision"`
+	Reason        string `json:"reason"`
+	SystemMessage string `json:"systemMessage"`
 }
 
 func stop(t *testing.T, root string) stopOut {

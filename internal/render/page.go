@@ -59,13 +59,18 @@ func (inv Invocation) Path(rel string) string {
 	if inv.root == "" {
 		return filepath.ToSlash(rel)
 	}
+	// A directory keeps its trailing slash, which says it is one.
+	dir := ""
+	if strings.HasSuffix(rel, "/") {
+		dir = "/"
+	}
 	abs := filepath.Join(inv.root, filepath.FromSlash(rel))
 	if inv.cwd != "" {
 		if r, err := filepath.Rel(inv.cwd, abs); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-			return filepath.ToSlash(r)
+			return filepath.ToSlash(r) + dir
 		}
 	}
-	return filepath.ToSlash(abs)
+	return filepath.ToSlash(abs) + dir
 }
 
 // PathWord writes a path from the file system as a Word, with forward

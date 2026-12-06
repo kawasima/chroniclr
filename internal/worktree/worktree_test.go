@@ -82,7 +82,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
 	put(t, filepath.Join(sub, "dirty"), "untracked before\n")
-	before, err := Take(sub)
+	before, err := Take(sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 func TestSinceComparesAGoneCommitAsNone(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	before, err := Take(top)
+	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestTakeBeforeTheFirstCommit(t *testing.T) {
 			top, _ := filepath.EvalSymlinks(t.TempDir())
 			run(t, top, "init", "-q", "--template=", "--object-format="+format)
 			put(t, filepath.Join(top, "with space"), "x\n")
-			s, err := Take(top)
+			s, err := Take(top, nil)
 			if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
 				t.Fatalf("initial: %+v %v", s, err)
 			}
@@ -165,7 +165,7 @@ func TestTakeWithAConflict(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if s, err := Take(top); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
+	if s, err := Take(top, nil); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
 		t.Fatalf("conflict not recorded: %+v %v", s, err)
 	}
 }
@@ -175,7 +175,7 @@ const blobA = "78981922613b2afb6025042ff6bd878ac1994e85"
 
 func TestTakeOutsideGit(t *testing.T) {
 	t.Parallel()
-	if _, err := Take(t.TempDir()); err != ErrNotGit {
+	if _, err := Take(t.TempDir(), nil); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -188,7 +188,7 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	path := filepath.Join(top, "sub", "a")
 	put(t, path, "one\n")
 	fi, _ := os.Stat(path)
-	before, _ := Take(top)
+	before, _ := Take(top, nil)
 	put(t, path, "two\n")
 	os.Chtimes(path, fi.ModTime(), fi.ModTime())
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a"}) {
@@ -208,7 +208,7 @@ func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	if m, _ := metadata(path, mustStat(t, path)); m == "" {
 		t.Skip("no change time on this file system")
 	}
-	s, err := Take(top)
+	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 func TestOutsideGitWhateverTheLocale(t *testing.T) {
 	t.Setenv("LC_ALL", "ja_JP.UTF-8")
 	t.Setenv("LANGUAGE", "ja")
-	if _, err := Take(t.TempDir()); err != ErrNotGit {
+	if _, err := Take(t.TempDir(), nil); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -370,7 +370,7 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 				if tc.before != nil {
 					tc.before(t, top)
 				}
-				before, err := Take(top)
+				before, err := Take(top, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -472,7 +472,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
-	before, err := Take(sub)
+	before, err := Take(sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 func TestDifferFromManyFiles(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	s, err := Take(top)
+	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +509,7 @@ func TestDifferFromManyFiles(t *testing.T) {
 func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	s, err := Take(top)
+	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 // commit is gone. It sets the environment, so it runs alone.
 func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	top, other := repo(t), repo(t)
-	before, err := Take(top)
+	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +571,7 @@ func TestChangesInNestedRepositoriesAreSeen(t *testing.T) {
 	run(t, filepath.Join(top, "inner"), "init", "-q", "--template=")
 	run(t, filepath.Join(top, "inner"), "add", ".")
 	run(t, filepath.Join(top, "inner"), "commit", "-qm", "init")
-	before, err := Take(top)
+	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -591,9 +591,10 @@ func TestChangesInNestedRepositoriesAreSeen(t *testing.T) {
 	if changed, _ := since(t, top, now); len(changed) != 0 {
 		t.Fatalf("a commit in the submodule, got %v", changed)
 	}
-	// A nested repository removed takes its files with it.
+	// A nested repository removed takes its files with it, which can no
+	// longer be listed: its directory is named.
 	os.RemoveAll(filepath.Join(top, "late"))
-	if changed, _ := since(t, top, now); !slices.Equal(changed, []string{"late", "late/g"}) {
+	if changed, _ := since(t, top, now); !slices.Equal(changed, []string{"late/"}) {
 		t.Fatalf("a removed repository, got %v", changed)
 	}
 }
@@ -608,7 +609,7 @@ func TestSettingsOfGitOutputChangeNothing(t *testing.T) {
 		run(t, top, "config", kv[0], kv[1])
 	}
 	sub := filepath.Join(top, "sub")
-	before, err := Take(sub)
+	before, err := Take(sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,7 +630,7 @@ func TestWhatGitCannotReadIsAnError(t *testing.T) {
 	top := repo(t)
 	run(t, top, "config", "core.repositoryformatversion", "1")
 	run(t, top, "config", "extensions.chroniclrTest", "x")
-	if _, err := Take(top); err == nil || errors.Is(err, ErrNotGit) {
+	if _, err := Take(top, nil); err == nil || errors.Is(err, ErrNotGit) {
 		t.Errorf("a repository Git refuses: %v", err)
 	}
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -639,7 +640,47 @@ func TestWhatGitCannotReadIsAnError(t *testing.T) {
 	put(t, filepath.Join(top, "locked", "f"), "x")
 	os.Chmod(filepath.Join(top, "locked"), 0)
 	defer os.Chmod(filepath.Join(top, "locked"), 0o755)
-	if _, err := Take(top); err == nil {
+	if _, err := Take(top, nil); err == nil {
 		t.Error("a directory Git could not open was observed")
 	}
+}
+
+// A submodule is a repository of its own whether or not the outer tree
+// shows it: its files change when it is committed in and recorded, checked
+// out at another commit, taken away or checked out again, all while both
+// repositories are clean.
+func TestSubmodulesAreSeenWhenClean(t *testing.T) {
+	t.Parallel()
+	top, mod := repo(t), repo(t)
+	file := []string{"-c", "protocol.file.allow=always"}
+	run(t, top, append(file, "submodule", "add", "-q", mod, "mod")...)
+	run(t, top, "commit", "-qm", "add mod")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := func(what string, want ...string) {
+		t.Helper()
+		changed, now, err := Since(top, before)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !slices.Equal(changed, want) {
+			t.Fatalf("%s: got %v, want %v", what, changed, want)
+		}
+		before = now
+	}
+	put(t, filepath.Join(top, "mod", "sub", "a"), "changed\n")
+	run(t, filepath.Join(top, "mod"), "commit", "-qam", "edit")
+	run(t, top, "commit", "-qam", "record mod")
+	step("committed in both", "mod/sub/a")
+	run(t, top, "reset", "-q", "--hard", "HEAD~1")
+	run(t, top, append(file, "submodule", "--quiet", "update")...)
+	step("checked out at the earlier commit", "mod/sub/a")
+	run(t, top, "submodule", "--quiet", "deinit", "-f", "mod")
+	step("taken away", "mod/")
+	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
+	step("checked out again", "mod/other", "mod/sub/a", "mod/sub/b")
+	os.RemoveAll(filepath.Join(top, "mod"))
+	step("its directory removed", "mod/")
 }
