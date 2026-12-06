@@ -1,6 +1,6 @@
-id: D-8ZADAKHD70QA
+id: D-WQEDTJDA8AXK
 question: Q-G9H7DRNCCGTX
-statement: The plugin and every file the chroniclr command is built from on any platform, as the Go tool lists them, are one release, named by the version written once in plugin/.claude-plugin/plugin.json and embedded in the command. The version is MAJOR.MINOR.PATCH, never goes down, and rises with every change to what is released; scripts/release checks this for each pull request and each push to the default branch. At the start of a session the command tells the agent and the person when the plugin is another release, whether or not the session could start, and the plugin runs chroniclr version -q, so that a command missing or older than this check is told too.
+statement: Every change to what is released raises its version, a MAJOR.MINOR.PATCH that never goes down, so that two releases never share one; what is released is the plugin and every file the chroniclr command is built from on any platform, as the Go tool lists them, and the version is written once, in plugin/.claude-plugin/plugin.json, which the command embeds. scripts/release checks this for each pull request and each push to the default branch. At the start of a session the command tells the agent and the person when the plugin is another release, whether or not the session could start, and the plugin runs chroniclr version -q, so that a command missing or older than this check is told too.
 rationale: 'Claude Code takes the version as the identity of an installed plugin, so two releases sharing one leave installed plugins at the older; asking only that the version differ let it go down or be any text. A list of directories describes where code is expected, not what is built: it missed the schemas the command embeds, so the Go tool''s own list is used. A check that only the new command runs cannot see an old command under a new plugin, the case a plugin''s automatic update makes likely, and only the plugin can notice a command that does not know the check; a check inside the session start shared its failures. A push to the default branch is checked as well, because two pull requests raising the version to the same value merge without a conflict. The rule binds every change to what is released, which an agent should know before making one, so it is required.'
 force: required
 scope:
@@ -18,7 +18,7 @@ scope:
   exclude:
   - '**/*_test.go'
   - '**/testdata/**'
-context: 'Reviewing the records of PR #10 found that the installed plugin was still the release of PR #7 and the command that of PR #9. The first version of this rule (D-496WJCENN7BH, on the same branch) compared versions only in the new command, during the session start, and had CI ask that the version differ when listed directories changed. A review of PR #11, pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 without an author, found the four gaps this replaces it for.'
+context: 'Reviewing the records of PR #10 found that the installed plugin was still the release of PR #7 and the command that of PR #9. The first version of this rule (D-496WJCENN7BH, on the same branch) compared versions only in the new command, during the session start, and had CI ask that the version differ when listed directories changed. A review of PR #11, pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 without an author, found the four gaps this replaces it for. A review of the records afterwards found the statement''s one-line form cut before the rule it states, and the scope written out by hand; TestEveryReleaseInputIsInTheRuleScope now checks the scope against what is built.'
 criteria:
 - id: K1
   text: A session never runs the hooks and the skill of different releases without being told
@@ -101,7 +101,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:834e3ce
+    revision: git:0787383
 - id: C3
   text: TestCheck, TestAFailedStartStillTellsTheRelease, TestThePluginRegistersWhatTheHooksHandle and TestThePluginsProbeCatchesACommandOlderThanTheCheck fail when, in turn, a release input is not counted, the notice is dropped on a failed start, a tool is left out of a matcher, or the probe tells nothing on failure.
   kind: fact
@@ -111,18 +111,18 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:834e3ce
+    revision: git:0787383
 - id: C4
-  text: 'The review of PR #11 says Claude Code''s documentation sets CLAUDE_PLUGIN_ROOT in the environment of a plugin''s command hooks.'
+  text: Claude Code's hooks documentation says that hook processes get CLAUDE_PLUGIN_ROOT in their environment, and that hook commands run with sh -c on macOS and Linux, in Git Bash on Windows, and in PowerShell on Windows without Git Bash.
   kind: fact
   status: confirmed
   provenance:
-    source: 'review of PR #11 pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0'
+    source: https://code.claude.com/docs/en/hooks
     assertedBy: agent
     recordedBy: agent:claude-code
-    extraction: observation
+    extraction: summary
 - id: C5
-  text: Claude Code runs a plugin's hook command through a shell that understands ||, on Windows as elsewhere.
+  text: Where Claude Code runs hook commands in PowerShell, on Windows without Git Bash, it is PowerShell 7 or later, which understands ||.
   kind: assumption
   status: unverified
   assumed: true
@@ -130,7 +130,17 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: inference
-  verifyBy: On Windows, start a session with chroniclr missing from PATH and see whether the probe's message reaches the agent.
+  verifyBy: On Windows without Git Bash, start a session with chroniclr missing from PATH and see whether the probe's message reaches the agent.
+- id: C6
+  text: TestEveryReleaseInputIsInTheRuleScope fails when a file the command is built from lies outside the scope of the required decision that covers the plugin manifest.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:scripts/release/main_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:0787383
 consequences:
   expected:
   - Every change to what is released raises the version, and installed plugins are offered it.
@@ -150,7 +160,7 @@ reconsiderWhen:
 supersedes:
 - D-496WJCENN7BH
 recorded:
-  at: '2026-12-06T09:27:34Z'
+  at: '2026-12-06T09:40:57Z'
   by: agent:claude-code
   session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
-  baseCommit: 834e3ce00cbe227a75ec3b9e79b0b7d0d276eb1f
+  baseCommit: 0787383c043304338341448b27e62686a49b4e63

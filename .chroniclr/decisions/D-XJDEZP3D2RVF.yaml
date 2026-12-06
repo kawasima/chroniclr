@@ -1,6 +1,6 @@
-id: D-3J5JXA26BPTM
+id: D-XJDEZP3D2RVF
 question: Q-FET2ZJTDDF6H
-statement: 'Published records are immutable: a record on the canonical branch, the repository''s default branch, is never changed, renamed or removed, and a change to the decision adds a record (supersession, withdrawal, annotation or reframing), from which what applies now is derived. A decision that changes is recorded as a change whether or not it is published. A record may be removed and recorded again with the CLI, which stays the only writer of record content, only when both hold: the corrected record records the same decision, with the same chosen option and a statement that says the same thing, and the record is not on the canonical branch; that a record is a draft never makes a change to its decision a correction. Publication plays no part in lifecycle or force, and when it cannot be established a record is treated as published. CI checks that the corpus after a change is valid, and that comparing the states before and after the change, no record present on the canonical branch before the change was modified, renamed or removed; a state it cannot read fails the check.'
+statement: 'Every change to a decision adds a record, published or not: a supersession, withdrawal, annotation or reframing, from which what applies now is derived. A record may be removed and recorded again with the CLI only when the corrected record records the same decision, with the same chosen option and a statement that says the same thing, and the record is not on the canonical branch, the repository''s default branch; that a record is a draft never makes a change to its decision a correction. A record on the canonical branch is published and is never changed, renamed or removed, and the CLI stays the only writer of record content. Publication plays no part in lifecycle or force, and when it cannot be established a record is treated as published. CI checks that the corpus after a change is valid, and that comparing the states before and after the change, no record present on the canonical branch before the change was modified, renamed or removed; a state it cannot read fails the check.'
 rationale: 'Appending a file keeps every write atomic, and a decision''s original reasoning stays separate from what was learned later. Both reasons concern decisions others may already rely on. A mistake found while a record is under review is part of writing the record, not a change to the decision, and recording it as a supersession or annotation would put the history of preparing records into the history of decisions; Git already keeps that. Publication depends on where the record is, so it is not a field and needs no command. The canonical branch is the default branch because the remote already names it: CI, the skill and an agent find the same branch without a setting that could disagree with it. Correcting a draft by recording it again keeps the CLI''s write-time checks, filled-in fields and canonical bytes, which a hand edit would bypass. Validity concerns one state and immutability a change between two, so CI checks both, comparing the two states directly so that a rewritten history is caught. A design adopted and abandoned before merge is a decision that changed, and its reasons are as useful later as an old decision''s, so only mistakes in writing a record are corrected by writing it again. A check that cannot read what it compares has established nothing; passing in that case would let the unsafe answer through, so the check fails, as an agent that cannot establish publication treats the record as published. Whether a record is a draft is a fact Git can establish, while whether the decision changed is a judgment only the one recording can make; a rule keyed on the first lets every short form of it drop the second, so the rule names the judgment first and states it as a test on the corrected record.'
 force: required
 scope:
@@ -8,12 +8,12 @@ scope:
   - internal/corpus/**
   - internal/decision/**
   - internal/cli/commands*.go
+  - internal/cli/lifecycle.go
   - spec/semantics.md
   - plugin/skills/chroniclr/SKILL.md
   - .github/workflows/ci.yml
   - scripts/check-published-records.sh
   - scripts/published_test.go
-  - .chroniclr/**
   - README.md
 context: 'In the session that fixed issue #2, the agent removed five records it had committed on its feature branch but not merged, after review found their provenance wrong, and recorded them again. The decision being replaced said never to rewrite a record without saying from when. A review pasted into session 61dc5d25 proposed drawing the line at the canonical branch; a second review of the first implementation found that CI compared with the pull request''s base and from the merge base, that the skill''s check could read a stale or missing branch as ''not published'', and that hand-edited drafts were not validated. A third review found that the check passed when Git could not read a compared state, that the skill trusted an origin/HEAD a narrow fetch refspec can leave stale, and that the skill sent every change to a draft through recording again, losing abandoned designs. A fourth review found that the script and the skill read record paths relative to the working directory, so a check run from a subdirectory found no record. After this was merged, the session that fixed #5 removed and recorded again, review after review, records whose designs had been replaced, and dropped four decisions and four annotations, measurements among them; their designs survive only as rejected options of their successors. The skill it loaded was an older release without the rule on drafts, and the decision''s own short forms tied the permission to the record being a draft.'
 criteria:
@@ -204,7 +204,7 @@ consequences:
   - The immutability check is Git-specific and lives in a script run by CI, not in Chroniclr.
   - CI detects violations; preventing their merge needs the checks to be required on the default branch.
   - An agent without access to the remote treats every record as published.
-  - Every agent that writes or removes record files is asked to read this decision, since its scope covers .chroniclr/.
+  - Files under .chroniclr/ are in no scope, so the hooks do not bring this decision up when an agent removes or edits a record file; it learns the rule from the skill and the end-of-turn checklist.
 reconsiderWhen:
 - text: Decisions must be relied on across branches before they are merged.
   claims:
@@ -219,7 +219,7 @@ reconsiderWhen:
 supersedes:
 - D-HFRR7S7B8W8Y
 recorded:
-  at: '2026-12-06T09:11:35Z'
+  at: '2026-12-06T09:40:57Z'
   by: agent:claude-code
   session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
-  baseCommit: 69e2b2567b39198b06a9bac764d609944a6fb52e
+  baseCommit: 0787383c043304338341448b27e62686a49b4e63
