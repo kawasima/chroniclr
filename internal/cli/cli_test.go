@@ -377,13 +377,18 @@ func TestRefusedEditCanBeResumedFromAnotherDirectory(t *testing.T) {
 	}
 	editEvent := map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
 		"tool_input": map[string]any{"file_path": filepath.Join(repo, "src", "A.java")}}
-	refusal := hook(editEvent)
-	want := "chroniclr --root " + repo + " explain "
-	if !strings.Contains(refusal, want) {
+	var refusal struct {
+		Out struct {
+			Reason string `json:"permissionDecisionReason"`
+		} `json:"hookSpecificOutput"`
+	}
+	json.Unmarshal([]byte(hook(editEvent)), &refusal)
+	m := regexp.MustCompile("`chroniclr (--root [^`]*) explain <ID>`").FindStringSubmatch(refusal.Out.Reason)
+	if m == nil {
 		t.Fatalf("refusal does not name the corpus: %s", refusal)
 	}
 	// The agent runs the command it was given, from the workspace.
-	r := run(t, workspace, "", nil, "--root", repo, "explain", id)
+	r := run(t, workspace, "", nil, append(shellWords(t, m[1]), "explain", id)...)
 	if r.code != 0 {
 		t.Fatal(r.stderr)
 	}
@@ -469,7 +474,7 @@ func TestSuggestedResolveWorksFromWhereTheAgentIs(t *testing.T) {
 		if m == nil {
 			t.Fatalf("from %s: no resolve command in %s", cwd, out.String())
 		}
-		r := run(t, cwd, "", nil, strings.Fields(m[1])[1:]...)
+		r := run(t, cwd, "", nil, shellWords(t, m[1])[1:]...)
 		if r.code != 0 || !strings.Contains(r.stdout, "Decisions covering src/A.java") {
 			t.Errorf("from %s, `%s` gave: %s%s", cwd, m[1], r.stdout, r.stderr)
 		}

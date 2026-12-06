@@ -36,11 +36,14 @@ func NewInvocation(cwd, root string, rooted bool) Invocation {
 func (inv Invocation) Rooted() bool { return inv.rooted }
 
 // Cmd returns the command line for args. Arguments are quoted for a POSIX
-// shell, except placeholders such as <ID> that the agent replaces.
+// shell, which is what an agent's commands run in (Claude Code uses Git
+// Bash on Windows), except placeholders such as <ID> that the agent
+// replaces. Paths are written with forward slashes, which every shell
+// leaves alone and every platform accepts.
 func (inv Invocation) Cmd(args ...string) string {
 	parts := []string{"chroniclr"}
 	if inv.rooted {
-		parts = append(parts, "--root", shellQuote(inv.root))
+		parts = append(parts, "--root", shellQuote(filepath.ToSlash(inv.root)))
 	}
 	for _, a := range args {
 		if placeholder.MatchString(a) {
@@ -57,15 +60,15 @@ func (inv Invocation) Cmd(args ...string) string {
 // file is below it, otherwise absolute.
 func (inv Invocation) Path(rel string) string {
 	if inv.root == "" {
-		return rel
+		return filepath.ToSlash(rel)
 	}
 	abs := filepath.Join(inv.root, filepath.FromSlash(rel))
 	if inv.cwd != "" {
 		if r, err := filepath.Rel(inv.cwd, abs); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-			return r
+			return filepath.ToSlash(r)
 		}
 	}
-	return abs
+	return filepath.ToSlash(abs)
 }
 
 var placeholder = regexp.MustCompile(`^<[A-Za-z|-]+>$`)
