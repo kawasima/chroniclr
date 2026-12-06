@@ -446,7 +446,7 @@ func TestASectionIsOfWhatItsSummaryWasCutFrom(t *testing.T) {
 			if tc.during != nil {
 				tc.during(t, dir, id, q)
 			}
-			for _, args := range [][]string{strings.Fields(cont[1]), {"explain", id, "--section", "related", "--of", m[1]}} {
+			for _, args := range [][]string{shellWords(t, cont[1]), {"explain", id, "--section", "related", "--of", m[1]}} {
 				got := run(t, dir, "", nil, args...)
 				if refused := got.code != 0; refused != tc.refused {
 					t.Fatalf("%v: refused %v, want %v\n%s", args, refused, tc.refused, got.stderr)
@@ -459,10 +459,12 @@ func TestASectionIsOfWhatItsSummaryWasCutFrom(t *testing.T) {
 	}
 }
 
-// The command that continues a section works as printed with --root.
+// The command that continues a section works as printed with --root, for
+// a path that needs quoting.
 func TestASectionContinuesWithRoot(t *testing.T) {
 	t.Parallel()
-	dir, elsewhere := t.TempDir(), t.TempDir()
+	dir, elsewhere := filepath.Join(t.TempDir(), "my corpus"), t.TempDir()
+	os.MkdirAll(dir, 0o755)
 	run(t, dir, "", nil, "init")
 	long := strings.Repeat("A long context sentence. ", render.PageBudget/20)
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
@@ -476,7 +478,7 @@ func TestASectionContinuesWithRoot(t *testing.T) {
 	if cont == nil {
 		t.Fatalf("page 1:\n%.400s\n%s", first.stdout, first.stderr)
 	}
-	if r := run(t, elsewhere, "", nil, strings.Fields(cont[1])...); r.code != 0 || !strings.Contains(r.stdout, "(page 2 of ") {
+	if r := run(t, elsewhere, "", nil, shellWords(t, cont[1])...); r.code != 0 || !strings.Contains(r.stdout, "(page 2 of ") {
 		t.Fatalf("%s: %d %s\n%.300s", cont[1], r.code, r.stderr, r.stdout)
 	}
 }
