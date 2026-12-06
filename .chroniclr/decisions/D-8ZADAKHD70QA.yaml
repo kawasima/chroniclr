@@ -1,0 +1,156 @@
+id: D-8ZADAKHD70QA
+question: Q-G9H7DRNCCGTX
+statement: The plugin and every file the chroniclr command is built from on any platform, as the Go tool lists them, are one release, named by the version written once in plugin/.claude-plugin/plugin.json and embedded in the command. The version is MAJOR.MINOR.PATCH, never goes down, and rises with every change to what is released; scripts/release checks this for each pull request and each push to the default branch. At the start of a session the command tells the agent and the person when the plugin is another release, whether or not the session could start, and the plugin runs chroniclr version -q, so that a command missing or older than this check is told too.
+rationale: 'Claude Code takes the version as the identity of an installed plugin, so two releases sharing one leave installed plugins at the older; asking only that the version differ let it go down or be any text. A list of directories describes where code is expected, not what is built: it missed the schemas the command embeds, so the Go tool''s own list is used. A check that only the new command runs cannot see an old command under a new plugin, the case a plugin''s automatic update makes likely, and only the plugin can notice a command that does not know the check; a check inside the session start shared its failures. A push to the default branch is checked as well, because two pull requests raising the version to the same value merge without a conflict. The rule binds every change to what is released, which an agent should know before making one, so it is required.'
+force: required
+scope:
+  include:
+  - plugin/**
+  - cmd/**
+  - internal/**
+  - spec/*.go
+  - spec/*.schema.json
+  - version.go
+  - go.mod
+  - go.sum
+  - scripts/release/**
+  - .github/workflows/ci.yml
+  exclude:
+  - '**/*_test.go'
+  - '**/testdata/**'
+context: 'Reviewing the records of PR #10 found that the installed plugin was still the release of PR #7 and the command that of PR #9. The first version of this rule (D-496WJCENN7BH, on the same branch) compared versions only in the new command, during the session start, and had CI ask that the version differ when listed directories changed. A review of PR #11, pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 without an author, found the four gaps this replaces it for.'
+criteria:
+- id: K1
+  text: A session never runs the hooks and the skill of different releases without being told
+  priority: must
+- id: K2
+  text: Two different releases never carry the same version
+  priority: must
+- id: K3
+  text: What counts as released is what is built and installed, not a list kept by hand
+  priority: must
+- id: K4
+  text: One place names the release
+  priority: high
+options:
+- id: O1
+  text: Version in the manifest, embedded in the command; release inputs from go list; semantic, rising version checked on pull requests and pushes; both sides check at session start
+  chosen: true
+- id: O2
+  text: Compare versions in the new command only, during the session start
+  chosen: false
+  rejectedBecause: An old command under a new plugin is never told, and a failed start dropped the notice.
+- id: O3
+  text: Require a different version when listed directories change
+  chosen: false
+  rejectedBecause: The list missed the schemas the command embeds, and a different version may be lower or not a version.
+- id: O4
+  text: Leave the version out, so Claude Code takes the commit as the version
+  chosen: false
+  rejectedBecause: The command cannot know the commit its plugin was installed from, so neither side could compare.
+- id: O5
+  text: Pass the plugin's release to the command as an argument of chroniclr hook
+  chosen: false
+  rejectedBecause: A command older than the check ignores arguments to hook and runs as before, so it would not be told; and the version would be written twice.
+- id: O6
+  text: Rename the hook command, so an old command fails every hook
+  chosen: false
+  rejectedBecause: An old command would answer every PreToolUse with exit code 2 and block every tool call with a usage message.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Each side catches the mismatch the other cannot see.
+  claims:
+  - C1
+  - C3
+- option: O1
+  criterion: K3
+  stance: pro
+  text: The Go tool lists what is built, embedded files and other platforms included.
+  claims:
+  - C2
+- option: O5
+  criterion: K1
+  stance: con
+  text: An old command ignores the argument.
+  claims:
+  - C1
+- option: O3
+  criterion: K3
+  stance: con
+  text: The embedded schemas were outside the listed directories.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: The command built from 97988a3 runs chroniclr hook --release 0.2.0 as chroniclr hook and exits 0, and exits 2 with its usage for an unknown command.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: the command built from git:97988a3
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: go list -deps of ./cmd/chroniclr reports the record schemas and the plugin manifest as embedded files, and the files built only on other platforms as ignored Go files.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:scripts/release/main_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:834e3ce
+- id: C3
+  text: TestCheck, TestAFailedStartStillTellsTheRelease, TestThePluginRegistersWhatTheHooksHandle and TestThePluginsProbeCatchesACommandOlderThanTheCheck fail when, in turn, a release input is not counted, the notice is dropped on a failed start, a tool is left out of a matcher, or the probe tells nothing on failure.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/release_test.go and code:scripts/release/main_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:834e3ce
+- id: C4
+  text: 'The review of PR #11 says Claude Code''s documentation sets CLAUDE_PLUGIN_ROOT in the environment of a plugin''s command hooks.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #11 pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: Claude Code runs a plugin's hook command through a shell that understands ||, on Windows as elsewhere.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: On Windows, start a session with chroniclr missing from PATH and see whether the probe's message reaches the agent.
+consequences:
+  expected:
+  - Every change to what is released raises the version, and installed plugins are offered it.
+  - A session with parts of two releases is told at its start, from whichever side is newer.
+  acceptedTradeoffs:
+  - Pull requests that change the release in parallel conflict on the version, or fail the push check after the second merges.
+  - A command and a plugin that both predate the check, as installed before 0.2.0, are not told.
+  - The probe adds a process to each session start.
+  - Every agent editing code under the scope reads this decision first.
+reconsiderWhen:
+- text: Claude Code does not set CLAUDE_PLUGIN_ROOT for plugin hooks, or runs hook commands without a shell that understands ||.
+  claims:
+  - C4
+  - C5
+- text: The command is distributed inside the plugin.
+- text: Releases are made from more than the default branch.
+supersedes:
+- D-496WJCENN7BH
+recorded:
+  at: '2026-12-06T09:27:34Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 834e3ce00cbe227a75ec3b9e79b0b7d0d276eb1f
