@@ -329,7 +329,7 @@ func (m *model) problems(agent, out string) {
 	switch {
 	case told && m.toldBroken[agent] == m.breaking+1:
 		m.t.Errorf("problems: %s was told again of a breaking it knows:\n%s", agentName(agent), out)
-	case !told && m.content[brokenRecord] != "" && m.codeChanged() && m.toldBroken[agent] != m.breaking+1 && len(out)+600 < HookBudget:
+	case !told && m.content[brokenRecord] != "" && m.codeChanged() && m.toldBroken[agent] != m.breaking+1 && len(out)+600 < newNotice().limit:
 		m.t.Errorf("problems: %s was not told the record broke:\n%s", agentName(agent), out)
 	}
 	if told {
@@ -385,11 +385,11 @@ func section(out, heading string) []string {
 	return sortedKeys(seen)
 }
 
-// cut reports whether the list under heading was cut short, naming only
-// some of the rest.
+// cut reports whether the list under heading was cut short, in any of
+// the ways notice.list says so.
 func cut(out, heading string) bool {
 	i := strings.Index(out, heading)
-	return i >= 0 && strings.Contains(out[i:], "more, among them:")
+	return i >= 0 && strings.Contains(out[i:], "\n- … and ")
 }
 
 func add(m map[string]map[string]bool, k, v string) {
