@@ -1,7 +1,7 @@
-id: D-DFC6XBK0N7N8
+id: D-GK9F552HX3GW
 question: Q-FET2ZJTDDF6H
-statement: 'Published records are immutable: a record on the canonical branch, the repository''s default branch, is never changed, renamed or removed, and a change to the decision adds a record (supersession, withdrawal, annotation or reframing), from which what applies now is derived. A record that is not on the canonical branch is a draft; one that review finds wrong is removed and recorded again with the CLI, which stays the only writer of record content. CI checks that the corpus after a change is valid, and that comparing the states before and after the change, no record present on the canonical branch before the change was modified, renamed or removed.'
-rationale: 'Appending a file keeps every write atomic, and a decision''s original reasoning stays separate from what was learned later. Both reasons concern decisions others may already rely on. A mistake found while a record is under review is part of writing the record, not a change to the decision, and recording it as a supersession or annotation would put the history of preparing records into the history of decisions; Git already keeps that. Publication depends on where the record is, so it is not a field and needs no command. The canonical branch is the default branch because the remote already names it: CI, the skill and an agent find the same branch without a setting that could disagree with it. Correcting a draft by recording it again keeps the CLI''s write-time checks, filled-in fields and canonical bytes, which a hand edit would bypass. Validity concerns one state and immutability a change between two, so CI checks both, comparing the two states directly so that a rewritten history is caught.'
+statement: 'Published records are immutable: a record on the canonical branch, the repository''s default branch, is never changed, renamed or removed, and a change to the decision adds a record (supersession, withdrawal, annotation or reframing), from which what applies now is derived. A decision that changes is recorded as a change whether or not it is published; a record that was itself written wrong and is not on the canonical branch is a draft, removed and recorded again with the CLI, which stays the only writer of record content. Publication plays no part in lifecycle or force, and when it cannot be established a record is treated as published. CI checks that the corpus after a change is valid, and that comparing the states before and after the change, no record present on the canonical branch before the change was modified, renamed or removed; a state it cannot read fails the check.'
+rationale: 'Appending a file keeps every write atomic, and a decision''s original reasoning stays separate from what was learned later. Both reasons concern decisions others may already rely on. A mistake found while a record is under review is part of writing the record, not a change to the decision, and recording it as a supersession or annotation would put the history of preparing records into the history of decisions; Git already keeps that. Publication depends on where the record is, so it is not a field and needs no command. The canonical branch is the default branch because the remote already names it: CI, the skill and an agent find the same branch without a setting that could disagree with it. Correcting a draft by recording it again keeps the CLI''s write-time checks, filled-in fields and canonical bytes, which a hand edit would bypass. Validity concerns one state and immutability a change between two, so CI checks both, comparing the two states directly so that a rewritten history is caught. A design adopted and abandoned before merge is a decision that changed, and its reasons are as useful later as an old decision''s, so only mistakes in writing a record are corrected by writing it again. A check that cannot read what it compares has established nothing; passing in that case would let the unsafe answer through, so the check fails, as an agent that cannot establish publication treats the record as published.'
 force: required
 scope:
   include:
@@ -13,7 +13,7 @@ scope:
   - .github/workflows/ci.yml
   - scripts/check-published-records.sh
   - scripts/published_test.go
-context: 'In the session that fixed issue #2, the agent removed five records it had committed on its feature branch but not merged, after review found their provenance wrong, and recorded them again. The decision being replaced said never to rewrite a record without saying from when. A review pasted into session 61dc5d25 proposed drawing the line at the canonical branch; a second review of the first implementation found that CI compared with the pull request''s base and from the merge base, that the skill''s check could read a stale or missing branch as ''not published'', and that hand-edited drafts were not validated.'
+context: 'In the session that fixed issue #2, the agent removed five records it had committed on its feature branch but not merged, after review found their provenance wrong, and recorded them again. The decision being replaced said never to rewrite a record without saying from when. A review pasted into session 61dc5d25 proposed drawing the line at the canonical branch; a second review of the first implementation found that CI compared with the pull request''s base and from the merge base, that the skill''s check could read a stale or missing branch as ''not published'', and that hand-edited drafts were not validated. A third review found that the check passed when Git could not read a compared state, that the skill trusted an origin/HEAD a narrow fetch refspec can leave stale, and that the skill sent every change to a draft through recording again, losing abandoned designs.'
 criteria:
 - id: K1
   text: The corpus history holds changes to decisions, not corrections made while writing a record
@@ -27,6 +27,9 @@ criteria:
 - id: K4
   text: No write needs atomicity across files
   priority: high
+- id: K5
+  text: A check that cannot establish its answer never reports success
+  priority: must
 options:
 - id: O1
   text: Published means on the default branch; drafts are removed and recorded again; CI validates and compares the states before and after the change
@@ -51,6 +54,10 @@ options:
   text: Let drafts be corrected by editing their files
   chosen: false
   rejectedBecause: A hand edit skips the checks made when a record is written and can change fields the CLI fills in, such as recordedBy.
+- id: O7
+  text: Record any change to a draft again, decision changes included
+  chosen: false
+  rejectedBecause: A design adopted and then abandoned on the branch would disappear with the reasons it failed.
 arguments:
 - option: O1
   criterion: K1
@@ -82,6 +89,16 @@ arguments:
   text: 'The five corrected records of issue #2 would have added five superseded or annotated records.'
   claims:
   - C1
+- option: O1
+  criterion: K5
+  stance: pro
+  text: Every Git call that decides the result is checked, and an unreadable state exits 2.
+  claims:
+  - C3
+- option: O7
+  criterion: K1
+  stance: con
+  text: The corpus would lose decisions that were made and abandoned, not only mistakes in writing records.
 claims:
 - id: C1
   text: In session 0c56bb8d-541e-4e11-a158-98b8b40360b4 the agent ran git rm on five records committed on feature/supersede-force and not on develop, and recorded replacements.
@@ -93,7 +110,7 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
 - id: C2
-  text: Two reviews pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 recommend treating unmerged records as drafts with the CLI kept append-only, and then report that comparing with the pull request's base or from the merge base misses stacked drafts and rewritten history.
+  text: Three reviews pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 recommend treating unmerged records as drafts with the CLI kept append-only, then report that comparing with the pull request's base or from the merge base misses stacked drafts and rewritten history, and then that the check passed when Git could not read a compared state.
   kind: fact
   status: confirmed
   provenance:
@@ -102,7 +119,7 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
 - id: C3
-  text: scripts/published_test.go passes nine change cases, a rewritten history and unresolvable commits, and fails when the script diffs from the merge base or ignores whether a record is published.
+  text: scripts/published_test.go passes nine change cases, a rewritten history, and unresolvable or unreadable commits, and fails when the script diffs from the merge base, ignores whether a record is published, or lets an unreadable state pass.
   kind: fact
   status: confirmed
   provenance:
@@ -110,7 +127,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:586ac3a
+    revision: git:0793102
 - id: C4
   text: The default branch of kawasima/chroniclr, as its remote names HEAD, is develop.
   kind: fact
@@ -120,7 +137,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:586ac3a
+    revision: git:0793102
 - id: C5
   text: Work that relies on unpublished records does not need their identities or contents to stay stable across branches.
   kind: assumption
@@ -135,6 +152,7 @@ consequences:
   expected:
   - Review may correct a draft before merge without adding records.
   - CI fails a change that leaves the corpus invalid or modifies, renames or removes a published record.
+  - A design abandoned before merge stays in the corpus as a superseded decision.
   acceptedTradeoffs:
   - A record on another branch that refers to a draft may find it changed or gone.
   - The immutability check is Git-specific and lives in a script run by CI, not in Chroniclr.
@@ -150,7 +168,7 @@ reconsiderWhen:
 supersedes:
 - D-MP7M3XG05AG2
 recorded:
-  at: '2026-12-06T03:14:12Z'
+  at: '2026-12-06T03:21:50Z'
   by: agent:claude-code
   session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
-  baseCommit: 586ac3ad4e368410379cfccb1391a45e8c41613d
+  baseCommit: 079310289723c9c8bbe813ba5a149e884bd607e7
