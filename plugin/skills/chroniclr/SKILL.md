@@ -83,9 +83,9 @@ Rules for recording:
 
 ## Changing recorded decisions
 
-A record that is on the branch your work will merge into is published, and published records are never edited, renamed or deleted, on any branch. Add a record instead:
+A record on the repository's default branch is published, and published records are never edited, renamed or deleted, on any branch. Add a record instead:
 
-- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
+- Replace a published decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
 - Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
 - Record that a claim was confirmed or refuted, or add context found later:
 
@@ -106,7 +106,13 @@ A record that is on the branch your work will merge into is published, and publi
 
 A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records, and a record that makes an existing problem smaller is accepted: withdrawing one of three competing answers, or merging two of three branches, can be done one step at a time.
 
-A record you added on this branch that is not yet on the branch it will merge into is a draft. When review finds it wrong, correct or delete its file rather than adding a record about your own mistake, and fix any record of yours that refers to it. Before you do, check that the file is not on the merge target, for example with `git cat-file -e <target>:<path>`: if that succeeds, the record is published.
+A record that is not on the default branch is a draft. When review finds a draft wrong, do not add a record about the mistake and do not edit the file: remove the file and record the corrected one again with the command that wrote it, so Chroniclr checks it and fills in its fields as for any record. Records that refer to the removed one are drafts too; remove them and record them again, referring to the new ID. Before removing anything, establish that the record is a draft:
+
+1. `git fetch origin` and `git remote set-head origin --auto`, so you check the default branch as it is now. If either fails, stop.
+2. `git rev-parse --verify origin/HEAD`. If it fails, stop.
+3. `git cat-file -e origin/HEAD:<path>`. If it succeeds, the record is published. If it fails, it is a draft.
+
+If you stopped, whether the record is published is unknown: treat it as published, and tell the person you are working for.
 
 Run `chroniclr validate` after changing records. While a record file cannot be read, Chroniclr records nothing, because it cannot check the new record against the file; fix the file first. Scope patterns are relative to the repository root, without `./`, a leading `/` or a trailing `/`: a directory is `dir/**`.
 

@@ -25,13 +25,7 @@ Each decision has a scope of file globs. With the Claude Code plugin installed:
 
 Records are never rewritten. Replacing a decision, withdrawing it, recording that a claim turned out to be false, or noting that a question was really part of a broader one each adds a new file. What applies now is derived from those files, and the reasoning a decision had when it was made stays separate from what was learned later.
 
-This holds for records that have reached the branch decisions are shared from. A record added on a feature branch is a draft until it is merged, and review may correct or remove it by editing the file. To keep published records unchanged, have CI fail when a change modifies, renames or deletes a record file that exists on the base branch:
-
-```sh
-git diff --no-renames --diff-filter=MDT --name-status "origin/$BASE...HEAD" -- ':(glob).chroniclr/*/*.yaml'
-```
-
-The command prints nothing when the change only adds records. See the `published-records` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+This holds for records on the repository's default branch, which are published. A record added on a feature branch is a draft until it is merged; if review finds it wrong, it is removed and recorded again with the CLI. To keep published records unchanged, run [`scripts/check-published-records.sh`](scripts/check-published-records.sh) in CI with the default branch as it was before the change, and the states before and after the change; it fails when a published record file is modified, renamed or deleted. Run `chroniclr validate` in CI as well, and make both checks required on the default branch. The `records` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) shows how.
 
 ## Install
 
