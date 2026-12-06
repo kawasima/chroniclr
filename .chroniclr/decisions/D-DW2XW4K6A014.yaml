@@ -1,0 +1,86 @@
+id: D-DW2XW4K6A014
+question: Q-6BA0VSXQ5GQS
+statement: Agent-facing examples leave out every field Chroniclr fills in or derives (a decision's force, a claim's status), and write each value the agent must choose as the list of choices ("pro|con"), which the schema refuses. A test in spec/ checks the skill's examples against the schemas.
+rationale: A value in an example becomes the agent's input unless the agent replaces it, and Chroniclr cannot tell a copied value from a chosen one. Leaving derived fields out lets the default or the inherited value apply; listing the choices means an example copied unedited is refused with the allowed values instead of recording a choice nobody made. The test keeps later edits of the skill from bringing concrete values back.
+force: preferred
+scope:
+  include:
+  - plugin/skills/**
+  - spec/skill_test.go
+criteria:
+- id: K1
+  text: A record holds no value that nobody chose
+  priority: must
+- id: K2
+  text: The rule holds after later edits of the examples
+  priority: high
+options:
+- id: O1
+  text: Omit derived fields, list the choices for the rest, and test the examples
+  chosen: true
+- id: O2
+  text: Keep concrete example values and tell agents in prose to replace them
+  chosen: false
+  rejectedBecause: The prose rule already said to leave force as precedent, and agents followed the example's value rather than judging it.
+- id: O3
+  text: Have the CLI refuse a weaker force in supersede unless a flag acknowledges it
+  chosen: false
+  rejectedBecause: It handles force only; a copied claim status or extraction would still be recorded. Fixing the examples covers every field.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: 'Agents copied force: precedent from the example into supersede input.'
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: The test fails on the old examples, naming each concrete value.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: The skill's record example set force to precedent and claims[].status to confirmed.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:plugin/skills/chroniclr/SKILL.md
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:99182d5
+- id: C2
+  text: TestSkillExamplesLeaveChoicesToTheAgent fails on the skill at develop with eleven findings.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:spec/skill_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: Agents will pick one of the listed choices rather than give up when the schema refuses the list.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: 'Acceptance scenario W: session 1 records a decision from the skill''s example.'
+consequences:
+  expected:
+  - Copying an example unedited fails with the allowed values for each choice.
+  acceptedTradeoffs:
+  - The examples are not valid input as written.
+reconsiderWhen:
+- text: Agents stall or guess badly when the schema refuses a listed choice.
+  claims:
+  - C3
+- text: Chroniclr gains a way to tell a value the agent chose from one it copied.
+recorded:
+  at: '2026-12-06T02:23:20Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: 32b294528eac8d3b06fe6d01b8314be7bd5acc01

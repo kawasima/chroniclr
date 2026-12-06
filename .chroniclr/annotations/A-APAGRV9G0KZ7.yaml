@@ -1,0 +1,14 @@
+id: A-APAGRV9G0KZ7
+target:
+  decision: D-Q41MTNX7A1WT
+text: 'Review of PR #8 found that the weakening in issue #2 came from the skill as well as the default: its example set force to precedent and its rules told agents to leave force as precedent. The default alone does not stop an agent that copies the example. The examples were changed under the decision on agent-facing examples.'
+provenance:
+  source: github:pull:8
+  assertedBy: human:reviewer
+  recordedBy: agent:claude-code
+  extraction: summary
+recorded:
+  at: '2026-12-06T02:23:20Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: 32b294528eac8d3b06fe6d01b8314be7bd5acc01

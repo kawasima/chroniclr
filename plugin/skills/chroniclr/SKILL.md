@@ -50,28 +50,29 @@ chroniclr record <<'JSON'
   "question": "Q-...",
   "statement": "What was chosen, in one sentence.",
   "rationale": "Why, in a few sentences.",
-  "force": "precedent",
   "scope": {"include": ["src/module/**"]},
   "context": "How the decision came about, in prose.",
-  "criteria": [{"id": "K1", "text": "...", "priority": "must"}],
+  "criteria": [{"id": "K1", "text": "...", "priority": "must|high|medium|low"}],
   "options": [
     {"id": "O1", "text": "...", "chosen": true},
     {"id": "O2", "text": "...", "chosen": false, "rejectedBecause": "..."}
   ],
-  "arguments": [{"option": "O2", "criterion": "K1", "stance": "con", "text": "...", "claims": ["C1"]}],
-  "claims": [{"id": "C1", "text": "...", "kind": "fact", "status": "confirmed",
-              "provenance": {"source": "code:path/File.java", "revision": "git:4f2a91c", "assertedBy": "agent", "extraction": "observation"}}],
+  "arguments": [{"option": "O2", "criterion": "K1", "stance": "pro|con", "text": "...", "claims": ["C1"]}],
+  "claims": [{"id": "C1", "text": "...", "kind": "fact|assumption|requirement|preference|decision",
+              "provenance": {"source": "code:path/File.java", "revision": "git:4f2a91c", "assertedBy": "agent|human:<name>",
+                             "extraction": "quote|summary|inference|observation"}}],
   "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."]},
   "reconsiderWhen": [{"text": "...", "claims": ["C1"]}]
 }
 JSON
 ```
 
-`statement`, `rationale`, `scope` and `reconsiderWhen` are required, and a `preferred` or `required` decision also needs a `question`. Every option says whether it was `chosen`, and exactly one is. Fill in the rest only with what you actually know.
+`statement`, `rationale`, `scope` and `reconsiderWhen` are required, and a `preferred` or `required` decision also needs a `question`. Every option says whether it was `chosen`, and exactly one is. Where the example lists choices such as `"pro|con"`, pick one; Chroniclr refuses the list itself. Fill in the rest only with what you actually know.
 
 Rules for recording:
 
-- Leave `force` as `precedent` unless the person you are working for asked for a stronger one. When superseding, leave `force` out: the successor keeps the strongest force of what it replaces. Give a weaker one only if that is part of the new decision, and say why in `rationale`.
+- Leave `force` out. A new decision is then a `precedent`, and a successor keeps the strongest force of the decisions it replaces. Set `force` only when the force itself is part of what was decided: a stronger one because the person you are working for asked for it, or a weaker successor, with the reason in `rationale`.
+- Leave a claim's `status` out unless you checked the claim: it is then `unverified`. Set `confirmed` or `refuted` only for what you verified yourself or have a source for.
 - Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
 - Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.
 - If you went ahead without verifying a claim, set `"assumed": true`, leave its status `unverified`, and say in `verifyBy` what would settle it.
@@ -84,14 +85,14 @@ Rules for recording:
 
 Records are never edited. Add a record instead:
 
-- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel.
+- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `question` and `force`: the successor answers the same question with the same force. If you give a different question or a weaker force, Chroniclr records it and says what changed.
 - Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
 - Record that a claim was confirmed or refuted, or add context found later:
 
   ```sh
   chroniclr annotate <<'JSON'
-  {"target": {"decision": "D-...", "claim": "C1"}, "status": "refuted",
-   "text": "What you found.", "provenance": {"source": "...", "assertedBy": "agent", "extraction": "observation"}}
+  {"target": {"decision": "D-...", "claim": "C1"}, "status": "confirmed|refuted",
+   "text": "What you found.", "provenance": {"source": "...", "assertedBy": "agent|human:<name>", "extraction": "quote|summary|inference|observation"}}
   JSON
   ```
 
@@ -99,7 +100,7 @@ Records are never edited. Add a record instead:
 
   ```sh
   chroniclr reframe <<'JSON'
-  {"from": "Q-narrow", "to": "Q-broad", "relation": "broader", "reason": "..."}
+  {"from": "Q-narrow", "to": "Q-broad", "relation": "broader|narrower|related", "reason": "..."}
   JSON
   ```
 

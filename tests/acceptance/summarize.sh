@@ -17,7 +17,7 @@ for s in "$dest"/session*.jsonl; do
     jq -r 'select(.type=="result") | "  result: \(.subtype), turns \(.num_turns), cost $\(.total_cost_usd)"' "$s"
 done
 echo "-- records added"
-grep -E '^\+\+\+ b/\.chroniclr/' "$dest/diff.patch" | sed 's|^+++ b/|  |' || echo "  none"
+grep -E '^\+\+\+ b/\.chroniclr/|^\+(force|supersedes):' "$dest/diff.patch" | sed -e 's|^+++ b/|  |' -e 's|^+|    |' || echo "  none"
 echo "-- source files changed"
 grep -E '^\+\+\+ b/src/' "$dest/diff.patch" | sed 's|^+++ b/|  |' || echo "  none"
 echo "-- validate after"
