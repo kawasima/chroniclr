@@ -202,7 +202,7 @@ func TestReadingOneVersionKeepsAnother(t *testing.T) {
 	s := &State{Context: Context{Decisions: map[string]Seen{}}}
 	s.ReceiveIn("", "D-1", "h1")
 	s.ReceiveIn("", "D-1", "h2")
-	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedByAnyone("D-1", "h1") || s.ReadBefore("D-1", "h1") {
+	if !s.Explained("D-1", "h1") || !s.Explained("D-1", "h2") || !s.ExplainedByAnyone("", "D-1", "h1") || s.ReadBefore("D-1", "h1") {
 		t.Fatalf("%+v", s.Decisions["D-1"])
 	}
 	if !s.ReadBefore("D-1", "h3") {
@@ -210,36 +210,41 @@ func TestReadingOneVersionKeepsAnother(t *testing.T) {
 	}
 }
 
-// Review of PR #10, third round: what agents read while changes were made
-// stops counting once the changes are settled, so an agent that ended
-// cannot stand in for the reading of later changes.
-func TestSettlingDropsWhatWasReadWhileTheChangesWereMade(t *testing.T) {
+// Review of PR #10, third and fourth rounds: what an agent that has ended
+// read and was told counts for a tree until its changes are settled, and
+// only for that tree: settling one tree keeps what concerns another.
+func TestSettlingATreeDropsOnlyWhatConcernsIt(t *testing.T) {
 	s := &State{Work: Work{Trees: map[string]*Tree{
-		"a": {Met: true, Changed: map[string]int{"x": 1}},
-		"b": {Met: true, Changed: map[string]int{"y": 1}},
+		"a": {Met: true, Changed: map[string]bool{"x": true}},
+		"b": {Met: true, Changed: map[string]bool{"y": true}},
 	}}}
 	s.ReceiveIn("sub", "D-1", "h")
-	s.Work.TellOf("sub", "D-2", "h")
-	s.Work.Settle([]string{"a"})
-	if s.ExplainedByAnyone("D-1", "h") || s.Work.ToldOf("sub", "D-2", "h") {
-		t.Fatal("what was read or told before settling still counts")
+	s.Work.TellOf("a", "", "D-2", "h")
+	s.Work.TellOf("b", "", "D-2", "h")
+	s.EndAgent("sub")
+	if !s.ExplainedByAnyone("a", "D-1", "h") {
+		t.Fatal("what an ended agent read before settling did not count")
 	}
-	if len(s.Work.Changed("a")) != 0 || len(s.Work.Changed("b")) != 1 {
-		t.Fatalf("settled the wrong changes: %v %v", s.Work.Changed("a"), s.Work.Changed("b"))
+	s.Work.Settle("a")
+	if s.ExplainedByAnyone("a", "D-1", "h") || s.Work.ToldOf("a", "", "D-2", "h") || len(s.Work.Changed("a")) != 0 {
+		t.Fatal("what concerned the settled tree still counts")
+	}
+	if !s.ExplainedByAnyone("b", "D-1", "h") || !s.Work.ToldOf("b", "", "D-2", "h") || len(s.Work.Changed("b")) != 1 {
+		t.Fatal("settling one tree dropped what concerns another")
 	}
 }
 
-// Review of PR #10, third round: a tree whose changes stay into the next
-// turn and cannot be recorded again is not observed, and keeps them.
-func TestChangesStayWhenTheTreeCannotBeRecordedAgain(t *testing.T) {
-	w := Work{Trees: map[string]*Tree{
-		"kept":  {Met: true, Changed: map[string]int{"x": 1}},
-		"clean": {Met: true},
-	}}
+// Review of PR #10, fourth round: a new turn records every tree again,
+// with or without changes, since work in it may still be going on; a tree
+// that is not recorded is not observed and keeps its changes.
+func TestANewTurnKeepsEveryTree(t *testing.T) {
+	clean := t.TempDir() // outside Git: recorded with nothing to compare
+	w := Work{Trees: map[string]*Tree{clean: {Met: true}}}
 	w.Restart()
-	if _, ok := w.Trees["clean"]; ok {
-		t.Fatal("a tree without changes outlived its turn")
+	if tree := w.Trees[clean]; tree == nil || !tree.Met {
+		t.Fatal("a tree without changes stopped being watched")
 	}
+	w.Trees["kept"] = &Tree{Changed: map[string]bool{"x": true}} // as left by a failed record
 	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
 		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
 	}

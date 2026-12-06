@@ -608,7 +608,7 @@ func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 	mustCreate(t, root, r1.ID, r1)
 	o, _ := fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	ctx := o.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 statement D-0000000000R1") || strings.Contains(ctx, "- "+preferredID) {
+	if !strings.Contains(ctx, "(3 in effect)") || !strings.Contains(ctx, "D-0000000000R1 [required] statement D-0000000000R1") || strings.Contains(ctx, "- "+preferredID) {
 		t.Fatalf("unexpected session context: %q", ctx)
 	}
 }

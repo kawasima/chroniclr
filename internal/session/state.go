@@ -93,34 +93,24 @@ type Turn struct {
 }
 
 // Work is what was changed in working trees and not yet settled, and what
-// agents read and were told while it was.
+// agents read and were told while it was, per tree.
 //
-// It is not progress through a list of things to do: every hook derives
+// It is not progress through a list of things to do: every check derives
 // what to tell from these facts, and tells an agent what has not reached
 // it yet. A check that could not be done, or did not fit in a notice, so
 // leaves nothing behind: what it missed has still not reached the agent.
 //
-// Changes belong to the work, not to an agent or a turn: they are observed
-// whoever made them, and they stay until the end of a turn checked them
-// (Settle), so that work going on after a turn ended, such as a background
-// subagent's, is checked at the end of the next one.
+// A fact here is dropped only when it stops being true or is settled,
+// never because a hook event came: a tree stays watched for the session,
+// its changes stay until the end of a turn checked them to the end
+// (Settle), and what was read and told about a tree stays with them.
 type Work struct {
-	// Seq numbers the observations that found changes.
-	Seq int `json:"seq,omitempty"`
-	// Trees holds, per corpus root, the working tree met in this turn and
-	// the changes observed in it and not settled.
+	// Trees holds, per corpus root, the working trees met in the session.
 	Trees map[string]*Tree `json:"trees,omitempty"`
-	// Explained holds, per agent ID ("" for the main agent), the summaries
-	// it received since the work was last settled and still holds.
-	Explained map[string]map[string]Hashes `json:"explained,omitempty"`
-	// Told holds, per agent ID, the decisions it was told since then that
-	// changes fall under.
-	Told map[string]map[string]Hashes `json:"told,omitempty"`
 }
 
-// Tree is what was observed of one working tree. Each field is a fact of
-// its own: a change observed stays true whatever later observations can or
-// cannot be made.
+// Tree is what was observed of one working tree and what agents received
+// since its changes were last settled.
 type Tree struct {
 	// Met is whether the tree was recorded in this turn, or found not to be
 	// in a Git working tree.
@@ -128,56 +118,62 @@ type Tree struct {
 	// Last is the working tree at the last observation, or nil when there
 	// is none: outside Git, or not recorded yet.
 	Last *worktree.Snapshot `json:"last,omitempty"`
-	// Changed maps each file observed to change and not settled, relative
-	// to the corpus root, to the observation (Seq) that last found it. A
-	// file changed and restored between two observations is not in it.
-	Changed map[string]int `json:"changed,omitempty"`
+	// Changed holds the files observed to change and not settled, relative
+	// to the corpus root. A file changed and restored between two
+	// observations is not in it.
+	Changed map[string]bool `json:"changed,omitempty"`
+	// Explained holds, per agent ID ("" for the main agent), the summaries
+	// it received since and still holds.
+	Explained map[string]map[string]Hashes `json:"explained,omitempty"`
+	// Told holds, per agent ID or EndOfTurn, the decisions it was told
+	// that changes of this tree fall under.
+	Told map[string]map[string]Hashes `json:"told,omitempty"`
 }
 
-// Restart is the start of a turn. The trees are recorded again when met:
+// EndOfTurn is the key in Tree.Told of what the end of a turn told the
+// main agent. It is kept apart from what the main agent was told after its
+// commands: the end of a turn names what nobody read, even if the agent
+// was told of it before.
+const EndOfTurn = "end of turn"
+
+// Restart is the start of a turn: every tree is recorded again, so that
 // what changed between turns without being observed, such as the user's
-// own edits, is not the work's. Changes not settled stay.
+// own edits, is not the work's. Changes not settled, and what was read and
+// told about them, stay.
 func (w *Work) Restart() {
 	for root, tree := range w.Trees {
-		if len(tree.Changed) == 0 {
-			delete(w.Trees, root)
-		} else {
-			tree.Met, tree.Last = false, nil
-		}
+		tree.Met, tree.Last = false, nil
+		w.Meet(root)
 	}
 }
 
-// Settle drops the changes of the trees at roots, which the end of a turn
+// Settle drops the changes of the tree at root, which the end of a turn
 // checked to the end, and what agents read and were told while they were
-// made: from now on only what is read and told afterwards counts, with
-// the changes that stay.
-func (w *Work) Settle(roots []string) {
-	for _, root := range roots {
-		if tree := w.Trees[root]; tree != nil {
-			tree.Changed = nil
-		}
+// made: from now on only what is read and told afterwards counts for it.
+func (w *Work) Settle(root string) {
+	if tree := w.Trees[root]; tree != nil {
+		tree.Changed, tree.Explained, tree.Told = nil, nil, nil
 	}
-	w.Explained, w.Told = nil, nil
 }
 
-// Meet records the working tree of the corpus at root the first time the
-// turn meets it. A directory outside Git is recorded as such, so it is not
-// tried again; any other failure is, the next time.
+// Meet records the working tree of the corpus at root if it was not
+// recorded in this turn. A directory outside Git is recorded as such, so it
+// is not tried again; any other failure is, the next time.
 func (w *Work) Meet(root string) {
 	tree := w.Trees[root]
 	if tree != nil && tree.Met {
 		return
 	}
+	if tree == nil {
+		tree = &Tree{}
+		if w.Trees == nil {
+			w.Trees = map[string]*Tree{}
+		}
+		w.Trees[root] = tree
+	}
 	snap, err := worktree.Take(root)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
 		return
-	}
-	if w.Trees == nil {
-		w.Trees = map[string]*Tree{}
-	}
-	if tree == nil {
-		tree = &Tree{}
-		w.Trees[root] = tree
 	}
 	tree.Met, tree.Last = true, snap
 }
@@ -208,22 +204,25 @@ func (w *Work) Observe(root string) error {
 	if rs := corpus.RelPaths(now.Top, root); len(rs) > 0 {
 		prefix = rs[0] + "/"
 	}
-	found := false
 	for _, rel := range changed {
-		if !strings.HasPrefix(rel, prefix) {
-			continue
-		}
-		if !found {
-			found = true
-			w.Seq++
+		if strings.HasPrefix(rel, prefix) {
 			if tree.Changed == nil {
-				tree.Changed = map[string]int{}
+				tree.Changed = map[string]bool{}
 			}
+			tree.Changed[strings.TrimPrefix(rel, prefix)] = true
 		}
-		tree.Changed[strings.TrimPrefix(rel, prefix)] = w.Seq
 	}
 	tree.Last = now
 	return nil
+}
+
+// ObserveAll observes every tree and returns the roots of those observed.
+func (w *Work) ObserveAll() map[string]bool {
+	observed := map[string]bool{}
+	for root := range w.Trees {
+		observed[root] = w.Observe(root) == nil
+	}
+	return observed
 }
 
 // Roots returns the roots of the trees, sorted.
@@ -249,12 +248,19 @@ func (w *Work) Changed(root string) []string {
 	return out
 }
 
-// TellOf records that agent was told that changes fall under the decision
-// with this hash.
-func (w *Work) TellOf(agent, id, hash string) { w.Told = addTo(w.Told, agent, id, hash) }
+// TellOf records that agent was told that changes of the tree at root fall
+// under the decision with this hash.
+func (w *Work) TellOf(root, agent, id, hash string) {
+	if tree := w.Trees[root]; tree != nil {
+		tree.Told = addTo(tree.Told, agent, id, hash)
+	}
+}
 
 // ToldOf reports whether agent was told so.
-func (w *Work) ToldOf(agent, id, hash string) bool { return w.Told[agent][id].Has(hash) }
+func (w *Work) ToldOf(root, agent, id, hash string) bool {
+	tree := w.Trees[root]
+	return tree != nil && tree.Told[agent][id].Has(hash)
+}
 
 func addTo(m map[string]map[string]Hashes, agent, id, hash string) map[string]map[string]Hashes {
 	if m == nil {
@@ -265,6 +271,20 @@ func addTo(m map[string]map[string]Hashes, agent, id, hash string) map[string]ma
 	}
 	m[agent][id] = m[agent][id].With(hash)
 	return m
+}
+
+// forget drops what agent read and was told in every tree. The end of a
+// turn tells the main agent.
+func (w *Work) forget(agent string, read bool) {
+	for _, tree := range w.Trees {
+		if read {
+			delete(tree.Explained, agent)
+		}
+		delete(tree.Told, agent)
+		if agent == "" {
+			delete(tree.Told, EndOfTurn)
+		}
+	}
 }
 
 // Context is what one agent context received.
@@ -311,28 +331,38 @@ func (s *State) Agent(id string) *Context {
 // still counts at the end of the turn.
 func (s *State) EndAgent(id string) {
 	delete(s.Agents, id)
-	delete(s.Work.Told, id)
+	s.Work.forget(id, false)
 }
 
 // ReceiveIn records that the context of agent received the summary of an
 // explanation.
 func (s *State) ReceiveIn(agent, id, hash string) {
 	s.Agent(agent).Receive(id, hash)
-	s.Work.Explained = addTo(s.Work.Explained, agent, id, hash)
+	// It counts for changes made in any tree since, however they were made.
+	for _, tree := range s.Work.Trees {
+		tree.Explained = addTo(tree.Explained, agent, id, hash)
+	}
 }
 
-// ExplainedByAnyone reports whether the main context holds this
-// explanation or some agent received it while the work was done and has
-// not lost it since. A change made through a shell command cannot be
-// traced to the context that made it, so the end of a turn asks only
-// whether anyone working on it read the decision.
-func (s *State) ExplainedByAnyone(id, hash string) bool {
+// ExplainedByAnyone reports whether a context that still exists holds this
+// explanation, or an agent that has ended received it since the changes of
+// the tree at root were last settled. A change made through a shell
+// command cannot be traced to the context that made it, so the end of a
+// turn asks only whether anyone working on it read the decision.
+func (s *State) ExplainedByAnyone(root, id, hash string) bool {
 	if s.Explained(id, hash) {
 		return true
 	}
-	for _, read := range s.Work.Explained {
-		if read[id].Has(hash) {
+	for _, c := range s.Agents {
+		if c.Explained(id, hash) {
 			return true
+		}
+	}
+	if tree := s.Work.Trees[root]; tree != nil {
+		for _, read := range tree.Explained {
+			if read[id].Has(hash) {
+				return true
+			}
 		}
 	}
 	return false
@@ -349,8 +379,7 @@ func (s *State) NextEpoch(agent string) {
 	} else {
 		delete(s.Agents, agent)
 	}
-	delete(s.Work.Explained, agent)
-	delete(s.Work.Told, agent)
+	s.Work.forget(agent, true)
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.

@@ -77,9 +77,6 @@ func (h *handler) dispatch() (*output, error) {
 			if err == nil {
 				s.Work.Meet(root)
 			}
-			for _, r := range s.Work.Roots() {
-				s.Work.Meet(r)
-			}
 			return nil
 		})
 	case "Stop":
@@ -88,9 +85,7 @@ func (h *handler) dispatch() (*output, error) {
 		// What the subagent changed is observed before its context goes, so
 		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
-			for _, root := range s.Work.Roots() {
-				s.Work.Observe(root) // if it fails, the next observation finds it
-			}
+			s.Work.ObserveAll() // what fails is found by the next observation
 			if in.AgentID != "" {
 				s.EndAgent(in.AgentID)
 			}
@@ -243,7 +238,7 @@ func (h *handler) sessionStart() (*output, error) {
 		ctx.Forget(c.Root, c.Diagnostics)
 		inv := invocationFor(h.input.Cwd, root)
 		current := 0
-		var repoWide []string
+		var repoWide []pendingDecision
 		for _, id := range sortedDecisionIDs(c) {
 			d := c.Decisions[id]
 			if c.Status(id).Lifecycle != corpus.Current {
@@ -251,14 +246,17 @@ func (h *handler) sessionStart() (*output, error) {
 			}
 			current++
 			if d.Force == "required" && coversRepository(d.Scope.Include) {
-				repoWide = append(repoWide, fmt.Sprintf("- %s %s", d.ID, render.FirstLine(d.Statement)))
+				if e, err := query.Explain(c, id); err == nil && !ctx.Notified(id, e.ContentHash()) {
+					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d}, e.ContentHash()})
+				}
 			}
 		}
 		n := newNotice()
 		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
 			"When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. " +
 			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
-		n.list("Required decisions that apply to the whole repository:", repoWide, nil, inv.Cmd("resolve", "--path", "<file>"), "")
+		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path", "<file>"), "")
+		delivered(ctx, repoWide, shown, reached)
 		appendProblems(n, ctx, c, inv)
 		return addContext("SessionStart", n.String())
 	})
@@ -396,62 +394,46 @@ const StopChangeHeading = "Chroniclr: files observed to change fall under decisi
 // beforeStop asks once per turn, and only after code was edited, whether
 // anything should be recorded. Code counts as edited when an edit tool
 // changed it or when a change to it was observed in a working tree, whoever
-// made it, even one undone since. Such files under required reading that
-// nobody working on them has read are named first. The turn flags, not
-// stop_hook_active, make sure it asks at most once: a turn that still ends
-// without reading them ends.
+// made it, even one undone since. The changes are checked first, as after a
+// shell command, against what anyone working on them read (checkChanges).
+// The turn flags, not stop_hook_active, make sure it asks at most once: a
+// turn that still ends without reading what it was told ends.
 //
-// The changes this check covered to the end, observed, resolved and told
-// in full, are settled (session.Work.Settle). The others stay, and the end
-// of the next turn checks them again, as it does changes observed from
-// here on by work that outlives the turn.
+// Every Stop observes the trees, so that what was changed after the
+// question was asked stays with the work. The changes of a tree the check
+// covered to the end are settled; the others stay, and the end of the next
+// turn checks them again.
 func (h *handler) beforeStop(s *session.State) *output {
+	observed := s.Work.ObserveAll()
 	if s.Turn.Prompted {
 		return nil
 	}
-	w := &s.Work
-	var groups []corpusChanges
-	observed := map[string]bool{}
-	for _, root := range w.Roots() {
-		// If it fails, what was observed before is still checked.
-		observed[root] = w.Observe(root) == nil
-		if rels := w.Changed(root); len(rels) > 0 {
-			if g, ok := h.unreadChanges(s, root, rels, s.ExplainedByAnyone, nil); ok {
-				groups = append(groups, g)
-			}
-		}
+	// Only the checklist has room kept for it; everything that grows with
+	// the work goes through the notice and its budget.
+	n := newNoticeWithin(len(StopChecklist) + 1)
+	for _, root := range h.checkChanges(s, n, observed, audience{
+		told:      session.EndOfTurn,
+		ctx:       &s.Context,
+		read:      s.ExplainedByAnyone,
+		heading:   StopChangeHeading,
+		howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.",
+	}) {
+		s.Work.Settle(root)
 	}
-	reached := map[string]int{}
-	var reason string
-	if s.Turn.Edited {
-		s.Turn.Prompted = true
-		// Only the checklist has room kept for it; everything that grows
-		// with the work goes through the notice and its budget.
-		n := newNoticeWithin(len(StopChecklist) + 1)
-		c := &s.Context
-		for _, g := range groups {
-			reached[g.root] = tellChanges(n, c, StopChangeHeading,
-				"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.", g, len(groups) > 1)
-			tellUnreadable(n, c, g.root, c.Unshown(g.root, g.unreadable), g.inv, len(groups) > 1)
-		}
-		for _, root := range s.Turn.Roots {
-			if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
-				n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv.Cmd()))
-			}
-		}
-		if reason = n.String(); reason != "" {
-			reason += "\n"
-		}
-	}
-	var settled []string
-	for _, g := range groups {
-		if observed[g.root] && g.complete && reached[g.root] == len(g.unread) {
-			settled = append(settled, g.root)
-		}
-	}
-	w.Settle(settled)
-	if !s.Turn.Prompted {
+	// What the check tells concerns code, and finding code changed marks
+	// the turn as edited, so a turn that edited nothing has nothing to tell.
+	if !s.Turn.Edited {
 		return nil
+	}
+	s.Turn.Prompted = true
+	for _, root := range s.Turn.Roots {
+		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
+			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv.Cmd()))
+		}
+	}
+	reason := n.String()
+	if reason != "" {
+		reason += "\n"
 	}
 	return &output{Decision: "block", Reason: reason + StopChecklist}
 }
@@ -619,7 +601,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 	tellBeyond(n, s, unknownBeyond, t.display(), t.inv, all)
 	unknown := s.Unknown(t.corpus.Root, res.Unreadable)
 	newlyIncomplete := len(unknown) > 0 && len(unknown) == len(res.Unreadable)
-	if !tellUnreadable(n, s, t.corpus.Root, unknown, t.inv, false) {
+	if tellUnreadable(n, s, t.corpus.Root, unknown, t.inv, false) == 0 {
 		newlyIncomplete = false
 	}
 	switch {
@@ -635,9 +617,9 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 }
 
 // tellUnreadable tells the agent that the decisions listed for a file may
-// not be all of them, because of the unreadable files ds, and reports
-// whether it told anything.
-func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diagnostic, inv render.Invocation, several bool) bool {
+// not be all of them, because of the unreadable files ds, and returns how
+// many of them reached it.
+func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diagnostic, inv render.Invocation, several bool) int {
 	var ls []string
 	for _, d := range ds {
 		ls = append(ls, "- "+render.FirstLine(d.Message))
@@ -645,7 +627,7 @@ func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diag
 	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
 	deliveredProblems(s, root, ds, shown, reached)
-	return shown > 0
+	return reached
 }
 
 // requiredReading splits the binding decisions among ds, which pending
@@ -663,13 +645,14 @@ func requiredReading(ds []pendingDecision) (required, beyond []pendingDecision) 
 }
 
 // tellBeyond lists the binding decisions beyond the required ones that
-// cover what, which the agent did not know of. They never stop an edit.
-// all lists them; without it, as when they cover several files, those not
-// shown are named.
-func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what string, inv render.Invocation, all string) {
+// cover what, which the agent did not know of, and returns how many reached
+// it. They never stop an edit. all lists them; without it, as when they
+// cover several files, those not shown are named.
+func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what string, inv render.Invocation, all string) int {
 	heading := fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit:", len(ds), render.MaxRequired, what)
 	shown, reached := n.list(heading, lines(ds), ids(ds), all, fmt.Sprintf("Run `%s` for the ones that bear on it.", inv.Cmd("explain", "<ID>")))
 	delivered(c, ds, shown, reached)
+	return reached
 }
 
 func ids(ds []pendingDecision) []string {
@@ -727,38 +710,17 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 		if receipt {
 			s.ReceiveIn(agent, r.DecisionID, r.ContentHash)
 		}
-		w := &s.Work
 		for _, root := range roots {
-			w.Meet(root) // first met here: compared from now on
-		}
-		// Every change not settled is checked each time, and the agent is
-		// told what has not reached it: required reading it has not done
-		// and was not told of, binding decisions beyond it it does not know
-		// of, and record files it was not shown that could not be read, as
-		// an edit with the edit tools would tell. What a check could not do,
-		// or a notice could not fit, has not reached it, so it comes next
-		// time.
-		reached := func(id, hash string) bool { return c.Explained(id, hash) || w.ToldOf(agent, id, hash) }
-		var groups []corpusChanges
-		for _, root := range w.Roots() {
-			w.Observe(root) // if it fails, what was observed before is still checked
-			if rels := w.Changed(root); len(rels) > 0 {
-				if g, ok := h.unreadChanges(s, root, rels, reached, c.Known); ok {
-					groups = append(groups, g)
-				}
-			}
+			s.Work.Meet(root) // first met here: compared from now on
 		}
 		n := newNotice()
-		several := len(groups) > 1
-		for _, g := range groups {
-			k := tellChanges(n, c, ShellChangeHeading,
-				"Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change, fix it if it does not agree, or say why the decision no longer holds; if you did not make it, say so rather than change it.", g, several)
-			for _, u := range g.unread[:k] {
-				w.TellOf(agent, u.Decision.ID, u.hash)
-			}
-			tellBeyond(n, c, g.beyond, "the files observed to change"+inCorpus(g.root, g.inv, several), g.inv, "")
-			tellUnreadable(n, c, g.root, c.Unshown(g.root, g.unreadable), g.inv, several)
-		}
+		h.checkChanges(s, n, s.Work.ObserveAll(), audience{
+			told:      agent,
+			ctx:       c,
+			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
+			heading:   ShellChangeHeading,
+			howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change, fix it if it does not agree, or say why the decision no longer holds; if you did not make it, say so rather than change it.",
+		})
 		hinted := map[string]bool{}
 		for _, target := range targets {
 			hint := ""

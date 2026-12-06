@@ -53,9 +53,9 @@ const maxFilesNamed = 3
 
 // unreadChanges returns the decisions of the corpus at root whose reading
 // an edit of one of the files rels (relative to the corpus root) would
-// require, except those skip holds, strongest force first, then by ID.
-// With known, it also returns the binding decisions beyond the required
-// reading that known does not hold. Files under .chroniclr/ are not code;
+// require, except those skip holds, strongest force first, then by ID,
+// and the binding decisions beyond the required reading that known does
+// not hold. Files under .chroniclr/ are not code;
 // any other file marks the turn as edited. It reports false when the
 // corpus could not be loaded.
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) (corpusChanges, bool) {
@@ -80,7 +80,7 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 		g.complete = g.complete && res.Complete
 		required, more := requiredReading(ds)
 		for _, d := range more {
-			if known != nil && !known(d.Decision.ID, d.hash) {
+			if !known(d.Decision.ID, d.hash) {
 				beyond[d.Decision.ID] = d
 			}
 		}
@@ -113,6 +113,60 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 		return a.ID < b.ID
 	})
 	return g, true
+}
+
+// audience is whom a check of the changes tells, and whose reading counts.
+type audience struct {
+	// told is the key of what this check told in session.Tree.Told.
+	told string
+	ctx  *session.Context
+	// read reports whether the reading of a decision covering changes in
+	// the tree at root was done.
+	read               func(root, id, hash string) bool
+	heading, howToRead string
+}
+
+// checkChanges checks every change not settled against what a has read
+// and been told, and tells it what has not reached it: the required
+// reading not done and not told, the binding decisions beyond it that it
+// does not know of, and record files it was not shown that could not be
+// read, as an edit with the edit tools would tell. What a check could not
+// find, or the notice could not fit, has not reached it, so a later check
+// tells it. Shell commands and the end of a turn both check this way; they
+// differ only in a.
+//
+// It returns the roots whose changes it checked to the end: observed,
+// resolved completely and everything found told.
+func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]bool, a audience) (done []string) {
+	w := &s.Work
+	var groups []corpusChanges
+	for _, root := range w.Roots() {
+		rels := w.Changed(root)
+		if len(rels) == 0 {
+			if observed[root] {
+				done = append(done, root)
+			}
+			continue
+		}
+		skip := func(id, hash string) bool { return a.read(root, id, hash) || w.ToldOf(root, a.told, id, hash) }
+		if g, ok := h.unreadChanges(s, root, rels, skip, a.ctx.Known); ok {
+			groups = append(groups, g)
+		}
+	}
+	several := len(groups) > 1
+	for _, g := range groups {
+		told := tellChanges(n, a.ctx, a.heading, a.howToRead, g, several)
+		for _, u := range g.unread[:told] {
+			w.TellOf(g.root, a.told, u.Decision.ID, u.hash)
+		}
+		beyond := tellBeyond(n, a.ctx, g.beyond, "the files observed to change"+inCorpus(g.root, g.inv, several), g.inv, "")
+		unshown := a.ctx.Unshown(g.root, g.unreadable)
+		unreadable := tellUnreadable(n, a.ctx, g.root, unshown, g.inv, several)
+		if observed[g.root] && g.complete && told == len(g.unread) && beyond == len(g.beyond) && unreadable == len(unshown) {
+			done = append(done, g.root)
+		}
+	}
+	return done
 }
 
 // tellChanges lists the decisions of g under heading, followed by how to
