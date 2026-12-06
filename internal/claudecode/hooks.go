@@ -2,7 +2,9 @@ package claudecode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/kawasima/chroniclr"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -40,19 +43,71 @@ func Handle(in io.Reader, out io.Writer) error {
 	}
 	h := &handler{input: &input}
 	result, err := h.dispatch()
-	if err != nil || result == nil {
-		return err
+	switch {
+	case errors.Is(err, session.ErrLost):
+		// The hook did its work, on a state started over and saved.
+		result, err = tell(input.HookEventName, result, "Chroniclr: "+err.Error()+"."), nil
+	case err != nil:
+		result = failed(result, input.HookEventName, err)
 	}
-	return json.NewEncoder(out).Encode(result)
+	if result != nil {
+		if werr := json.NewEncoder(out).Encode(result); werr != nil {
+			return werr
+		}
+	}
+	return err
+}
+
+// contextEvents are the events whose output can add to the agent's
+// context.
+var contextEvents = map[string]bool{"SessionStart": true, "UserPromptSubmit": true, "PreToolUse": true, "PostToolUse": true, "PostToolUseFailure": true}
+
+// failed tells the agent and the person that a hook could not do its
+// work. What lifts a refusal, and what keeps the question at the end of a
+// turn from being asked again, is recorded in the session's state, which a
+// failed hook may not have saved: a refusal from it might never be lifted,
+// and a turn might never end. So a hook that failed never refuses or
+// blocks; it says what it would have asked instead, since work going on
+// unchecked must not go on unnoticed.
+func failed(out *output, event string, err error) *output {
+	if out != nil {
+		if hs := out.HookSpecificOutput; hs != nil && hs.PermissionDecision == "deny" {
+			hs.AdditionalContext = strings.TrimSpace("Chroniclr would have refused this edit until:\n\n" + hs.PermissionDecisionReason + "\n\n" + hs.AdditionalContext)
+			hs.PermissionDecision, hs.PermissionDecisionReason = "", ""
+		}
+		if out.Decision == "block" {
+			out.SystemMessage = strings.TrimSpace(out.SystemMessage + " Chroniclr would have asked before the turn ended: " + out.Reason)
+			out.Decision, out.Reason = "", ""
+		}
+	}
+	return tell(event, out, fmt.Sprintf("Chroniclr could not finish its %s hook: %v. It neither refuses nor stops work when it cannot record that, so decisions covering this work may not have been applied to it: do what it would have asked, and tell the person you work for.", event, err))
 }
 
 type handler struct {
 	input *Input
+	// corpora are the corpora this hook has loaded, by root: one hook reads
+	// each at most once.
+	corpora map[string]*corpus.Corpus
+}
+
+// corpus returns the corpus at root, loaded once per hook.
+func (h *handler) corpus(root string) *corpus.Corpus {
+	c := h.corpora[root]
+	if c == nil {
+		if h.corpora == nil {
+			h.corpora = map[string]*corpus.Corpus{}
+		}
+		c = corpus.Load(root)
+		h.corpora[root] = c
+	}
+	return c
 }
 
 // ctx is the context of the agent the event comes from.
 func (h *handler) ctx(s *session.State) *session.Context { return s.Agent(h.input.AgentID) }
 
+// update runs fn on the session's state and saves it. Its output is
+// returned even when saving failed, with the error.
 func (h *handler) update(create bool, fn func(*session.State) *output) (*output, error) {
 	var result *output
 	err := session.Update(h.input.SessionID, create, func(s *session.State) error {
@@ -62,56 +117,75 @@ func (h *handler) update(create bool, fn func(*session.State) *output) (*output,
 	return result, err
 }
 
-func (h *handler) dispatch() (*output, error) {
-	in := h.input
-	switch in.HookEventName {
-	case "SessionStart":
-		return h.sessionStart()
-	case "UserPromptSubmit":
+// events maps each hook event the plugin registers to what handles it.
+// The plugin registers every tool for the tool events; which tools are
+// handled is decided here alone.
+var events = map[string]func(*handler) (*output, error){
+	// Whether the releases match does not depend on the records or the
+	// session's state, and a start that failed is when it matters most. A
+	// prompt asks again, since either may be updated during a session.
+	"SessionStart": func(h *handler) (*output, error) {
+		out, err := h.sessionStart()
+		return tell("SessionStart", out, releaseNotice()), err
+	},
+	"UserPromptSubmit": func(h *handler) (*output, error) {
 		// It also arrives when a background subagent reports back: work
 		// not settled stays (session.Work).
-		root, err := findRoot(in.Cwd)
-		return h.update(false, func(s *session.State) *output {
+		root, rerr := findRoot(h.input.Cwd)
+		out, err := h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
 			s.Work.Restart()
-			if err == nil {
+			if rerr == nil {
 				s.Work.Meet(root)
 			}
 			return nil
 		})
-	case "Stop":
-		return h.update(false, h.beforeStop)
-	case "SubagentStop":
+		return tell("UserPromptSubmit", out, releaseNotice()), err
+	},
+	"Stop": func(h *handler) (*output, error) { return h.update(false, h.beforeStop) },
+	"SubagentStop": func(h *handler) (*output, error) {
 		// What the subagent changed is observed before its context goes, so
 		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
 			s.Work.ObserveAll() // what fails is found by the next observation
-			if in.AgentID != "" {
-				s.EndAgent(in.AgentID)
+			if h.input.AgentID != "" {
+				s.EndAgent(h.input.AgentID)
 			}
 			return nil
 		})
-	case "PostToolUseFailure":
-		// A command that failed may still have changed files.
-		if shellTools[in.ToolName] {
-			return h.afterBash(false)
-		}
-	case "PostToolUse":
-		switch {
-		case shellTools[in.ToolName]:
-			return h.afterBash(true)
-		case in.ToolName == "Read":
-			return h.withFile(h.afterRead)
-		case editTools[in.ToolName]:
-			return h.withFile(h.afterEdit)
-		}
-	case "PreToolUse":
-		switch {
-		case shellTools[in.ToolName]:
+	},
+	"PreToolUse": func(h *handler) (*output, error) {
+		switch t := h.input.ToolName; {
+		case shellTools[t]:
 			return h.beforeBash()
-		case editTools[in.ToolName]:
+		case editTools[t]:
 			return h.withFile(h.beforeEdit)
 		}
+		return nil, nil
+	},
+	"PostToolUse": func(h *handler) (*output, error) {
+		switch t := h.input.ToolName; {
+		case shellTools[t]:
+			return h.afterBash(true)
+		case t == "Read":
+			return h.withFile(h.afterRead)
+		case editTools[t]:
+			return h.withFile(h.afterEdit)
+		}
+		return nil, nil
+	},
+	// A command that failed may still have changed files.
+	"PostToolUseFailure": func(h *handler) (*output, error) {
+		if shellTools[h.input.ToolName] {
+			return h.afterBash(false)
+		}
+		return nil, nil
+	},
+}
+
+func (h *handler) dispatch() (*output, error) {
+	if handle := events[h.input.HookEventName]; handle != nil {
+		return handle(h)
 	}
 	return nil, nil
 }
@@ -153,10 +227,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	if len(corpus.RelPaths(root, path)) == 0 {
 		return nil, nil
 	}
-	c, err := corpus.Load(root)
-	if err != nil {
-		return nil, err
-	}
+	c := h.corpus(root)
 	t, _ := newTarget(c, h.input.Cwd, path)
 	return h.update(true, func(s *session.State) *output {
 		s.Loaded(c.Root, c.Diagnostics)
@@ -222,9 +293,7 @@ func (h *handler) sessionStart() (*output, error) {
 	root, err := findRoot(h.input.Cwd)
 	var c *corpus.Corpus
 	if err == nil {
-		if c, err = corpus.Load(root); err != nil {
-			return nil, err
-		}
+		c = h.corpus(root)
 	}
 	return h.update(c != nil, func(s *session.State) *output {
 		if h.input.Source == "compact" || h.input.Source == "clear" {
@@ -245,7 +314,7 @@ func (h *handler) sessionStart() (*output, error) {
 				continue
 			}
 			current++
-			if d.Force == "required" && coversRepository(d.Scope.Include) {
+			if d.Force == "required" && coversRepository(d.Scope) {
 				if e, err := query.Explain(c, id); err == nil && !ctx.Notified(id, e.ContentHash()) {
 					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d}, e.ContentHash()})
 				}
@@ -253,7 +322,7 @@ func (h *handler) sessionStart() (*output, error) {
 		}
 		n := newNotice()
 		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
-			"When a decision covers code you read or edit you will be told; run `chroniclr explain <ID>` to read why it was made before changing that code. " +
+			fmt.Sprintf("When a decision covers code you read or edit you will be told; run `%s` to read why it was made before changing that code. ", inv.Cmd("explain", "<ID>")) +
 			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
 		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path", "<file>"), "")
 		delivered(ctx, repoWide, shown, reached)
@@ -262,8 +331,13 @@ func (h *handler) sessionStart() (*output, error) {
 	})
 }
 
-func coversRepository(include []string) bool {
-	for _, p := range include {
+// coversRepository reports whether s covers every file: an exclusion
+// leaves some out.
+func coversRepository(s decision.Scope) bool {
+	if len(s.Exclude) > 0 {
+		return false
+	}
+	for _, p := range s.Include {
 		if p == "**" || p == "**/*" {
 			return true
 		}
@@ -381,7 +455,7 @@ func markEdited(s *session.State, root string) {
 // StopChecklist is returned once per turn in which code was edited.
 const StopChecklist = `Before you finish, check whether this turn produced design knowledge that later sessions will need. Chroniclr keeps it; the code alone will not.
 - Did you settle a question the code will not explain by itself? Record it with ` + "`chroniclr record`" + ` (and ` + "`chroniclr question record`" + ` for a new question).
-- Did you replace or drop a recorded decision, merged or not? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `. A record that was itself written wrong and is not on the default branch is recorded again instead (see the chroniclr skill).
+- Did you replace or drop a recorded decision, merged or not? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `. Only a record that was itself written wrong, whose corrected form records the same decision and which is not on the default branch, is recorded again instead (see the chroniclr skill).
 - Did you learn something about an existing decision, such as a claim that turned out true or false? Use ` + "`chroniclr annotate`" + `.
 - Did you reject an option worth remembering? Put it in the decision's options with rejectedBecause.
 - Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.
@@ -425,7 +499,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 		ctx:       &s.Context,
 		read:      s.ExplainedByAnyone,
 		heading:   StopChangeHeading,
-		howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or say why the decision no longer holds. If a change was not made in this turn, say so.",
+		howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
 	}) {
 		s.Work.Settle(root)
 	}
@@ -484,7 +558,7 @@ func (p pendingDecision) line() string {
 	if n := len(p.Diagnostics); n > 0 {
 		note = fmt.Sprintf(" (%d problem(s) reported; explain shows them)", n)
 	}
-	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.FirstLine(p.Decision.Statement), note)
+	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.OneLine(p.Decision.Statement), note)
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
@@ -604,7 +678,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 		// MaxRequired lines of bounded length always fit.
 		shown, reached := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, ids(missing), all,
 			fmt.Sprintf("Run `%s` for each one as a command of its own, with nothing piped or chained, and read it; then retry the edit. ", t.inv.Cmd("explain", "<ID>"))+
-				"You are asked to know these decisions, not to obey them blindly: if you conclude one no longer holds, say so and why.")
+				"You are asked to know these decisions, not to obey them blindly; each says what departing from it takes.")
 		delivered(s, missing, shown, reached)
 	}
 	tellBeyond(n, s, unknownBeyond, t.display(), t.inv, all)
@@ -631,7 +705,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diagnostic, inv render.Invocation, several bool) int {
 	var ls []string
 	for _, d := range ds {
-		ls = append(ls, "- "+render.FirstLine(d.Message))
+		ls = append(ls, "- "+render.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
@@ -728,7 +802,7 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
 			heading:   ShellChangeHeading,
-			howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change, fix it if it does not agree, or say why the decision no longer holds; if you did not make it, say so rather than change it.",
+			howToRead: "Run `%s` for each one as a command of its own, with nothing piped or chained, and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
 		})
 		hinted := map[string]bool{}
 		for _, target := range targets {
@@ -753,9 +827,56 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 	untold := s.Unshown(c.Root, c.Errors())
 	var ls []string
 	for _, d := range untold {
-		ls = append(ls, "- "+render.FirstLine(d.Message))
+		ls = append(ls, "- "+render.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been shown%s:", len(untold), inCorpus(c.Root, inv, false)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Decisions involved say so when explained.")
 	deliveredProblems(s, c.Root, untold, shown, reached)
+}
+
+// releaseNotice says that the plugin Claude Code loaded is not the release
+// the command was built from, or "" when it is or no plugin runs the hook:
+// the skill and hook settings then describe another program than the one
+// the hooks run. The plugin's directory is known only to a hook the plugin
+// runs. A command older than this check, 0.2.0, cannot tell.
+func releaseNotice() string {
+	dir := os.Getenv("CLAUDE_PLUGIN_ROOT")
+	if dir == "" {
+		return ""
+	}
+	plugin := ""
+	if b, err := os.ReadFile(filepath.Join(dir, ".claude-plugin", "plugin.json")); err == nil {
+		plugin, _ = chroniclr.ManifestVersion(b)
+	}
+	if plugin == chroniclr.Version() {
+		return ""
+	}
+	if plugin == "" {
+		plugin = "of unknown version"
+	} else {
+		plugin = "version " + plugin
+	}
+	return fmt.Sprintf("Chroniclr: the plugin Claude Code loaded is %s, but the chroniclr command is version %s, so the skill and hook settings do not match the program the hooks run. "+
+		"Install the same release of both: update the chroniclr plugin from /plugin and run /reload-plugins, and run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`.", plugin, chroniclr.Version())
+}
+
+// tell puts msg, for the agent and the person, before what the output of
+// event already says.
+func tell(event string, out *output, msg string) *output {
+	if msg == "" {
+		return out
+	}
+	if out == nil {
+		out = &output{}
+	}
+	out.SystemMessage = strings.TrimSpace(out.SystemMessage + " " + msg)
+	switch hs := out.HookSpecificOutput; {
+	case hs != nil && hs.PermissionDecision != "":
+		hs.PermissionDecisionReason = strings.TrimSpace(msg + "\n\n" + hs.PermissionDecisionReason)
+	case hs != nil:
+		hs.AdditionalContext = strings.TrimSpace(msg + "\n\n" + hs.AdditionalContext)
+	case contextEvents[event]:
+		out.HookSpecificOutput = &specificOutput{HookEventName: event, AdditionalContext: msg}
+	}
+	return out
 }

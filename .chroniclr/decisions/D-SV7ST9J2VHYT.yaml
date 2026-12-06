@@ -1,0 +1,45 @@
+id: D-SV7ST9J2VHYT
+question: Q-3EZ0WSQP6Q5J
+statement: A hook that cannot finish never stops the agent's work, but it tells the agent and the person what it could not do, in the hook's output rather than on stderr, and prints what it decided before failing, such as a refusal decided before the session's state could be saved.
+rationale: 'Failing open is right for a tool that must not stop work, but with the error only on a stderr Claude Code does not show, it turned into failing silently: work went on as if it had been checked. A decision told twice because its telling could not be recorded costs a repeated notice; a refusal dropped lets an edit through unread. Records still hold only what an output contained.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/hooks.go
+  - internal/cli/commands.go
+context: 'An audit of PR #11 reproduced that a corpus whose directory of withdrawals was a file, and a session state directory that could not be written, both let an edit under a required decision go ahead with no output and exit 0.'
+options:
+- id: O1
+  text: Tell the failure in the output and print what was decided
+  chosen: true
+- id: O2
+  text: 'Fail closed: refuse edits while a hook cannot finish'
+  chosen: false
+  rejectedBecause: A broken state directory or Git would stop all work until a person fixed it, and the hooks promise never to stop work.
+- id: O3
+  text: Keep failing open with the error on stderr
+  chosen: false
+  rejectedBecause: Claude Code shows stderr of a hook that exits 0 only in verbose mode, so no one learns the checks did not run.
+claims:
+- id: C1
+  text: With the state directory read-only, a PreToolUse Edit under a required unread decision printed nothing and exited 0 before this change, and prints the refusal with the failure after it.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/release_test.go TestAHookThatFailsSaysSoAndKeepsWhatItDecided
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f5bdc07
+consequences:
+  expected:
+  - A broken state or corpus is noticed by the agent and the person at the next hook.
+  acceptedTradeoffs:
+  - While the state cannot be saved, every hook repeats the failure and what it tells.
+reconsiderWhen:
+- text: Claude Code shows the stderr of hooks that exit 0 to the agent.
+recorded:
+  at: '2026-12-06T09:46:37Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 0e46113203f6a9a833dfdcde1042e681bce0808b

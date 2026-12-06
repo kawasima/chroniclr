@@ -1,0 +1,100 @@
+id: D-496WJCENN7BH
+question: Q-G9H7DRNCCGTX
+statement: Write the version once, in plugin/.claude-plugin/plugin.json, which the command embeds; raise it in every pull request that changes the command or the plugin, as CI checks; and at SessionStart compare it with the manifest of the plugin that runs the hook, telling the agent and the person when they differ.
+rationale: Claude Code replaces an installed plugin only when its version changes, so a fixed version kept every installed plugin at its first release while the command moved on. One place for the version keeps the command and the plugin from naming different releases, and comparing at SessionStart tells a session that runs with parts of two releases, which no check in the repository can see.
+force: precedent
+scope:
+  include:
+  - version.go
+  - plugin/.claude-plugin/plugin.json
+  - internal/claudecode/hooks.go
+  - .github/workflows/ci.yml
+context: 'Reviewing the records of PR #10 found that the installed plugin was still the release of PR #7 and the command that of PR #9, so the session that fixed #5 worked without the skill''s rules on drafts and assertedBy, and PR #10''s hooks for Bash, failed Bash and subagents were never registered.'
+criteria:
+- id: K1
+  text: A session never runs the hooks and the skill of different releases without being told
+  priority: must
+- id: K2
+  text: One place names the release
+  priority: high
+options:
+- id: O1
+  text: One version in the plugin manifest, embedded in the command, raised by every change, compared at SessionStart
+  chosen: true
+- id: O2
+  text: Leave the version out, so Claude Code takes the commit as the version
+  chosen: false
+  rejectedBecause: Every commit becomes an update, but the command cannot know the commit its plugin was installed from, so a mismatch goes unseen.
+- id: O3
+  text: Ship the command inside the plugin and run it from the plugin's directory
+  chosen: false
+  rejectedBecause: The plugin would need a built binary for every platform in the repository, and the command is also used without Claude Code.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: A session with a plugin of another release is told at its start.
+  claims:
+  - C4
+- option: O2
+  criterion: K1
+  stance: con
+  text: The command has nothing to compare with.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: installed_plugins.json recorded chroniclr at commit 99182d5 with version 0.1.0 while develop was at c035c6c, and the chroniclr on PATH was built from 97988a3.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: ~/.claude/plugins/installed_plugins.json and go version -m
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Claude Code's documentation says plugin update and auto-update compute the plugin's version again and do not replace the cached copy when it matches the installed record.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/plugins/loading.md#versions-and-updates
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: Claude Code sets CLAUDE_PLUGIN_ROOT for the hooks a plugin runs.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Start a session with the plugin installed at another version than the command and see the SessionStart message.
+- id: C4
+  text: TestSessionStartTellsWhenThePluginIsAnotherRelease passes for the same release, another release, a missing manifest and no plugin.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/release_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69e2b25
+consequences:
+  expected:
+  - Installed plugins are offered each release.
+  - A session that runs parts of two releases is told so at its start.
+  acceptedTradeoffs:
+  - Parallel pull requests that both raise the version conflict on plugin.json.
+  - A pull request that changes only tests or records raises nothing.
+reconsiderWhen:
+- text: Claude Code does not set CLAUDE_PLUGIN_ROOT for plugin hooks, so the comparison never runs.
+  claims:
+  - C3
+- text: The command is distributed with the plugin.
+recorded:
+  at: '2026-12-06T09:11:51Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 69e2b2567b39198b06a9bac764d609944a6fb52e

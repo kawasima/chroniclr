@@ -1,0 +1,64 @@
+id: D-53EDZ3C0DB91
+question: Q-3EZ0WSQP6Q5J
+statement: A hook that cannot do its work never stops the agent's work, but tells the agent and the person what it could not do, in the hook's output rather than on stderr, and prints what it decided before failing, such as a refusal decided before the session's state could be saved. A session state that cannot be read is started over, and the hook that finds it says that what was observed before is lost.
+rationale: 'Failing open is right for a tool that must not stop work, but with the error only on a stderr Claude Code does not show, it turned into failing silently: work went on as if it had been checked. A decision told twice because its telling could not be recorded costs a repeated notice; a refusal dropped lets an edit through unread. A corrupt state started over without a word hid the same kind of loss. Saving the state with fsync on every hook would make corruption rarer at a cost of milliseconds per hook; telling it costs nothing when it does not happen.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/**
+  - internal/session/**
+  - internal/cli/commands.go
+  exclude:
+  - '**/*_test.go'
+context: 'An audit of PR #11 reproduced that a corpus whose directory of withdrawals was a file, and a session state directory that could not be written, both let an edit under a required decision go ahead with no output and exit 0. A later pass found a corrupt state file replaced silently.'
+options:
+- id: O1
+  text: Tell the failure in the output and print what was decided
+  chosen: true
+- id: O2
+  text: 'Fail closed: refuse edits while a hook cannot finish'
+  chosen: false
+  rejectedBecause: A broken state directory or Git would stop all work until a person fixed it, and the hooks promise never to stop work.
+- id: O3
+  text: Keep failing open with the error on stderr
+  chosen: false
+  rejectedBecause: Claude Code shows stderr of a hook that exits 0 only in verbose mode, so no one learns the checks did not run.
+- id: O4
+  text: Sync the state file on every save
+  chosen: false
+  rejectedBecause: It costs every hook a flush to disk to make a rare loss rarer, and the loss still has to be told when it happens.
+claims:
+- id: C1
+  text: With the state directory read-only, a PreToolUse Edit under a required unread decision printed nothing and exited 0 before this change, and prints the refusal with the failure after it.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/release_test.go TestAHookThatFailsSaysSoAndKeepsWhatItDecided
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f5bdc07
+- id: C2
+  text: 'TestAnUnreadableStateIsStartedOverAndTold passes: an unreadable state is started over, saved, and reported once.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/state_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a084b79
+consequences:
+  expected:
+  - A broken state or corpus is noticed by the agent and the person at the next hook.
+  acceptedTradeoffs:
+  - While the state cannot be saved, every hook repeats the failure and what it tells.
+reconsiderWhen:
+- text: Claude Code shows the stderr of hooks that exit 0 to the agent.
+supersedes:
+- D-SV7ST9J2VHYT
+recorded:
+  at: '2026-12-06T10:54:15Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: a084b790e222a296773e9023d8a408b8db7ea4a7

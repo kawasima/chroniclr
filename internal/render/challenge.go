@@ -12,7 +12,7 @@ import (
 func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int, error) {
 	d := ch.Decision
 	var b strings.Builder
-	fmt.Fprintf(&b, "Force: %s. Status: %s.\n", d.Force, ch.Status.Lifecycle)
+	fmt.Fprintf(&b, "Force: %s. %s Status: %s.\n", d.Force, d.Force.Meaning(), ch.Status.Lifecycle)
 	diagnostics(&b, ch.Diagnostics)
 	incompleteNote(&b, len(ch.Unreadable), "this list", inv)
 	b.WriteString("\nThis lists everything the decision rests on and what was set aside, with what to weigh in each. It does not argue for or against the decision.\n")
@@ -77,6 +77,6 @@ func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int
 		return en
 	}).written())
 	b.WriteString(annotationsBlock(ch.Annotations).written())
-	heading := fmt.Sprintf("# Challenging %s: %s", d.ID, FirstLine(d.Statement))
+	heading := fmt.Sprintf("# Challenging %s", d.ID)
 	return Page(heading, b.String(), at, inv, "challenge", d.ID)
 }

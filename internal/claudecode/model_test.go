@@ -42,12 +42,12 @@ import (
 // keeps what the test did; it shares nothing with the hooks' state but the
 // corpus resolution.
 //
-// By default it makes a few short runs, to keep the package's tests fast;
+// By default it makes one short run, to keep the package's tests fast;
 // CHRONICLR_MODEL_RUNS=<runs>x<steps> makes more and longer ones, as CI
-// does, which reach the longer sequences some defects need.
+// does on every system, which reach the sequences some defects need.
 func TestHooksKeepTheirPromisesOverRandomWork(t *testing.T) {
 	t.Parallel()
-	runs, steps := 6, 30
+	runs, steps := 1, 30
 	if v := os.Getenv("CHRONICLR_MODEL_RUNS"); v != "" {
 		if _, err := fmt.Sscanf(v, "%dx%d", &runs, &steps); err != nil {
 			t.Fatalf("CHRONICLR_MODEL_RUNS=%q: %v", v, err)
@@ -66,9 +66,10 @@ var decisionIDs = regexp.MustCompile(`D-[0-9A-Z]{12}`)
 const (
 	// brokenRecord is a record file that cannot be read when present.
 	brokenRecord = ".chroniclr/decisions/D-0000000000X1.yaml"
-	// unloadable, when present, is a file where a directory of records
-	// belongs, so that the corpus cannot be loaded.
-	unloadable = ".chroniclr/reframings"
+	// unloadable, when present, is a file where the directory of
+	// withdrawals belongs: no withdrawal is known, so neither is whether a
+	// decision found is in effect.
+	unloadable = ".chroniclr/withdrawals"
 )
 
 var modelFiles = []string{"src/ast/Node.java", "src/util/Strings.java", "src/hot0/A.java", "src/hot1/A.java", "src/hot2/A.java"}
@@ -118,16 +119,14 @@ type model struct {
 func runModel(t *testing.T, r *rand.Rand, steps int) {
 	root := gitFixture(t)
 	hotDecisions(t, root)
-	c, err := corpus.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := corpus.Load(root)
 	m := &model{t: t, root: root,
 		content: map[string]string{"src/ast/Node.java": head["src/ast/Node.java"], "src/util/Strings.java": head["src/util/Strings.java"]},
 		changed: map[string]bool{}, live: map[string]map[string]bool{}, window: map[string]map[string]bool{},
 		toldShell: map[string]map[string]bool{}, namedAtStop: map[string]bool{}, knownMain: map[string]bool{},
 		corpus: c, met: true, toldBroken: map[string]int{},
 	}
+	var err error
 	if m.index, err = os.ReadFile(filepath.Join(root, ".git", "index")); err != nil {
 		t.Fatal(err)
 	}
@@ -296,13 +295,12 @@ func (m *model) incomplete() bool {
 // problems checks what an agent was told of a broken record. A hook that
 // checks changes reads the records, and so sees them fixed.
 func (m *model) problems(agent, out string) {
-	if m.content[unloadable] != "" {
-		return // the records were not read
-	}
 	if len(m.changed) > 0 && m.content[brokenRecord] == "" {
 		m.fixSeen = true
 	}
-	told := strings.Contains(out, "could not read")
+	// The promise is checked for the broken file; the directory of
+	// withdrawals may be told with it.
+	told := strings.Contains(out, brokenRecord+" could not be read")
 	switch {
 	case told && m.toldBroken[agent] == m.breaking+1:
 		m.t.Errorf("problems: %s was told again of a breaking it knows:\n%s", agentName(agent), out)
@@ -378,9 +376,6 @@ func add(m map[string]map[string]bool, k, v string) {
 
 func (m *model) shell(agent, explain string) {
 	stdout := ""
-	if m.content[unloadable] != "" {
-		explain = "" // explain fails: the records cannot be loaded
-	}
 	if explain != "" {
 		stdout = summary(m.t, m.root, explain)
 		add(m.live, agent, explain)

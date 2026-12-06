@@ -15,6 +15,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # More runs of the model test than a local run makes; the step below
+      # makes longer ones on Linux.
+      CHRONICLR_MODEL_RUNS: 6x30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,7 +33,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CHRONICLR_MODEL_RUNS: 80x60
-        run: go test -run TestHooksKeepTheirPromisesOverRandomWork ./internal/claudecode
+        run: go test ./internal/claudecode
 
   cross:
     runs-on: ubuntu-latest
@@ -81,3 +85,25 @@ jobs:
           else
             scripts/check-published-records.sh "origin/$CANONICAL" "$PUSH_BEFORE" HEAD
           fi
+
+  # The command and the plugin are installed separately, and Claude Code
+  # replaces an installed plugin only when its version changes, so a change
+  # to what is released must raise the version, and two releases must never
+  # share one. scripts/release says what is released and checks the rule.
+  # It runs on pull requests only: the default branch requires this check
+  # on a branch up to date with it, so two pull requests cannot both merge
+  # with the same version.
+  release:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: A change to what is released has a higher version
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: go run ./scripts/release "$PR_BASE"

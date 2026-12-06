@@ -1,0 +1,129 @@
+id: D-Z08H1PW8DVRP
+question: Q-G9H7DRNCCGTX
+statement: 'Every change to what is released raises its version, a MAJOR.MINOR.PATCH that never goes down, so that two releases never share one. What is released is what this decision''s scope covers, before or after the change: every file except those plainly in neither the plugin nor the command. The version is written once, in plugin/.claude-plugin/plugin.json, which the command embeds and compares with the loaded plugin''s at every session start and every prompt; the plugin runs nothing but chroniclr hook.'
+rationale: 'Claude Code takes the version as the identity of an installed plugin, so two releases sharing one leave installed plugins at the older. Computing what is released, from directories or from go list, missed files: go list does not follow the imports of files built only on other platforms, and a test of the scope against it shared its gaps. Counting everything but a short list of what is plainly not released can only err by asking for a version too many, and making that this decision''s scope makes the rule and the files it binds one definition, found by the question, which outlives supersession. A path is released if either state''s rule says so, so narrowing the scope cannot let a change through. A probe in the plugin needed a shell''s syntax, and hooks may run in a PowerShell that lacks it; comparing at every prompt, without state, also tells an update made during a session. The rule binds nearly every change, which an agent should know before making one, so it is required.'
+force: required
+scope:
+  include:
+  - '**'
+  exclude:
+  - .github/**
+  - .gitignore
+  - scripts/**
+  - tests/**
+  - '**/*_test.go'
+  - '**/testdata/**'
+  - README.md
+  - LICENSE
+  - spec/semantics.md
+  - spec/examples/**
+context: 'D-WQEDTJDA8AXK, on the same branch, took what is released from go list and had the plugin probe the command with ||. A second review of PR #11, pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 without an author, showed go list missing a package imported only on another platform, the scope test choosing its decision by force rather than by question and leaving out the plugin, and that hooks may run in Windows PowerShell 5.1.'
+criteria:
+- id: K1
+  text: Two different releases never carry the same version
+  priority: must
+- id: K2
+  text: What counts as released can only be too much, never too little
+  priority: must
+- id: K3
+  text: The rule and the files it binds are one definition
+  priority: high
+- id: K4
+  text: A session running parts of two releases is told, whatever shell runs the hooks
+  priority: must
+options:
+- id: O1
+  text: This decision's scope is what is released, written as everything but what is plainly not; the command compares releases at session start and every prompt
+  chosen: true
+- id: O2
+  text: Take what is released from go list, and test the scope against it
+  chosen: false
+  rejectedBecause: go list does not follow imports of files built only on other platforms, and the test shared that gap and left out the plugin.
+- id: O3
+  text: Keep the plugin's probe, chroniclr version -q || echo
+  chosen: false
+  rejectedBecause: Hooks run in PowerShell on Windows without Git Bash, which may be Windows PowerShell 5.1, where || is a syntax error.
+- id: O4
+  text: Compare releases only at session start
+  chosen: false
+  rejectedBecause: A command or plugin updated during a session goes untold until the next one.
+arguments:
+- option: O2
+  criterion: K2
+  stance: con
+  text: A package imported only on Windows is missing from the list made elsewhere.
+  claims:
+  - C1
+- option: O1
+  criterion: K3
+  stance: pro
+  text: The checker reads the scope of the decision answering the question.
+  claims:
+  - C2
+- option: O3
+  criterion: K4
+  stance: con
+  text: The shell may lack ||.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: In a module whose main package imports a package only from a file built on Windows, go list -deps run for Linux lists that file as ignored but not the package it imports, which the same command for Windows lists.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a minimal module built in the session's scratchpad with go 1.27.4
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: 'TestCheck and TestTheRuleCoversWhatIsReleased pass: the plugin, go.mod, go.sum, the schemas, a file built only on Windows and a new package are released, and tests, records, CI and prose are not; a path either state''s rule releases is released.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:scripts/release/main_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7280242
+- id: C3
+  text: Claude Code's hooks documentation says a hook's shell defaults to powershell on Windows when Git Bash is not installed, without naming PowerShell 7 or 5.1, and its tools reference says the PowerShell tool falls back to powershell.exe, PowerShell 5.1, when pwsh.exe is missing; PowerShell has || only from version 7.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/hooks and https://code.claude.com/docs/en/tools-reference
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C4
+  text: Claude Code gives every hook process of a plugin CLAUDE_PLUGIN_ROOT, so the command finds the loaded plugin's manifest at any event.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - A change to anything released fails CI until the version rises.
+  - A session running parts of two releases is told at its start and at every prompt until they match.
+  acceptedTradeoffs:
+  - A change to a file that is not built, such as a comment-only doc under spec/, may ask for a version it did not need.
+  - Every agent editing code reads this decision before its first edit in a context.
+  - Editing scripts/release, which checks the rule, does not bring the rule up; its doc comment states it.
+  - A command older than 0.2.0 cannot tell that the plugin is newer.
+  - While the releases differ, every prompt repeats the notice.
+reconsiderWhen:
+- text: Claude Code stops giving plugin hooks CLAUDE_PLUGIN_ROOT.
+  claims:
+  - C4
+- text: The command is distributed inside the plugin.
+- text: Releases are made from more than the default branch.
+supersedes:
+- D-WQEDTJDA8AXK
+recorded:
+  at: '2026-12-06T10:45:15Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd

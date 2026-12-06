@@ -75,6 +75,16 @@ func Take(dir string) (*Snapshot, error) {
 	return take(dir, strings.TrimSpace(string(top)))
 }
 
+// Retake records the working tree under dir again, whose top before
+// found: a repository does not move, so Git need not be asked where it
+// starts. It is Take when before is nil.
+func Retake(dir string, before *Snapshot) (*Snapshot, error) {
+	if before == nil {
+		return Take(dir)
+	}
+	return take(dir, before.Top)
+}
+
 // Since returns the files under dir that changed since before, relative to
 // the top of the working tree with forward slashes, in sorted order, and a
 // snapshot of now to compare later ones with.

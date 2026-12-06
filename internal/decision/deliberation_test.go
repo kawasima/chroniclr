@@ -1,6 +1,7 @@
 package decision
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -53,6 +54,20 @@ func TestDeliberationRules(t *testing.T) {
 		err := d.Validate()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want error containing %q", name, err, tc.want)
+		}
+	}
+}
+
+// The spec's table of forces says what each asks, in the words every
+// explanation carries.
+func TestTheSpecSaysWhatEachForceMeans(t *testing.T) {
+	spec, err := os.ReadFile("../../spec/semantics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []Force{ForceRequired, ForcePreferred, ForcePrecedent} {
+		if row := "| `" + string(f) + "` | " + f.Meaning() + " |"; !strings.Contains(string(spec), row) {
+			t.Errorf("semantics.md has no row %q", row)
 		}
 	}
 }

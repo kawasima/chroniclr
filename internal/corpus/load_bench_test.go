@@ -13,8 +13,6 @@ func BenchmarkLoad(b *testing.B) {
 		b.Skip()
 	}
 	for b.Loop() {
-		if _, err := Load(root); err != nil {
-			b.Fatal(err)
-		}
+		Load(root)
 	}
 }

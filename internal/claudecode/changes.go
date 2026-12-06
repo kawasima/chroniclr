@@ -55,14 +55,10 @@ const maxFilesNamed = 3
 // an edit of one of the files rels (relative to the corpus root) would
 // require, except those skip holds, strongest force first, then by ID,
 // and the binding decisions beyond the required reading that known does
-// not hold. Files under .chroniclr/ are not code. It reports false when
-// the corpus could not be loaded.
-func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) (corpusChanges, bool) {
+// not hold. Files under .chroniclr/ are not code.
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) corpusChanges {
 	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
-	c, err := corpus.Load(root)
-	if err != nil {
-		return g, false
-	}
+	c := h.corpus(root)
 	s.Loaded(root, c.Diagnostics)
 	byID := map[string]*unreadChange{}
 	beyond := map[string]pendingDecision{}
@@ -111,7 +107,7 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 		}
 		return a.ID < b.ID
 	})
-	return g, true
+	return g
 }
 
 // audience is whom a check of the changes tells, and whose reading counts.
@@ -148,9 +144,7 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 			continue
 		}
 		skip := func(id, hash string) bool { return a.read(root, id, hash) || w.ToldOf(root, a.told, id, hash) }
-		if g, ok := h.unreadChanges(s, root, rels, skip, a.ctx.Known); ok {
-			groups = append(groups, g)
-		}
+		groups = append(groups, h.unreadChanges(s, root, rels, skip, a.ctx.Known))
 	}
 	several := len(groups) > 1
 	for _, g := range groups {
@@ -263,21 +257,13 @@ func (h *handler) watchedRoots(named []string) []string {
 
 // namedTargets returns the files of named that are inside a corpus.
 func (h *handler) namedTargets(named []string) []fileTarget {
-	corpora := map[string]*corpus.Corpus{}
 	var out []fileTarget
 	for _, path := range named {
 		root, err := findRoot(filepath.Dir(path))
 		if err != nil {
 			continue
 		}
-		c := corpora[root]
-		if c == nil {
-			if c, err = corpus.Load(root); err != nil {
-				continue
-			}
-			corpora[root] = c
-		}
-		if t, ok := newTarget(c, h.input.Cwd, path); ok && !t.inCorpusDir() {
+		if t, ok := newTarget(h.corpus(root), h.input.Cwd, path); ok && !t.inCorpusDir() {
 			out = append(out, t)
 		}
 	}

@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/spec"
 )
 
@@ -223,5 +226,61 @@ func leaves(v any, path string, f func(string, any)) {
 		}
 	default:
 		f(path, v)
+	}
+}
+
+// The skill and the spec tell which section holds what; every section the
+// command prints is among them.
+func TestTheSkillAndSpecNameEverySection(t *testing.T) {
+	skill, err := os.ReadFile("../plugin/skills/chroniclr/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	semantics, err := os.ReadFile("semantics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range render.Sections {
+		if !strings.Contains(string(skill), "`"+name+"`") {
+			t.Errorf("the skill does not name section %s", name)
+		}
+		if !strings.Contains(string(semantics), "| `"+name+"` |") {
+			t.Errorf("semantics.md does not list section %s", name)
+		}
+	}
+}
+
+// Every code the corpus reports is in the table of problems, and the
+// table names no code the corpus does not report.
+func TestTheSpecListsEveryProblemTheCorpusReports(t *testing.T) {
+	t.Parallel()
+	var src strings.Builder
+	files, _ := fs.Glob(os.DirFS("../internal/corpus"), "*.go")
+	for _, f := range files {
+		if !strings.HasSuffix(f, "_test.go") {
+			b, err := os.ReadFile("../internal/corpus/" + f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src.Write(b)
+		}
+	}
+	codes := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?:report\(Severity\w+, |Code: )"([a-z-]+)"`).FindAllStringSubmatch(src.String(), -1) {
+		codes[m[1]] = true
+	}
+	semantics, err := os.ReadFile("semantics.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z-]+)` \\| (?:error|warning) \\|").FindAllStringSubmatch(string(semantics), -1) {
+		listed[m[1]] = true
+	}
+	if want := fmt.Sprintf("at most %d bytes", decision.MaxStatement); !strings.Contains(string(semantics), want) {
+		t.Errorf("the spec does not say a statement is %s", want)
+	}
+	if len(codes) == 0 || !maps.Equal(codes, listed) {
+		t.Errorf("reported %v, listed %v", slices.Sorted(maps.Keys(codes)), slices.Sorted(maps.Keys(listed)))
 	}
 }

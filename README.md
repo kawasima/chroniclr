@@ -27,7 +27,7 @@ Each decision has a scope of file globs. With the Claude Code plugin installed:
 
 Records are never rewritten. Replacing a decision, withdrawing it, recording that a claim turned out to be false, or noting that a question was really part of a broader one each adds a new file. What applies now is derived from those files, and the reasoning a decision had when it was made stays separate from what was learned later.
 
-This holds for records on the repository's default branch, which are published. A record added on a feature branch is a draft until it is merged; if the record itself was written wrong, it is removed and recorded again with the CLI. A decision that changes is superseded or withdrawn, merged or not. To keep published records unchanged, run [`scripts/check-published-records.sh`](scripts/check-published-records.sh) in CI with the default branch as it was before the change, and the states before and after the change; it fails when a published record file is modified, renamed or deleted, and when it cannot read a state it compares. Run `chroniclr validate` in CI as well, and make both checks required on the default branch. The `records` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) shows how.
+This holds for records on the repository's default branch, which are published. A record added on a feature branch is a draft until it is merged; if the record itself was written wrong, and the corrected record records the same decision, it is removed and recorded again with the CLI. A decision that changes is superseded or withdrawn, merged or not. To keep published records unchanged, run [`scripts/check-published-records.sh`](scripts/check-published-records.sh) in CI with the default branch as it was before the change, and the states before and after the change; it fails when a published record file is modified, renamed or deleted, and when it cannot read a state it compares. Run `chroniclr validate` in CI as well, and make both checks required on the default branch. The `records` job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml) shows how.
 
 ## Install
 
@@ -41,6 +41,8 @@ The hooks call `chroniclr` from `PATH`. Then, in Claude Code:
 /plugin marketplace add kawasima/chroniclr
 /plugin install chroniclr@chroniclr
 ```
+
+The command and the plugin are one release: the plugin's skill and hook settings describe the command the hooks run. Update them together, the command first, with `go install` as above, then the plugin with `claude plugin marketplace update chroniclr` followed by `claude plugin update chroniclr@chroniclr`, and start a new session. Claude Code replaces an installed plugin only when its version changes, so the version, written once in `plugin/.claude-plugin/plugin.json` and built into the command, rises with every change to what is released. What is released is what the scope of the repository's release decision covers: every file except tests, CI, scripts and prose. [`scripts/release`](scripts/release/main.go) checks that, and that the version is `MAJOR.MINOR.PATCH` and never goes down, for each pull request; the default branch requires the check on a branch up to date with it, so two pull requests cannot merge the same version. At every session start and prompt, the command tells the agent and you if the plugin is another release. A command older than 0.2.0 cannot tell, so when you update to 0.2.0, update the command before the plugin.
 
 In the repository you want to record decisions for:
 
@@ -96,13 +98,14 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
 | `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
-| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints one part in full: context, reconsider, arguments, claims, consequences, annotations or related |
+| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints one part in full, as the summary names them |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |
 | `validate [--page N]` | Check every record and the links between them, and report conflicts, forks and cycles |
 | `render [--out dir]` | Write decisions as Markdown for people |
 | `hook` | Handle a Claude Code hook event (used by the plugin) |
+| `version` | Print the release the command was built from |
 
-IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`; each page names the command for the next one, which fails if records changed in between. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory; paths given to it are still relative to the working directory.
+Decision IDs can be abbreviated to any unique prefix. Most commands accept `--json`, and long output is paged with `--page`; each page names the command for the next one, which fails if records changed in between. `--root <repository>` before the command works on that repository's corpus instead of the one above the working directory; paths given to it are still relative to the working directory.
 
 A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
 

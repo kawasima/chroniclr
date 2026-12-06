@@ -33,10 +33,7 @@ func TestResolveOrdersByForceThenID(t *testing.T) {
 		r.Question, r.Force = d.question, d.force
 		mustCreate(t, root, r.ID, r)
 	}
-	c, err := corpus.Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := corpus.Load(root)
 	var got []string
 	for _, m := range Resolve(c, "src/a.go").Matches {
 		got = append(got, m.Decision.ID)

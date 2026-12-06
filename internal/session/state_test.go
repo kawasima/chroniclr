@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -120,7 +121,7 @@ func TestCountedIsNotShown(t *testing.T) {
 // it waits.
 func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 	dir := stateDir(t)
-	for _, sid := range []string{"idle", "busy"} {
+	for _, sid := range []string{"idle", "zbusy"} {
 		Update(sid, true, func(s *State) error { return nil })
 		old := time.Now().Add(-48 * time.Hour)
 		os.Chtimes(filepath.Join(dir, sid+".json"), old, old)
@@ -128,27 +129,32 @@ func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 		// session's lock file looks old.
 		os.Chtimes(filepath.Join(dir, sid+".lock"), old, old)
 	}
-	entered := make(chan struct{})
-	done := make(chan struct{})
+	entered, locking, pruned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	pruneLocking = func(sid string) {
+		if sid == "zbusy" {
+			close(locking)
+		}
+	}
+	defer func() { pruneLocking = func(string) {} }()
 	go func() {
-		Update("busy", true, func(s *State) error {
-			close(entered)
-			time.Sleep(100 * time.Millisecond) // Prune runs meanwhile
-			s.Turn.Edited = true
-			return nil
-		})
-		close(done)
+		<-entered
+		Prune(24 * time.Hour)
+		close(pruned)
 	}()
-	<-entered
-	Prune(24 * time.Hour)
-	<-done
+	Update("zbusy", true, func(s *State) error {
+		close(entered)
+		<-locking // Prune found the session idle and waits for its lock
+		s.Turn.Edited = true
+		return nil
+	})
+	<-pruned
 	if _, err := os.Stat(filepath.Join(dir, "idle.json")); err == nil {
 		t.Error("idle session kept")
 	}
-	if !load(t, "busy").Turn.Edited {
+	if !load(t, "zbusy").Turn.Edited {
 		t.Error("an active session was pruned")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "busy.lock")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "zbusy.lock")); err != nil {
 		t.Error("the lock file of an active session was removed")
 	}
 }
@@ -247,5 +253,19 @@ func TestANewTurnKeepsEveryTree(t *testing.T) {
 	w.Trees["kept"] = &Tree{Changed: map[string]bool{"x": true}} // as left by a failed record
 	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
 		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
+	}
+}
+
+// A state that cannot be read is started over and saved, and the update
+// says so once, so that the loss is told rather than hidden.
+func TestAnUnreadableStateIsStartedOverAndTold(t *testing.T) {
+	dir := stateDir(t)
+	os.WriteFile(filepath.Join(dir, "s1.json"), []byte("{"), 0o644)
+	called := false
+	if err := Update("s1", false, func(*State) error { called = true; return nil }); !errors.Is(err, ErrLost) || !called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+	if err := Update("s1", false, func(*State) error { return nil }); err != nil {
+		t.Fatalf("told again: %v", err)
 	}
 }

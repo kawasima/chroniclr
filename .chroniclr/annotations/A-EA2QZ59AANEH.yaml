@@ -1,0 +1,15 @@
+id: A-EA2QZ59AANEH
+target:
+  decision: D-WQEDTJDA8AXK
+  claim: C5
+text: 'Claude Code''s documentation does not support this assumption. The hooks page says a hook''s shell defaults to powershell on Windows when Git Bash is not installed, without saying whether that is PowerShell 7 or Windows PowerShell 5.1, and the tools reference says the PowerShell tool falls back to powershell.exe, PowerShell 5.1, when pwsh.exe is missing. PowerShell has || only from version 7. A review of PR #11 pasted into this session raised it.'
+provenance:
+  source: https://code.claude.com/docs/en/hooks and https://code.claude.com/docs/en/tools-reference
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: summary
+recorded:
+  at: '2026-12-06T10:44:38Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd

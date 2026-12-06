@@ -355,7 +355,7 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	long := strings.Repeat("A long context sentence. ", render.PageBudget/20) // longer than a page
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
 	summary := run(t, dir, "", nil, "explain", id)
-	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "(Abridged; in full: --section context.)") {
+	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "Context: left out for space; in full: --section context.") {
 		t.Fatalf("summary (%d bytes):\n%.400s", len(summary.stdout), summary.stdout)
 	}
 	if r := run(t, dir, "", nil, "explain", id, "--page", "2"); r.code == 0 {
@@ -662,6 +662,7 @@ func TestSupersedeKeepsForceUnlessInputWeakensIt(t *testing.T) {
 		t.Helper()
 		for _, line := range strings.Split(run(t, dir, "", nil, "explain", id).stdout, "\n") {
 			if f, ok := strings.CutPrefix(line, "Force: "); ok {
+				f, _, _ = strings.Cut(f, ".") // its meaning follows
 				return f
 			}
 		}
@@ -728,5 +729,26 @@ func TestSupersededPreferredDecisionStillBlocksUnreadEdits(t *testing.T) {
 	}
 	if !strings.Contains(r.stdout, `"permissionDecision":"deny"`) || !strings.Contains(r.stdout, next) {
 		t.Fatalf("edit under the successor of a preferred decision was not refused: %s", r.stdout)
+	}
+}
+
+// The README's table of commands lists every command, and only those.
+func TestTheReadmeListsEveryCommand(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]bool{}
+	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z]+)").FindAllStringSubmatch(string(readme), -1) {
+		listed[m[1]] = true
+	}
+	for name := range commands {
+		if !listed[name] {
+			t.Errorf("README does not list %s", name)
+		}
+		delete(listed, name)
+	}
+	for name := range listed {
+		t.Errorf("README lists %s, which is no command", name)
 	}
 }

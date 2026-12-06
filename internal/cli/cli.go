@@ -60,6 +60,7 @@ func init() {
 		"withdraw":  {"take a decision out of effect without replacing it", runWithdraw},
 		"annotate":  {"add later-found context or a verdict on a claim (JSON on stdin)", runAnnotate},
 		"reframe":   {"relate two questions, e.g. a broader question found later (JSON on stdin)", runReframe},
+		"version":   {"print the release this command was built from", runVersion},
 	}
 }
 
@@ -124,13 +125,15 @@ func loadCorpus(env Env) (*corpus.Corpus, error) {
 	if err != nil {
 		return nil, err
 	}
-	return corpus.Load(root)
+	return corpus.Load(root), nil
 }
 
 // invocation is how the output should tell the reader to run chroniclr on
 // the same corpus: with --root if the command was given one.
-func invocation(env Env, c *corpus.Corpus) render.Invocation {
-	return render.NewInvocation(env.Dir, c.Root, env.Root != "")
+func invocation(env Env, c *corpus.Corpus) render.Invocation { return invocationAt(env, c.Root) }
+
+func invocationAt(env Env, root string) render.Invocation {
+	return render.NewInvocation(env.Dir, root, env.Root != "")
 }
 
 // recorded fills provenance of the write from the environment, never from input,

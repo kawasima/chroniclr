@@ -1,0 +1,35 @@
+id: D-EXJMNRBTEEJS
+question: Q-1ET3ZS8TH0ES
+statement: A current decision whose scope includes a pattern under .chroniclr/ is an error, scope-in-corpus, since no scope covers files there and the decision would never be told where its author meant; a decision already replaced is history and is not reported. A scope with exclusions does not count as covering the whole repository.
+rationale: A draft claimed that .chroniclr/** in its scope would bring it up when records were written, which no scope can do. As an error of the corpus it is refused when written and reported by validate; reporting only current decisions keeps an immutable record that can no longer be fixed from failing CI forever.
+force: preferred
+scope:
+  include:
+  - internal/corpus/projection.go
+  - internal/claudecode/hooks.go
+options:
+- id: O1
+  text: An error of the corpus for current decisions
+  chosen: true
+- id: O2
+  text: Reject the pattern when a record is read
+  chosen: false
+  rejectedBecause: A published record with it would become unreadable, which changes what it says.
+claims:
+- id: C1
+  text: TestAScopeInTheRecordDirectoryIsAnError and TestSessionStartListsRepositoryWideRequiredDecisions pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/projection_test.go and code:internal/claudecode/hooks_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:9c807b3
+reconsiderWhen:
+- text: Files under .chroniclr/ come to be covered by scopes.
+recorded:
+  at: '2026-12-06T10:46:11Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd

@@ -142,8 +142,9 @@ const EndOfTurn = "end of turn"
 // told about them, stay.
 func (w *Work) Restart() {
 	for root, tree := range w.Trees {
+		last := tree.Last
 		tree.Met, tree.Last = false, nil
-		w.Meet(root)
+		w.meet(root, last)
 	}
 }
 
@@ -159,7 +160,10 @@ func (w *Work) Settle(root string) {
 // Meet records the working tree of the corpus at root if it was not
 // recorded in this turn. A directory outside Git is recorded as such, so it
 // is not tried again; any other failure is, the next time.
-func (w *Work) Meet(root string) {
+func (w *Work) Meet(root string) { w.meet(root, nil) }
+
+// meet is Meet, with the tree's last snapshot when there was one.
+func (w *Work) meet(root string, last *worktree.Snapshot) {
 	tree := w.Trees[root]
 	if tree != nil && tree.Met {
 		return
@@ -171,7 +175,7 @@ func (w *Work) Meet(root string) {
 		}
 		w.Trees[root] = tree
 	}
-	snap, err := worktree.Take(root)
+	snap, err := worktree.Retake(root, last)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
 		return
 	}
@@ -567,14 +571,26 @@ func Update(sessionID string, create bool, fn func(*State) error) error {
 	}
 	defer release()
 	s, err := read(data)
-	if err != nil {
+	lost := errors.Is(err, ErrLost)
+	if err != nil && !lost {
 		return err
 	}
 	if err := fn(s); err != nil {
 		return err
 	}
-	return write(data, s)
+	if err := write(data, s); err != nil {
+		return err
+	}
+	if lost {
+		return err
+	}
+	return nil
 }
+
+// ErrLost says the state could not be read and was started over. The hook
+// still does its work; what was lost is what earlier hooks of the session
+// knew, which the agent and the person are told.
+var ErrLost = errors.New("the session's state could not be read and was started over, so changes observed earlier in this session are no longer known")
 
 // Prune removes the state of sessions whose state file has not changed for
 // longer than age. Each session is removed under its own lock, after
@@ -609,6 +625,7 @@ func Prune(age time.Duration) {
 				continue
 			}
 			lockPath := filepath.Join(dir, sid+".lock")
+			pruneLocking(sid)
 			release, err := filelock.Lock(lockPath)
 			if err != nil {
 				continue
@@ -622,6 +639,10 @@ func Prune(age time.Duration) {
 	}
 }
 
+// pruneLocking is called with a session Prune found idle, before it takes
+// the session's lock; tests use it to be active at that moment.
+var pruneLocking = func(sid string) {}
+
 func read(path string) (*State, error) {
 	s := &State{Context: Context{Decisions: map[string]Seen{}}}
 	raw, err := os.ReadFile(path)
@@ -633,8 +654,8 @@ func read(path string) (*State, error) {
 	}
 	if err := json.Unmarshal(raw, s); err != nil {
 		// A corrupt state file cannot be repaired: start over. It costs
-		// repeated notices and reads, and the changes this turn observed.
-		return &State{Context: Context{Decisions: map[string]Seen{}}}, nil
+		// repeated notices and reads, and the changes observed so far.
+		return &State{Context: Context{Decisions: map[string]Seen{}}}, ErrLost
 	}
 	if s.Decisions == nil {
 		s.Decisions = map[string]Seen{}
@@ -659,5 +680,5 @@ func write(path string, s *State) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return rename(tmp.Name(), path)
 }

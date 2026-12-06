@@ -65,15 +65,6 @@ func mustCreate(t *testing.T, root string, r Record) {
 	}
 }
 
-func mustLoad(t *testing.T, root string) *Corpus {
-	t.Helper()
-	c, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
-
 func codes(ds []Diagnostic) []string {
 	var out []string
 	for _, d := range ds {
@@ -117,7 +108,7 @@ func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
 			t.Errorf("%s written", d.ID)
 		}
 	}
-	if c := mustLoad(t, root); len(c.Decisions)+len(c.Diagnostics) != 0 {
+	if c := Load(root); len(c.Decisions)+len(c.Diagnostics) != 0 {
 		t.Fatalf("files were left: %v %v", c.Decisions, c.Diagnostics)
 	}
 }
@@ -134,7 +125,7 @@ func TestLoadIsIndependentOfCreationOrder(t *testing.T) {
 			}
 			mustCreate(t, root, d)
 		}
-		c := mustLoad(t, root)
+		c := Load(root)
 		c.Root = ""
 		for i := range c.Diagnostics {
 			c.Diagnostics[i].Path = filepath.Base(c.Diagnostics[i].Path)
@@ -155,7 +146,7 @@ func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
 	dir := filepath.Join(root, DirName, "decisions")
 	os.WriteFile(filepath.Join(dir, "D-0000000000B2.yaml"), []byte("id: [unclosed\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "D-0000000000C3.yaml"), []byte("id: D-0000000000A1\nstatement: x\n"), 0o644)
-	c := mustLoad(t, root)
+	c := Load(root)
 	if _, ok := c.Decisions[good.ID]; !ok || len(c.Decisions) != 1 {
 		t.Fatalf("good decision not loaded alone: %v", c.Decisions)
 	}
@@ -164,14 +155,23 @@ func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
 	}
 }
 
-func TestLoadFailsOnAFileWhereRecordsBelong(t *testing.T) {
+func TestAFileWhereRecordsBelongIsAnUnreadableKind(t *testing.T) {
 	t.Parallel()
 	// Windows reports a file read as a directory as missing, which read as
-	// a corpus with no records of that kind.
+	// a corpus with no records of that kind. The kind is unknown instead,
+	// as a file that cannot be read is, and the rest loads.
 	root := newRoot(t)
-	os.WriteFile(filepath.Join(root, DirName, "reframings"), []byte("x"), 0o644)
-	if _, err := Load(root); err == nil {
-		t.Fatal("loaded a corpus whose reframings are a file")
+	os.WriteFile(filepath.Join(root, DirName, "withdrawals"), []byte("x"), 0o644)
+	c := Load(root)
+	if u := c.Unreadable(decision.KindWithdrawal); len(u) != 1 || !strings.Contains(u[0].Message, ".chroniclr/withdrawals could not be read") {
+		t.Errorf("unreadable withdrawals: %+v", u)
+	}
+	// Any ID may be among decisions that could not be listed.
+	root = newRoot(t)
+	os.WriteFile(filepath.Join(root, DirName, "decisions"), []byte("x"), 0o644)
+	c = Load(root)
+	if _, err := c.Lookup("D-00"); err == nil || !strings.Contains(err.Error(), "may exist but could not be read") {
+		t.Errorf("Lookup among unlisted decisions: %v", err)
 	}
 }
 
@@ -238,7 +238,7 @@ func TestLookupRejectsEmptyAndBarePrefixes(t *testing.T) {
 	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
-	c := mustLoad(t, root)
+	c := Load(root)
 	for _, ref := range []string{"", " ", "D-", "D", "d-0"} {
 		if _, err := c.Lookup(ref); err == nil {
 			t.Errorf("Lookup(%q) resolved", ref)

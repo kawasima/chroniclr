@@ -25,7 +25,7 @@ func runRecord(env Env, args []string) error {
 		return err
 	}
 	if _, ok := m["supersedes"]; ok {
-		return errors.New("use `chroniclr supersede <id>...` to replace decisions")
+		return fmt.Errorf("use `%s`, with every ID it replaces, to replace decisions", invocationAt(env, root).Cmd("supersede", "<ID>"))
 	}
 	if _, ok := m["force"]; !ok {
 		m["force"] = string(decision.ForcePrecedent)
@@ -261,6 +261,10 @@ func recordSimple(env Env, args []string, name string, k decision.Kind, newRec f
 
 func publish(env Env, root string, k decision.Kind, asJSON bool, build func(*corpus.Corpus, string) (corpus.Record, error)) error {
 	id, path, err := corpus.Publish(root, k, build)
+	var incomplete *corpus.IncompleteError
+	if errors.As(err, &incomplete) {
+		return fmt.Errorf("%w\n`%s` lists every problem.", err, invocationAt(env, root).Cmd("validate", "--page", "1"))
+	}
 	if err != nil {
 		return err
 	}

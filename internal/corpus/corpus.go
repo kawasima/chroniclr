@@ -81,10 +81,11 @@ func FindRoot(start string) (string, error) {
 	}
 }
 
-// Load reads every record under root/.chroniclr. A broken file becomes a
-// Problem and does not stop the rest from loading. The result does not depend
+// Load reads every record under root/.chroniclr. What cannot be read, a
+// file or a directory of records, becomes a problem and does not stop the
+// rest from loading, so loading never fails. The result does not depend
 // on the order the filesystem lists files in.
-func Load(root string) (*Corpus, error) {
+func Load(root string) *Corpus {
 	c := &Corpus{
 		Root:        root,
 		Questions:   map[string]*decision.Question{},
@@ -93,29 +94,32 @@ func Load(root string) (*Corpus, error) {
 		Annotations: map[string]*decision.Annotation{},
 		Reframings:  map[string]*decision.Reframing{},
 	}
-	for _, err := range []error{
-		loadKind(c, decision.KindQuestion, c.Questions),
-		loadKind(c, decision.KindDecision, c.Decisions),
-		loadKind(c, decision.KindWithdrawal, c.Withdrawals),
-		loadKind(c, decision.KindAnnotation, c.Annotations),
-		loadKind(c, decision.KindReframing, c.Reframings),
-	} {
-		if err != nil {
-			return nil, err
-		}
-	}
+	loadKind(c, decision.KindQuestion, c.Questions)
+	loadKind(c, decision.KindDecision, c.Decisions)
+	loadKind(c, decision.KindWithdrawal, c.Withdrawals)
+	loadKind(c, decision.KindAnnotation, c.Annotations)
+	loadKind(c, decision.KindReframing, c.Reframings)
 	c.project()
-	return c, nil
+	return c
 }
 
 // loadKind reads every file of kind k into into, keyed by ID.
 func loadKind[T any, PT interface {
 	*T
 	Record
-}](c *Corpus, k decision.Kind, into map[string]PT) error {
-	paths, err := recordFiles(filepath.Join(c.Root, DirName, KindDir(k)))
+}](c *Corpus, k decision.Kind, into map[string]PT) {
+	dir := filepath.Join(c.Root, DirName, KindDir(k))
+	paths, err := recordFiles(dir)
 	if err != nil {
-		return err
+		// Every record of the kind is then unknown: a problem like a file
+		// that cannot be read, which every reader already handles, not a
+		// failure that leaves the reader with no corpus to check against.
+		rel := filepath.ToSlash(filepath.Join(DirName, KindDir(k)))
+		c.loadProblems = append(c.loadProblems, Diagnostic{Severity: SeverityError, Code: "unreadable", Path: dir,
+			Violations: []string{key("unreadable", rel)},
+			Message:    fmt.Sprintf("%s could not be read, so none of its records are known: %v", rel, err),
+			kind:       k, cause: err})
+		return
 	}
 	type result struct {
 		path string
@@ -165,7 +169,6 @@ func loadKind[T any, PT interface {
 		}
 		into[idOf(r.rec)] = r.rec
 	}
-	return nil
 }
 
 func idOf(v any) string {
@@ -251,7 +254,8 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 	// prefix is only unique if it is unique among both.
 	var unreadable []Diagnostic
 	for _, d := range c.Unreadable(decision.KindDecision) {
-		if strings.HasPrefix(d.Subjects[0], ref) {
+		// A directory that could not be read may hold any ID.
+		if len(d.Subjects) == 0 || strings.HasPrefix(d.Subjects[0], ref) {
 			unreadable = append(unreadable, d)
 		}
 	}
@@ -260,6 +264,9 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 		return found[0], nil
 	case len(found) == 0 && len(unreadable) == 1:
 		d := unreadable[0]
+		if len(d.Subjects) == 0 {
+			return nil, fmt.Errorf("decision %s may exist but could not be read: %w", ref, d.cause)
+		}
 		return nil, fmt.Errorf("decision %s exists but could not be read: %w", d.Subjects[0], d.cause)
 	case len(found) == 0:
 		return nil, fmt.Errorf("decision %s not found", ref)

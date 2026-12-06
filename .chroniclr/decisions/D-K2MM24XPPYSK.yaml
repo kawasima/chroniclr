@@ -1,0 +1,39 @@
+id: D-K2MM24XPPYSK
+question: Q-YXMWB61B52KM
+statement: 'A directory of records that cannot be listed, such as a file standing where it belongs, is an unreadable problem of its kind, as an unreadable file is: the corpus still loads, every record of that kind is unknown, and a decision ID prefix is never unique while the directory of decisions cannot be listed.'
+rationale: 'Failing the whole load left every reader with no corpus: the hooks then checked nothing and said nothing. As a problem of its kind it reaches the handling every reader already has for an incomplete corpus: an edit refused once, notices, writes refused and validate reporting it.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/corpus.go
+context: 'Commit c547897 made a file where a directory of records belongs fail the load, because Windows reported it as missing, which read as having no records of that kind. An audit of PR #11 then found that a failed load turned the hooks off without a word.'
+options:
+- id: O1
+  text: An unreadable problem of its kind
+  chosen: true
+- id: O2
+  text: Fail the load
+  chosen: false
+  rejectedBecause: Every reader that handles an incomplete corpus would have to handle no corpus as well, and the hooks did not.
+- id: O3
+  text: Treat it as having no records of the kind
+  chosen: false
+  rejectedBecause: Checks would settle as if every decision had been found.
+claims:
+- id: C1
+  text: TestAFileWhereRecordsBelongIsAnUnreadableKind and the model test with a file where the directory of withdrawals belongs pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/corpus_test.go and code:internal/claudecode/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f5bdc07
+reconsiderWhen:
+- text: A record directory may hold subdirectories whose failure says something other than that its records are unknown.
+recorded:
+  at: '2026-12-06T09:46:37Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 0e46113203f6a9a833dfdcde1042e681bce0808b

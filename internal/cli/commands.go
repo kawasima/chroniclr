@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/kawasima/chroniclr"
 	"io"
 	"io/fs"
 	"os"
@@ -162,7 +163,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Decisions covering %s:\n", rel)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.FirstLine(m.Decision.Statement), m.MatchedBy)
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), m.MatchedBy)
 		for _, d := range m.Diagnostics {
 			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, d.Message)
 		}
@@ -208,6 +209,15 @@ func runExplain(env Env, args []string) error {
 	}
 	_, err = io.WriteString(env.Stdout, text)
 	return err
+}
+
+// runVersion prints the release the command was built from.
+func runVersion(env Env, args []string) error {
+	if err := newFlags("version", env.Stderr).Parse(args); err != nil {
+		return err
+	}
+	fmt.Fprintf(env.Stdout, "chroniclr %s\n", chroniclr.Version())
+	return nil
 }
 
 // runHook never fails: a broken hook must not stop the agent's work.

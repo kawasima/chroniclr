@@ -1,26 +1,12 @@
 {
   "description": "Chroniclr: deliver design decisions when code they cover is read or edited, and ask for new decisions to be recorded. Requires the chroniclr binary on PATH.",
   "hooks": {
-    "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ],
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ],
-    "PreToolUse": [
-      { "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ],
-    "PostToolUse": [
-      { "matcher": "Read|Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ],
-    "PostToolUseFailure": [
-      { "matcher": "Bash|PowerShell", "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ],
-    "Stop": [
-      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ],
-    "SubagentStop": [
-      { "hooks": [{ "type": "command", "command": "chroniclr hook" }] }
-    ]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }]
   }
 }

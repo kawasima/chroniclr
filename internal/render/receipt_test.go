@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -81,7 +80,7 @@ func TestReceiptInRecordTextDoesNotCount(t *testing.T) {
 func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("A sentence of a long text that keeps going. ", 400)
-	e := explanation(long, long+"\n"+strings.Repeat("x", 3*PageBudget))
+	e := explanation(long[:decision.MaxStatement], long+"\n"+strings.Repeat("x", 3*PageBudget))
 	d := e.Decision
 	d.Rationale = long
 	for i := range 40 {
@@ -99,9 +98,12 @@ func TestSummaryIsBoundedAndSectionsArePaged(t *testing.T) {
 	if r, ok := ParseReceipt(out); !ok || r.ContentHash != e.ContentHash() {
 		t.Fatalf("summary has no valid receipt")
 	}
-	for _, want := range []string{"## Decision", "## Rationale", "## Reconsider when", "(Abridged; in full: --section"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("summary lacks %q", want)
+	if !strings.Contains(out, "## Decision\n\n"+d.Statement+"\n") {
+		t.Error("the statement, which an edit requires, is not whole")
+	}
+	for _, name := range []string{"Rationale", "Reconsider when", "Options", "Claims"} {
+		if !strings.Contains(out, "## "+name+"\n") && !strings.Contains(out, "\n"+name+": left out for space") {
+			t.Errorf("summary neither shows nor names %s", name)
 		}
 	}
 	_, n, err := ExplainSection(e, "context", PageRef{N: 1}, DefaultInvocation)
@@ -262,13 +264,15 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 	}
 }
 
-// Review 3, P3-1: long fields do not crowd out the parts that matter most;
-// each part keeps its share of the budget.
+// What an edit requires, the whole statement, the force with what it asks
+// and the lifecycle, is in every summary however long the rest is; what is
+// too long is named, and the rest is shown.
 func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
 	t.Parallel()
 	// Each part alone is over the budget, and so is the number of claims.
 	huge := strings.Repeat("x", 2*SummaryBudget)
-	e := explanation(huge, huge)
+	statement := "STATEMENT-START " + strings.Repeat("y", decision.MaxStatement-len("STATEMENT-START "))
+	e := explanation(statement, huge)
 	d := e.Decision
 	d.Rationale = "RATIONALE-START " + huge
 	d.Recorded.By = "agent:" + huge
@@ -282,9 +286,14 @@ func TestSummaryKeepsTheMainPartsWhateverIsLong(t *testing.T) {
 	if len(out) > SummaryBudget {
 		t.Fatalf("summary is %d bytes", len(out))
 	}
-	for _, want := range []string{"Force: required", "Status: current", "## Decision", "## Rationale\n\nRATIONALE-START", "## Reconsider when\n\n- RECONSIDER-START", "## Claims", "Chroniclr-Explain-Receipt"} {
+	for _, want := range []string{"## Decision\n\n" + statement + "\n", "Force: required. " + decision.ForceRequired.Meaning(), "Status: current", "Chroniclr-Explain-Receipt"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("summary lacks %q", want)
+		}
+	}
+	for _, name := range []string{"Rationale", "Reconsider when", "Claims"} {
+		if !strings.Contains(out, "\n"+name+": left out for space") {
+			t.Errorf("summary does not name %s, which is too long to show", name)
 		}
 	}
 }
@@ -408,9 +417,10 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 	}
 }
 
-// A summary cuts text only between words, or between characters of a text
-// without spaces, and never leaves a broken character.
-func TestSummaryCutsOnlyBetweenWords(t *testing.T) {
+// A summary never cuts text: what does not fit is left out whole and
+// named, so the end of a sentence, where its conditions often are, is
+// never lost.
+func TestSummaryNeverCutsText(t *testing.T) {
 	t.Parallel()
 	words := strings.Repeat("alpha beta gamma ", 300)
 	e := explanation(words, words)
@@ -418,29 +428,22 @@ func TestSummaryCutsOnlyBetweenWords(t *testing.T) {
 	d.Rationale = strings.Repeat("設計判断の理由を述べる。", 400)
 	for i := range 12 {
 		d.Options = append(d.Options, decision.Option{ID: fmt.Sprintf("O%d", i+1), Text: words, Chosen: i == 0})
-		d.Claims = append(d.Claims, decision.Claim{ID: fmt.Sprintf("C%d", i+1), Text: words, Kind: "fact", Status: "unverified",
-			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "inference"}})
 	}
 	out := ExplainSummary(e, DefaultInvocation)
-	if !utf8.ValidString(out) {
-		t.Fatal("summary has a broken character")
+	if len(out) > SummaryBudget {
+		t.Errorf("summary is %d bytes", len(out))
 	}
-	// The rationale has no spaces, so only its characters are checked.
-	cuts := regexp.MustCompile(`([A-Za-z]+)…`).FindAllStringSubmatch(out, -1)
-	if len(cuts) == 0 {
-		t.Fatal("nothing was cut; the test does not exercise cutting")
+	if cut := regexp.MustCompile(`\S…`).FindString(out); cut != "" {
+		t.Errorf("text cut at %q:\n%s", cut, out)
 	}
-	for _, c := range cuts {
-		if w := c[1]; w != "alpha" && w != "beta" && w != "gamma" {
-			t.Errorf("cut inside a word: %q", c[0])
-		}
+	if !strings.Contains(out, "Rationale: left out for space; in full: --section context.") {
+		t.Errorf("the rationale is not named:\n%s", out)
 	}
 }
 
-// The budget goes where it is needed: when only one field is long, every
-// other block is shown whole, and the long one gets what they leave. Claims
-// whose provenance is too long to show are cut to their heads, and the
-// bytes their share then leaves go to the long field too.
+// The budget goes where it is needed: when only one field is too long,
+// every other block is shown whole, and the long one is named. Claims
+// whose provenance is too long to show are shown by their heads.
 func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
 	t.Parallel()
 	e := explanation("Keep separate types.", "")
@@ -453,8 +456,8 @@ func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
 			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "quote", Source: "doc:x", Excerpt: strings.Repeat("quoted ", 300)}})
 	}
 	out := ExplainSummary(e, DefaultInvocation)
-	if len(out) > SummaryBudget || len(out) < SummaryBudget-minEntry-receiptRoom {
-		t.Errorf("summary is %d bytes; the long rationale should use what the rest leaves of %d", len(out), SummaryBudget)
+	if len(out) > SummaryBudget {
+		t.Errorf("summary is %d bytes", len(out))
 	}
 	for _, k := range blocks(e, DefaultInvocation) {
 		switch k.name {
@@ -471,7 +474,7 @@ func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(out, "(Abridged; in full: --section context.)") {
-		t.Error("the rationale is not marked as abridged")
+	if !strings.Contains(out, "Rationale: left out for space; in full: --section context.") {
+		t.Error("the rationale is not named")
 	}
 }
