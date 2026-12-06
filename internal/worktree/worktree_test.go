@@ -280,3 +280,64 @@ func TestRetakeKeepsTheTopItWasGiven(t *testing.T) {
 		t.Fatalf("Retake without a snapshot is not Take: %v", err)
 	}
 }
+
+// What Since reports is what files hold, not how Git sees them: a commit or
+// reset moves HEAD, and so what is dirty, without touching a file (#15).
+func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
+	t.Parallel()
+	commit := func(top string) { run(t, top, "add", "-A"); run(t, top, "commit", "-qm", "c") }
+	cases := []struct {
+		name           string
+		before, during func(top string)
+		want           []string
+	}{
+		{"an edit", nil, func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n") }, []string{"sub/a"}},
+		{"an edit committed in the same step", nil, func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) }, []string{"sub/a"}},
+		{"an observed edit committed", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n") }, commit, nil},
+		{"an observed deletion committed", func(top string) { os.Remove(filepath.Join(top, "sub", "a")) }, commit, nil},
+		{"an observed rename committed", func(top string) { os.Rename(filepath.Join(top, "sub", "a"), filepath.Join(top, "sub", "c")) }, commit, nil},
+		{"reset --soft", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) },
+			func(top string) { run(t, top, "reset", "-q", "--soft", "HEAD~1") }, nil},
+		{"reset --mixed", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) },
+			func(top string) { run(t, top, "reset", "-q", "--mixed", "HEAD~1") }, nil},
+		{"reset --mixed leaving an added file untracked", func(top string) { put(t, filepath.Join(top, "sub", "c"), "c\n"); commit(top) },
+			func(top string) { run(t, top, "reset", "-q", "--mixed", "HEAD~1") }, nil},
+		{"reset --hard", func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); commit(top) },
+			func(top string) { run(t, top, "reset", "-q", "--hard", "HEAD~1") }, []string{"sub/a"}},
+		{"rm --cached", nil, func(top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, nil},
+		{"staged, then restored in the working tree", nil, func(top string) {
+			put(t, filepath.Join(top, "sub", "a"), "x\n")
+			run(t, top, "add", "sub/a")
+			put(t, filepath.Join(top, "sub", "a"), "a\n")
+		}, nil},
+		{"an edit staged", nil, func(top string) { put(t, filepath.Join(top, "sub", "a"), "x\n"); run(t, top, "add", "sub/a") }, []string{"sub/a"}},
+		{"a new file staged, then deleted", nil, func(top string) {
+			put(t, filepath.Join(top, "sub", "n"), "n\n")
+			run(t, top, "add", "sub/n")
+			os.Remove(filepath.Join(top, "sub", "n"))
+		}, nil},
+		{"rm --cached, then changed", nil, func(top string) {
+			run(t, top, "rm", "-q", "--cached", "sub/a")
+			put(t, filepath.Join(top, "sub", "a"), "x\n")
+		}, []string{"sub/a"}},
+		{"chmod +x", nil, func(top string) { os.Chmod(filepath.Join(top, "sub", "a"), 0o755) }, []string{"sub/a"}},
+		{"a new file", nil, func(top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, []string{"sub/n"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			if tc.before != nil {
+				tc.before(top)
+			}
+			before, err := Take(top)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.during(top)
+			if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
+				t.Fatalf("got %v, want %v", changed, tc.want)
+			}
+		})
+	}
+}

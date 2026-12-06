@@ -2,10 +2,16 @@
 // two moments, whatever changed them: an edit tool, a shell command, a
 // script or a subagent.
 //
-// A snapshot holds HEAD and, for every file that differs from HEAD or is
-// untracked, what identifies its content. A file that was clean and is
-// still clean, with HEAD unchanged, did not change; every other file is
-// compared, and the files that commits in between touched are added.
+// A change is a file holding something else than it did. Git's state is
+// how what a file holds is found, not what is compared: a commit or a reset
+// moves HEAD, and so which files are dirty, without touching a file. A
+// snapshot holds HEAD and, for every file that differs from HEAD or is
+// untracked, what identifies its content; a clean file holds what HEAD
+// does. A file dirty at the earlier snapshot is compared by what
+// identifies it. Any other file held what the earlier HEAD holds: one clean
+// at both changed if the commits in between changed it; one dirty now
+// changed if the status shows it differs from HEAD and HEAD stayed, and
+// otherwise if Git, comparing it with the earlier HEAD, says so.
 //
 // Where the file system keeps a change time, a file is identified by its
 // metadata with that time, and no file is read: rewriting the same bytes,
@@ -43,6 +49,10 @@ type Snapshot struct {
 	// Dirty maps each modified, deleted or untracked file, relative to Top
 	// with forward slashes, to what it holds.
 	Dirty map[string]File `json:"dirty,omitempty"`
+	// differs holds the dirty files that Git's status alone shows to hold
+	// something other than HEAD does. It is not kept: it is only true of
+	// this HEAD.
+	differs map[string]bool
 }
 
 // File identifies what a file held when a snapshot was taken. Two Files
@@ -97,10 +107,10 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		return nil, nil, err
 	}
 	changed := map[string]bool{}
+	// A file dirty before is compared by what it holds.
 	for rel, f := range before.Dirty {
 		g, ok := now.Dirty[rel]
 		if !ok {
-			// Clean now: compare with what the file holds.
 			if g, err = now.file(rel); err != nil {
 				return nil, nil, err
 			}
@@ -109,9 +119,22 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 			changed[rel] = true
 		}
 	}
+	// Any other file held what the old HEAD holds. It may hold something
+	// else now only if it is dirty now or the commits in between touched it.
+	// Being dirty is relative to HEAD, which a commit or reset moves without
+	// touching a file, so a file dirty now is settled by the status only
+	// when HEAD stayed and the status is conclusive, and otherwise by Git
+	// comparing it with the old HEAD.
+	var maybe []string
 	for rel := range now.Dirty {
-		if _, ok := before.Dirty[rel]; !ok {
+		if _, ok := before.Dirty[rel]; ok {
+			continue
+		}
+		// With HEAD where it was, the status can settle it.
+		if before.Head == now.Head && now.differs[rel] {
 			changed[rel] = true
+		} else {
+			maybe = append(maybe, rel)
 		}
 	}
 	if before.Head != now.Head {
@@ -119,13 +142,21 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		// The commits speak only for files clean before, whose content was
-		// the old HEAD's. A file dirty before was compared above by what it
-		// holds, so committing a change already observed changes nothing.
+		// A file clean then and now held each HEAD's, which the commits
+		// compared.
 		for _, rel := range committed {
-			if _, ok := before.Dirty[rel]; !ok {
+			if _, ok := before.Dirty[rel]; !ok && !now.isDirty(rel) {
 				changed[rel] = true
 			}
+		}
+	}
+	if len(maybe) > 0 {
+		differ, err := now.differFrom(before.Head, maybe)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, rel := range differ {
+			changed[rel] = true
 		}
 	}
 	out := make([]string, 0, len(changed))
@@ -144,7 +175,8 @@ func take(dir, top string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Snapshot{Top: top, Dirty: map[string]File{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}}
+	removed := map[string]bool{}
 	for _, e := range strings.Split(string(out), "\x00") {
 		var rel string
 		switch {
@@ -155,10 +187,21 @@ func take(dir, top string) (*Snapshot, error) {
 			continue
 		case strings.HasPrefix(e, "1 "): // 1 XY sub mH mI mW hH hI path
 			rel = field(e, 8)
+			// Exactly one of the index and the working tree differs from
+			// what is before it, so the file differs from HEAD; a file
+			// removed from the index may still be in the working tree.
+			x, y := e[2], e[3]
+			switch {
+			case x == 'D':
+				removed[rel] = true
+			case (x == '.') != (y == '.'):
+				s.differs[rel] = true
+			}
 		case strings.HasPrefix(e, "u "): // u XY sub m1 m2 m3 mW h1 h2 h3 path
 			rel = field(e, 10)
 		case strings.HasPrefix(e, "? "):
 			rel = e[2:]
+			s.differs[rel] = true
 		}
 		if rel == "" {
 			continue
@@ -166,6 +209,10 @@ func take(dir, top string) (*Snapshot, error) {
 		if s.Dirty[rel], err = s.file(rel); err != nil {
 			return nil, err
 		}
+	}
+	// An untracked file removed from the index may be what HEAD holds.
+	for rel := range removed {
+		delete(s.differs, rel)
 	}
 	return s, nil
 }
@@ -228,6 +275,78 @@ func (s *Snapshot) file(rel string) (File, error) {
 	return File{Sum: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
+func (s *Snapshot) isDirty(rel string) bool {
+	_, ok := s.Dirty[rel]
+	return ok
+}
+
+// differFrom returns those of rels, relative to Top, whose file in the
+// working tree differs from what the commit from holds, as Git compares
+// them: with its filters, modes and symbolic links. Only rels are put in a
+// throwaway index of from, so Git reads only their files. A file from does
+// not hold differs if it is there now. A commit that no longer exists, or
+// none at all, holds nothing.
+func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
+	want := make(map[string]bool, len(rels))
+	for _, rel := range rels {
+		want[rel] = true
+	}
+	var entries strings.Builder
+	if from != "" {
+		out, err := git(s.Top, "ls-tree", "-r", "-z", "--full-tree", from)
+		var exit *exec.ExitError
+		switch {
+		case errors.As(err, &exit):
+			// Only Git saying the commit is not there means it is gone.
+		case err != nil:
+			return nil, err
+		default:
+			for _, e := range strings.Split(string(out), "\x00") {
+				// mode SP type SP object TAB path; a submodule is not looked at.
+				meta, rel, ok := strings.Cut(e, "\t")
+				if !ok || !want[rel] || strings.Contains(meta, " commit ") {
+					continue
+				}
+				delete(want, rel)
+				entries.WriteString(e + "\x00")
+			}
+		}
+	}
+	var out []string
+	// What from does not hold differs if it is there now.
+	for rel := range want {
+		f, err := s.file(rel)
+		if err != nil {
+			return nil, err
+		}
+		if f.Sum != "absent" {
+			out = append(out, rel)
+		}
+	}
+	if entries.Len() == 0 {
+		return out, nil
+	}
+	tmp, err := os.MkdirTemp("", "chroniclr-index-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(tmp)
+	index := "GIT_INDEX_FILE=" + filepath.Join(tmp, "index")
+	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), "update-index", "-z", "--index-info"); err != nil {
+		return nil, err
+	}
+	diff, err := gitWith(s.Top, []string{index}, nil, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
+	if err != nil {
+		return nil, err
+	}
+	for _, rel := range strings.Split(string(diff), "\x00") {
+		if rel != "" {
+			out = append(out, rel)
+		}
+	}
+	return out, nil
+}
+
 // between returns the files under dir that differ between the commit from
 // and HEAD. A commit that no longer exists, or none at all, is compared as
 // an empty tree: every file of the other side differs. No empty tree is
@@ -265,10 +384,14 @@ func (s *Snapshot) between(dir, from string) ([]string, error) {
 	return rels, nil
 }
 
-func git(dir string, args ...string) ([]byte, error) {
+func git(dir string, args ...string) ([]byte, error) { return gitWith(dir, nil, nil, args...) }
+
+// gitWith runs Git in dir with env added and stdin, if any.
+func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotePath=false"}, args...)...)
 	// Status may refresh the index; it must not wait for or take a lock
 	// another Git process holds.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	cmd.Env = append(append(os.Environ(), "GIT_OPTIONAL_LOCKS=0"), env...)
+	cmd.Stdin = stdin
 	return cmd.Output()
 }
