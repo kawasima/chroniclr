@@ -39,3 +39,28 @@ jobs:
             echo "== $t"
             GOOS=${t%/*} GOARCH=${t#*/} go vet ./...
           done
+
+  # A record that has reached the branch a change merges into is published,
+  # and published records are never changed or removed: see Immutability in
+  # spec/semantics.md. Records added by the change itself are drafts and may
+  # still be corrected, so only files that exist on the base are checked.
+  published-records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Published records are unchanged
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "No earlier commit to compare with."
+            exit 0
+          fi
+          changed=$(git diff --no-renames --diff-filter=MDT --name-status "$BASE...HEAD" -- ':(glob).chroniclr/*/*.yaml')
+          if [ -n "$changed" ]; then
+            echo "These published records were changed or removed. Add a record instead (supersede, withdraw, annotate or reframe):"
+            echo "$changed"
+            exit 1
+          fi

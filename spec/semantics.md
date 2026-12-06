@@ -35,6 +35,10 @@ Writers produce the same bytes for the same record: fields in schema order, two-
 
 Immutability. A tool never changes or deletes an existing record file. Every operation creates exactly one new file.
 
+Published records are immutable. A record is published once it reaches the repository's canonical branch, the branch its decisions are shared from (for Chroniclr itself, `develop`). From then on it is never changed, renamed or removed, on that branch or on any branch that contains it, and a change to the decision is a new record: a supersession, a withdrawal, an annotation or a reframing. A record that a branch added and that has not reached the canonical branch is a draft: until it is merged it may be corrected, replaced or removed by editing the files, because a correction made in review is part of writing the record, not a change to the decision it records. Git keeps the history of writing records; the corpus keeps the history of the decisions. Whether a record is published is not a field of the record and plays no part in the derived state.
+
+Drafts carry no guarantee across branches: a record on another branch that refers to a draft may find it changed or gone. Whatever drafts are changed, the corpus must still pass `validate`.
+
 Atomic creation. A record becomes visible under its final name only when it is complete, and creating a record whose file already exists fails without touching that file.
 
 Referential integrity. Every ID a record refers to names an existing record of the expected kind, and every claim, option and criterion an annotation or argument refers to exists in its decision.
@@ -45,7 +49,7 @@ Explicit conflict. Contradictions are reported, never resolved implicitly. In pa
 
 Writes are serialized. A tool that creates a record holds an exclusive lock on `.chroniclr/.local/write.lock` while it loads the corpus, checks the new record against it and creates the file, so two writers cannot both pass a check that only one of them could pass. A record is refused if it makes an error appear or grow (see Validation). Errors that are already there do not block records that leave them as they are or make them smaller, so an inconsistency left by a merge can be repaired one record at a time. While any record file cannot be read, nothing is written: the unreadable file might hold the competing answer or the decision the new record refers to, so the check cannot be made.
 
-The CLI upholds immutability and atomic creation. Nothing stops a person or an agent from editing the files directly; `validate`, review and CI are the safeguards there.
+The CLI upholds immutability and atomic creation, for drafts as for published records: it has no command that edits or deletes a record. Nothing stops a person or an agent from editing the files directly. `validate` checks the corpus as it is at one moment, so it cannot tell a rewritten record from a new one; immutability is a property of a change, and CI checks it by comparing the change with the canonical branch: no record file that exists there may be modified, renamed or deleted. This repository's `.github/workflows/ci.yml` does so with `git diff`.
 
 ## Decisions
 
@@ -90,7 +94,7 @@ A claim is one statement that can be checked, confirmed or refuted on its own. A
 - `provenance.source`: where the claim comes from, such as `code:path`, `git:<commit>`, `github:issue:123#comment-456` or a URL. It is required unless `extraction` is `inference`: a quote, a summary and an observation are of something, and the record says of what.
 - `provenance.revision`: the version of the source that was read, such as `git:<commit>`. Code, configuration and documents change, so a claim about them without a revision cannot be checked later against what the recorder saw.
 - `provenance.excerpt`: the words of the source that the claim rests on.
-- `provenance.assertedBy`: who made the claim. `provenance.recordedBy`: who wrote it into the corpus. The recorder is filled in by the tool from the environment and cannot be supplied as input.
+- `provenance.assertedBy`: who made the claim. It is established by the source, not by who posted or supplied the source: when the source does not show who made a claim, the recorder records that the source says it, as its own observation. `provenance.recordedBy`: who wrote it into the corpus. The recorder is filled in by the tool from the environment and cannot be supplied as input.
 - `provenance.extraction`: `quote` (verbatim), `summary` (the recorder's paraphrase), `inference` (the recorder's conclusion, not stated by the source) or `observation` (read directly from code, configuration or measurement). An observation and an interpretation of it are separate claims: that `pom.xml` sets release 8 is an observation; that Java 8 compatibility is required is an inference from it.
 
 Actors are written `human`, `human:<name>`, `agent` or `agent:<name>`.

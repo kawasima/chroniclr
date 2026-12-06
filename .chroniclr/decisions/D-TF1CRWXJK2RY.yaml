@@ -1,0 +1,116 @@
+id: D-TF1CRWXJK2RY
+question: Q-FET2ZJTDDF6H
+statement: 'Published records are immutable: once a record reaches the canonical branch it is never changed, renamed or removed, and a change to the decision adds a record (supersession, withdrawal, annotation or reframing), from which what applies now is derived. A record a branch added that has not reached the canonical branch is a draft and may be corrected or removed by editing its file. The CLI stays append-only for drafts and published records alike, and CI fails a change that modifies, renames or deletes a record file present on its base branch.'
+rationale: 'Appending a file keeps every write atomic, and a decision''s original reasoning stays separate from what was learned later. Both reasons concern decisions that others may already rely on. A mistake found while a record is still under review is part of writing the record, not a change to the decision: recording it as a supersession or annotation would put the history of preparing records into the history of decisions. Git already keeps the former. Publication depends on where the record is, not on the decision, so it is not a field and needs no command; a published flag would itself have to be rewritten at merge. validate sees one moment of the corpus and cannot tell a rewritten record from a new one, so immutability, a property of a change, is checked in CI against the base branch.'
+force: required
+scope:
+  include:
+  - internal/corpus/**
+  - internal/decision/**
+  - internal/cli/commands*.go
+  - spec/semantics.md
+  - plugin/skills/chroniclr/SKILL.md
+  - .github/workflows/ci.yml
+context: 'In the session that fixed issue #2, the agent removed five records it had committed on its feature branch but not merged, after review found their provenance wrong, and recorded corrected ones. The decision being replaced said never to rewrite a record without saying from when. A review pasted into session 61dc5d25 proposed drawing the line at the canonical branch.'
+criteria:
+- id: K1
+  text: The corpus history holds changes to decisions, not corrections made while writing a record
+  priority: must
+- id: K2
+  text: A record others may rely on never changes under them
+  priority: must
+- id: K3
+  text: No write needs atomicity across files
+  priority: high
+options:
+- id: O1
+  text: Immutable from the canonical branch on; drafts may be edited; CI compares with the base branch
+  chosen: true
+- id: O2
+  text: Never rewrite any record, drafts included; correct review findings with supersede or annotate
+  chosen: false
+  rejectedBecause: Corrections of records nobody relied on yet would stay in the decision history as supersessions and annotations about the recorder's own mistakes.
+- id: O3
+  text: A draft or published field, with publish, edit or delete commands
+  chosen: false
+  rejectedBecause: Publication is where a record is, not part of the decision; the field would have to change at merge, which is the rewrite the rule forbids, and lifecycle derivation would depend on the repository's branches.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Review corrections stay in Git and never reach the corpus.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: Records on the base branch cannot change without CI failing.
+  claims:
+  - C3
+  - C4
+- option: O2
+  criterion: K1
+  stance: con
+  text: 'The five corrected records of issue #2 would have added five superseded or annotated records.'
+  claims:
+  - C1
+claims:
+- id: C1
+  text: In session 0c56bb8d-541e-4e11-a158-98b8b40360b4 the agent ran git rm on five records committed on feature/supersede-force and not on develop, and recorded replacements.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: Claude Code transcript of session 0c56bb8d-541e-4e11-a158-98b8b40360b4 (local, not in Git), and commit 11faddf
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: A review pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 recommends treating records not yet on the canonical branch as drafts, keeping the CLI append-only, and checking immutability in CI.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: Claude Code transcript of session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 (local, not in Git)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: git diff --no-renames --diff-filter=MDT base...HEAD over .chroniclr/*/*.yaml lists a modified and a deleted published record, and lists nothing for a branch that added records and removed them again.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: runs on 99182d5...11faddf and on a commit that edited D-MP7M3XG05AG2 and deleted Q-FET2ZJTDDF6H
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:808c49b
+- id: C4
+  text: No one relies on a record before it reaches the canonical branch.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Look for branches or tools that read records from unmerged branches, such as stacked pull requests that refer to a draft.
+consequences:
+  expected:
+  - Review may correct a record before merge without adding records.
+  - CI fails a pull request that changes a record present on its base.
+  acceptedTradeoffs:
+  - A record on another branch that refers to a draft may find it changed or gone.
+  - The CI check is Git-specific and lives in CI, not in Chroniclr.
+reconsiderWhen:
+- text: Decisions must be shared reliably across branches before they are merged.
+  claims:
+  - C4
+- text: A repository needs more than one branch that records are published from.
+- text: Correcting drafts often leaves references unresolved or loses deliberation that should have been kept.
+- text: Correcting published records in place, such as a typo in a statement, becomes common enough that annotations are a burden.
+supersedes:
+- D-MP7M3XG05AG2
+recorded:
+  at: '2026-12-06T03:01:46Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 808c49b193621ced6b8eee6a95eae4370e8427d3

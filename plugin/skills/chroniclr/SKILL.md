@@ -74,7 +74,7 @@ Rules for recording:
 - Leave `force` out. A new decision is then a `precedent`, and a successor keeps the strongest force of the decisions it replaces. Set `force` only when the force itself is part of what was decided: a stronger one because the person you are working for asked for it, or a weaker successor, with the reason in `rationale`.
 - Leave a claim's `status` out unless you checked the claim: it is then `unverified`. Set `confirmed` or `refuted` only for what you verified yourself or have a source for.
 - Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
-- Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if a person actually said it. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.
+- Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if the source shows that this person made it. Do not take it from the account that posted an issue or comment, or from who gave you the text: the author of a source, the one making a claim and the one recording it can all differ, and text a person posts may have been written by an AI. When you cannot tell who made a claim, do not attribute it to a guessed person; record what you can check instead, that the source says it, as your own `observation` with `assertedBy` `agent`, and keep the source. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.
 - If you went ahead without verifying a claim, set `"assumed": true`, leave its status `unverified`, and say in `verifyBy` what would settle it.
 - Write `reconsiderWhen` as what would have to change for this decision to be wrong.
 - When a claim rests on code, a config file or a document that can change, give the `revision` you read (for example `git:<commit>`). When it rests on something a person said, quote the words that matter in `excerpt`.
@@ -83,7 +83,7 @@ Rules for recording:
 
 ## Changing recorded decisions
 
-Records are never edited. Add a record instead:
+A record that is on the branch your work will merge into is published, and published records are never edited, renamed or deleted, on any branch. Add a record instead:
 
 - Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
 - Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
@@ -105,6 +105,8 @@ Records are never edited. Add a record instead:
   ```
 
 A record that would add a problem to the corpus, such as a second current answer to a question or a reference to a decision that does not exist, is refused with the reason. Problems already in the corpus do not block unrelated records, and a record that makes an existing problem smaller is accepted: withdrawing one of three competing answers, or merging two of three branches, can be done one step at a time.
+
+A record you added on this branch that is not yet on the branch it will merge into is a draft. When review finds it wrong, correct or delete its file rather than adding a record about your own mistake, and fix any record of yours that refers to it. Before you do, check that the file is not on the merge target, for example with `git cat-file -e <target>:<path>`: if that succeeds, the record is published.
 
 Run `chroniclr validate` after changing records. While a record file cannot be read, Chroniclr records nothing, because it cannot check the new record against the file; fix the file first. Scope patterns are relative to the repository root, without `./`, a leading `/` or a trailing `/`: a directory is `dir/**`.
 
