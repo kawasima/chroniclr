@@ -7,25 +7,60 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
 )
 
 // gitFixture is fixture in a Git repository with src/ast/Node.java and
-// src/util/Strings.java committed.
+// src/util/Strings.java committed. The repository is made once and copied:
+// Git would take three processes per test.
 func gitFixture(t *testing.T) string {
 	t.Helper()
-	root := fixture(t)
-	for _, f := range []string{"src/ast/Node.java", "src/util/Strings.java"} {
-		write(t, root, f, "class X {}\n")
+	gitTemplate.once.Do(func() {
+		dir, err := os.MkdirTemp("", "chroniclr-git-fixture-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitTemplate.dir = dir
+		writeFixture(t, dir)
+		for _, f := range []string{"src/ast/Node.java", "src/util/Strings.java"} {
+			write(t, dir, f, "class X {}\n")
+		}
+		git(t, dir, "init", "-q", "--template=")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-qm", "init")
+	})
+	root := corpus.Canonical(t.TempDir())
+	if err := os.CopyFS(root, os.DirFS(gitTemplate.dir)); err != nil {
+		t.Fatal(err)
 	}
-	git(t, root, "init", "-q")
-	git(t, root, "add", ".")
-	git(t, root, "commit", "-qm", "init")
 	return root
+}
+
+var gitTemplate struct {
+	once sync.Once
+	dir  string
+}
+
+// TestMain keeps session state in one directory for the package; each test
+// has a session of its own (sessionID), so tests run in parallel.
+func TestMain(m *testing.M) {
+	state, err := os.MkdirTemp("", "chroniclr-state-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("CHRONICLR_STATE_DIR", state)
+	code := m.Run()
+	os.RemoveAll(state)
+	if gitTemplate.dir != "" {
+		os.RemoveAll(gitTemplate.dir)
+	}
+	os.Exit(code)
 }
 
 func git(t *testing.T, root string, args ...string) {
@@ -64,6 +99,7 @@ func start(t *testing.T, root string) {
 // Issue #5: a file changed by a shell command is checked after the command
 // and before the turn ends, whatever the command looked like.
 func TestShellEditsAreCheckedAfterTheCommandAndAtStop(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "class Changed {}\n")
@@ -86,6 +122,7 @@ func TestShellEditsAreCheckedAfterTheCommandAndAtStop(t *testing.T) {
 }
 
 func TestShellEditAfterReadingIsOnlyAskedToBeRecorded(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	explainAll(t, root, preferredID)
@@ -100,6 +137,7 @@ func TestShellEditAfterReadingIsOnlyAskedToBeRecorded(t *testing.T) {
 }
 
 func TestChangesBeforeTheTurnAndInTheCorpusAreNotCode(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	write(t, root, "src/ast/Node.java", "class DirtyBefore {}\n")
 	start(t, root)
@@ -111,6 +149,7 @@ func TestChangesBeforeTheTurnAndInTheCorpusAreNotCode(t *testing.T) {
 }
 
 func TestCommittedChangesAreSeen(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "class Committed {}\n")
@@ -121,6 +160,7 @@ func TestCommittedChangesAreSeen(t *testing.T) {
 }
 
 func TestFilesNamedInACommandAreToldLikeARead(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	ctx := shell(t, root, nil, "cat src/ast/Node.java | head -5", "class X {}\n")
@@ -136,6 +176,7 @@ func TestFilesNamedInACommandAreToldLikeARead(t *testing.T) {
 // does not let a subagent edit, and what a subagent read is forgotten when
 // it stops.
 func TestSubagentsReadInTheirOwnContext(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	sub := map[string]any{"agent_id": "a1"}
@@ -161,6 +202,7 @@ func TestSubagentsReadInTheirOwnContext(t *testing.T) {
 // Issue #5: a change cannot be traced to the context that made it, so the
 // end of a turn accepts a decision that a subagent read during the turn.
 func TestStopAcceptsWhatASubagentReadInTheTurn(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	sub := map[string]any{"agent_id": "a1"}
@@ -196,6 +238,7 @@ func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
 // Review of PR #10, P1-1: a change observed by one agent's command is still
 // checked against the agent that has not read the decision.
 func TestAChangeObservedByAnotherAgentIsStillCheckedForEach(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	a, b := map[string]any{"agent_id": "a"}, map[string]any{"agent_id": "b"}
@@ -215,6 +258,7 @@ func TestAChangeObservedByAnotherAgentIsStillCheckedForEach(t *testing.T) {
 // Review of PR #10, P1-2: a repository first reached through a Bash command
 // is watched from before that command.
 func TestARepositoryNamedInACommandIsWatchedFromThatCommand(t *testing.T) {
+	t.Parallel()
 	here := gitFixture(t)
 	there := gitFixture(t)
 	start(t, here)
@@ -236,6 +280,7 @@ func TestARepositoryNamedInACommandIsWatchedFromThatCommand(t *testing.T) {
 // with the commands that reach it, and files are named so that they can
 // be told apart.
 func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
+	t.Parallel()
 	here := gitFixture(t)
 	there := gitFixture(t)
 	start(t, here)
@@ -270,6 +315,7 @@ func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
 // Review of PR #10, P1-4: a command that failed is checked too, and its
 // output never counts as an explanation.
 func TestAFailedCommandIsChecked(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "class Half {}\n")
@@ -289,6 +335,7 @@ func TestAFailedCommandIsChecked(t *testing.T) {
 
 // Review of PR #10, P2-2: a check that could not be done is done again.
 func TestAChangeIsNotLostWhenTheCorpusCannotBeRead(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "class Changed {}\n")
@@ -307,6 +354,7 @@ func TestAChangeIsNotLostWhenTheCorpusCannotBeRead(t *testing.T) {
 // Review of PR #10: a file changed and restored during the turn is still
 // named at its end; it was changed without the decision being read.
 func TestAChangeUndoneLaterInTheTurnIsStillNamed(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "class Changed {}\n")
@@ -322,6 +370,7 @@ func TestAChangeUndoneLaterInTheTurnIsStillNamed(t *testing.T) {
 // does not show. Its decisions cover different files, so no one command
 // lists the rest: they are named.
 func TestEveryUnreadDecisionOfALongListIsReached(t *testing.T) {
+	t.Parallel()
 	here := gitFixture(t)
 	there := gitFixture(t)
 	// Fifteen files, each under a required decision of its own: more than
@@ -334,8 +383,6 @@ func TestEveryUnreadDecisionOfALongListIsReached(t *testing.T) {
 		d.Question = q
 		mustCreate(t, there, id, d)
 	}
-	git(t, there, "add", ".")
-	git(t, there, "commit", "-qm", "decisions")
 	start(t, here)
 	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
 	for i := range 15 {
@@ -355,6 +402,7 @@ func TestEveryUnreadDecisionOfALongListIsReached(t *testing.T) {
 // Review of PR #10: the same decision ID in two checkouts with different
 // content is told for each, with its own corpus.
 func TestTheSameIDInTwoCorporaIsToldForEach(t *testing.T) {
+	t.Parallel()
 	here := gitFixture(t)
 	there := gitFixture(t)
 	mustCreate(t, there, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Only here.",
@@ -373,6 +421,7 @@ func TestTheSameIDInTwoCorporaIsToldForEach(t *testing.T) {
 // Review of PR #10: what the main agent read during the turn stops counting
 // once its context is compacted.
 func TestCompactionForgetsWhatTheTurnRead(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	explainAll(t, root, preferredID)
@@ -386,6 +435,7 @@ func TestCompactionForgetsWhatTheTurnRead(t *testing.T) {
 // Two paths to one repository are one repository: its working tree is
 // watched once and its changes are told once.
 func TestTwoPathsToOneRepositoryAreOne(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(root, link); err != nil {
@@ -403,6 +453,7 @@ func TestTwoPathsToOneRepositoryAreOne(t *testing.T) {
 
 // A list and what to do with it arrive together or not at all.
 func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
+	t.Parallel()
 	n := &notice{limit: 120}
 	k := n.list("Heading:", []string{"- one", "- two"}, "all", strings.Repeat("x", 100))
 	if k != 0 || n.String() != "" {
@@ -418,10 +469,9 @@ func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
 // would tell: binding decisions beyond the required ones, and record files
 // that could not be read.
 func TestAShellChangeTellsWhatAnEditWould(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	ids := binding(t, root, render.MaxRequired+2)
-	git(t, root, "add", ".")
-	git(t, root, "commit", "-qm", "decisions")
 	start(t, root)
 	// Broken after the session was told of the records' problems.
 	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
@@ -437,6 +487,7 @@ func TestAShellChangeTellsWhatAnEditWould(t *testing.T) {
 // A subagent's compaction forgets what that subagent read, not what the
 // main agent read.
 func TestASubagentCompactionResetsOnlyItsContext(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	explainAll(t, root, preferredID)
@@ -457,14 +508,13 @@ func TestASubagentCompactionResetsOnlyItsContext(t *testing.T) {
 // not be read is not done. It is done again once the file can be read, and
 // tells only what it has not told.
 func TestAChangeIsCheckedAgainOnceTheRecordsCanBeRead(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	const other, q = "D-0000000000P2", "Q-0000000000Q2"
 	mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
 	d := newDecision(other, decision.ForcePreferred, "src/ast/**")
 	d.Question = q
 	mustCreate(t, root, other, d)
-	git(t, root, "add", ".")
-	git(t, root, "commit", "-qm", "decisions")
 	start(t, root)
 	path := filepath.Join(root, ".chroniclr", "decisions", other+".yaml")
 	good, err := os.ReadFile(path)
@@ -490,6 +540,7 @@ func TestAChangeIsCheckedAgainOnceTheRecordsCanBeRead(t *testing.T) {
 // A list cut short by the budget reaches only what it shows or names; what
 // it does not reach was not told.
 func TestAListReachesOnlyWhatItNames(t *testing.T) {
+	t.Parallel()
 	var lines, ids []string
 	for i := range 40 {
 		id := fmt.Sprintf("D-00000000%04d", i)
@@ -513,8 +564,10 @@ func TestAListReachesOnlyWhatItNames(t *testing.T) {
 // What the subagent changed after the turn ended is the next turn's,
 // whether its last command or its end observed it.
 func TestChangesByWorkThatOutlivesTheTurnPassToTheNext(t *testing.T) {
+	t.Parallel()
 	for _, observedBy := range []string{"its last command", "its end"} {
 		t.Run(observedBy, func(t *testing.T) {
+			t.Parallel()
 			root := gitFixture(t)
 			start(t, root)
 			if o := stop(t, root); o.Decision != "" {
@@ -540,6 +593,7 @@ func TestChangesByWorkThatOutlivesTheTurnPassToTheNext(t *testing.T) {
 // What changed between turns without being observed, such as the user's
 // own edits, is not the next turn's.
 func TestEditsBetweenTurnsAreNotTheNextTurns(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	stop(t, root)
@@ -554,10 +608,11 @@ func TestEditsBetweenTurnsAreNotTheNextTurns(t *testing.T) {
 // Review of PR #10, second round: the end of a turn stays within the
 // budget however many repositories it edited, and keeps its checklist.
 func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
-	session.Update("s1", false, func(s *session.State) error {
-		for i := range 300 {
+	session.Update(sessionID(t), false, func(s *session.State) error {
+		for i := range HookBudget / 64 { // their lines alone exceed the budget
 			s.Turn.Roots = append(s.Turn.Roots, fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i))
 		}
 		s.Turn.Edited = true
@@ -571,6 +626,7 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 
 // On Windows commands may run through the PowerShell tool.
 func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
+	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "x")

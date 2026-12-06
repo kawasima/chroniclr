@@ -40,6 +40,7 @@ func decodeDecision(src string) (*decision.Decision, error) {
 }
 
 func TestDecodeAcceptsTheSubset(t *testing.T) {
+	t.Parallel()
 	d, err := decodeDecision(validYAML)
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +51,7 @@ func TestDecodeAcceptsTheSubset(t *testing.T) {
 }
 
 func TestParseYAMLRejectsWhatJSONCannotHold(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"anchor":         "id: &a D-7K3F9Q2M8X4C\nstatement: x\n",
 		"alias":          "id: &a D-7K3F9Q2M8X4C\nstatement: *a\n",
@@ -75,6 +77,7 @@ func TestParseYAMLRejectsWhatJSONCannotHold(t *testing.T) {
 }
 
 func TestParseYAMLFollowsYAML12CoreSchema(t *testing.T) {
+	t.Parallel()
 	g, err := ParseYAML([]byte("a: 1_000\nb: 0b11\nc: yes\nd: -9223372036854775808\ne: 0o17\nf: True\ng: '12'\nh: 1.5e3\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +94,7 @@ func TestParseYAMLFollowsYAML12CoreSchema(t *testing.T) {
 
 // Review P2-5: JSON input follows the same rules as YAML files.
 func TestParseJSONRejectsDuplicatesAndNull(t *testing.T) {
+	t.Parallel()
 	for name, src := range map[string]string{
 		"duplicate":        `{"statement": "Use Redis", "statement": "Use Caffeine"}`,
 		"nested duplicate": `{"scope": {"include": ["a"], "include": ["b"]}}`,
@@ -106,6 +110,7 @@ func TestParseJSONRejectsDuplicatesAndNull(t *testing.T) {
 
 // Review P1-2 and P2-5: the schema is the definition, for every input.
 func TestDecodeRecordEnforcesTheSchema(t *testing.T) {
+	t.Parallel()
 	cases := map[string]string{
 		"no rationale":         strings.Replace(validYAML, "rationale: The phases hold different invariants.\n", "", 1),
 		"no reconsiderWhen":    strings.Replace(validYAML, "reconsiderWhen:\n- text: A single type can keep both invariants.\n", "", 1),
@@ -130,6 +135,7 @@ func TestDecodeRecordEnforcesTheSchema(t *testing.T) {
 }
 
 func TestEncodeYAMLIsDeterministicAndRoundTrips(t *testing.T) {
+	t.Parallel()
 	d, err := decodeDecision(validYAML)
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +162,7 @@ func TestEncodeYAMLIsDeterministicAndRoundTrips(t *testing.T) {
 }
 
 func TestSchemaErrorsSayWhatIsWrong(t *testing.T) {
+	t.Parallel()
 	_, err := decodeDecision(strings.Replace(validYAML, "rationale: The phases hold different invariants.\n", "", 1))
 	if err == nil || !strings.Contains(err.Error(), "rationale") || strings.Contains(err.Error(), "&{") {
 		t.Fatalf("unhelpful error: %v", err)
@@ -168,6 +175,7 @@ func TestSchemaErrorsSayWhatIsWrong(t *testing.T) {
 
 // Review P2-3 (second round): a claim says what its verdict rests on.
 func TestClaimProvenanceRules(t *testing.T) {
+	t.Parallel()
 	claim := func(body string) string {
 		return strings.Replace(validYAML, "reconsiderWhen:", "claims:\n- id: C1\n  text: All consumers need Java 8.\n  kind: fact\n"+body+"reconsiderWhen:", 1)
 	}
@@ -198,6 +206,7 @@ func TestClaimProvenanceRules(t *testing.T) {
 
 // A schema error says what to change, not only which keyword failed.
 func TestSchemaErrorsSayWhatToChange(t *testing.T) {
+	t.Parallel()
 	_, err := decodeDecision(strings.Replace(validYAML, "- src/**", "- ./src/**", 1))
 	if err == nil || !strings.Contains(err.Error(), `a directory is written "dir/**"`) {
 		t.Errorf("unclean scope pattern: %v", err)
@@ -220,6 +229,7 @@ func TestSchemaErrorsSayWhatToChange(t *testing.T) {
 // Scope patterns are matched against clean repository-relative paths; one
 // that can never match such a path is refused, not silently ineffective.
 func TestScopePatternsMustBeAbleToMatch(t *testing.T) {
+	t.Parallel()
 	for p, ok := range map[string]bool{
 		"src/**": true, "**": true, "src/ast/Node.java": true, "src/*.{java,kt}": true,
 		"./src/**": false, "../src/**": false, "src/ast/": false, "/src/**": false, "src//a": false, "src/./a": false, "src/[a": false,

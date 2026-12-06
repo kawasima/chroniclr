@@ -32,13 +32,35 @@ func sampleDecision(id string, include ...string) *decision.Decision {
 	}
 }
 
+// mustCreate writes r as a fixture. It checks r as Create does but skips
+// Create's sync, which no test of a fixture needs; Create has tests of its own.
 func mustCreate(t *testing.T, root string, r Record) {
 	t.Helper()
 	g, err := ToGeneric(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Create(root, g.(map[string]any)["id"].(string), r); err != nil {
+	id := g.(map[string]any)["id"].(string)
+	k, ok := decision.ParseID(id)
+	if !ok {
+		t.Fatalf("invalid id %q", id)
+	}
+	data, err := EncodeYAML(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseYAML(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DecodeRecord(k, back, newRecord(k)); err != nil {
+		t.Fatalf("%s: %v", id, err)
+	}
+	dir := filepath.Join(root, DirName, KindDir(k))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".yaml"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -61,6 +83,7 @@ func codes(ds []Diagnostic) []string {
 }
 
 func TestCreateNeverOverwrites(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	first := sampleDecision("D-7K3F9Q2M8X4C", "a/**")
 	path, err := Create(root, first.ID, first)
@@ -83,6 +106,7 @@ func TestCreateNeverOverwrites(t *testing.T) {
 }
 
 func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	noReason := sampleDecision("D-0000000000A1", "src/**")
 	noReason.ReconsiderWhen = nil
@@ -99,6 +123,7 @@ func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
 }
 
 func TestLoadIsIndependentOfCreationOrder(t *testing.T) {
+	t.Parallel()
 	ids := []string{"D-0000000000A1", "D-0000000000B2", "D-0000000000C3"}
 	load := func(order []int) *Corpus {
 		root := newRoot(t)
@@ -123,6 +148,7 @@ func TestLoadIsIndependentOfCreationOrder(t *testing.T) {
 }
 
 func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	good := sampleDecision("D-0000000000A1", "src/**")
 	mustCreate(t, root, good)
@@ -139,6 +165,7 @@ func TestLoadKeepsGoingPastBrokenFiles(t *testing.T) {
 }
 
 func TestMatchScope(t *testing.T) {
+	t.Parallel()
 	s := decision.Scope{Include: []string{"src/**"}, Exclude: []string{"src/internal/**"}}
 	cases := map[string]bool{
 		"src/a.go": true, "src/x/y/z.go": true, "src/internal/a.go": false, "test/a.go": false, "srcx/a.go": false,
@@ -151,6 +178,7 @@ func TestMatchScope(t *testing.T) {
 }
 
 func TestRelPathsKeepsWrittenAndResolvedForms(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	os.MkdirAll(filepath.Join(root, "src"), 0o755)
 	if got := RelPaths(root, filepath.Join(root, "src", "new.go")); !slices.Contains(got, "src/new.go") {
@@ -177,6 +205,7 @@ func TestRelPathsKeepsWrittenAndResolvedForms(t *testing.T) {
 }
 
 func TestFindRoot(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	deep := filepath.Join(root, "a", "b")
 	os.MkdirAll(deep, 0o755)
@@ -195,6 +224,7 @@ func TestFindRoot(t *testing.T) {
 }
 
 func TestLookupRejectsEmptyAndBarePrefixes(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	c := mustLoad(t, root)
@@ -220,6 +250,7 @@ func hasDiagnostic(ds []Diagnostic, code, text string) bool {
 // On a case-insensitive file system a path spelled in another case opens
 // the same file; it must fall under the same scopes.
 func TestRelPathsSeeTheStoredCase(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	os.MkdirAll(filepath.Join(root, "src", "ast"), 0o755)
 	os.WriteFile(filepath.Join(root, "src", "ast", "X.java"), nil, 0o644)

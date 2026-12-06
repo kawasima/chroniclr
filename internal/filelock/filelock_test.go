@@ -4,86 +4,153 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
 // fcntl locks are held per process, so mutual exclusion is checked across
-// processes: each child appends its start and end marks while holding the
-// lock, and no two intervals may interleave.
+// processes. The order of events is set by marker files, not by sleeping:
+// a holder keeps the lock until the test releases it, and the others are
+// started while it holds it. Each child appends its start and end marks
+// while holding the lock, and no two intervals may interleave.
 func TestLockExcludesOtherProcesses(t *testing.T) {
-	if os.Getenv("FILELOCK_CHILD") != "" {
-		unlock, err := Lock(os.Getenv("FILELOCK_PATH"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		log, _ := os.OpenFile(os.Getenv("FILELOCK_LOG"), os.O_APPEND|os.O_WRONLY, 0)
-		log.WriteString("<")
-		hold := 20 * time.Millisecond
-		if os.Getenv("FILELOCK_REMOVE") != "" {
-			hold = 150 * time.Millisecond // long enough for the others to queue on this file
-		}
-		time.Sleep(hold)
-		log.WriteString(">")
-		log.Close()
-		if os.Getenv("FILELOCK_REMOVE") != "" {
-			// Remove the lock file while holding it, as session.Prune does.
-			os.Remove(os.Getenv("FILELOCK_PATH"))
-		}
-		unlock()
+	if child(t) {
 		return
 	}
-	runChildren(t, "TestLockExcludesOtherProcesses", false)
+	l := newLocks(t)
+	l.holder(false)
+	l.waiter("b")
+	l.waiter("c")
+	l.release()
+	l.check(3)
 }
 
-// Review P2-5 (second round): a holder may remove the lock file. Processes
-// already waiting on the removed file must not take a lock nobody else sees.
+// Review P2-5 (second round): a holder may remove the lock file. A process
+// already waiting on the removed file must not take a lock nobody else
+// sees, which one that starts after the removal, on a new file, would not
+// exclude.
 func TestLockExcludesAfterTheHolderRemovesTheFile(t *testing.T) {
-	if os.Getenv("FILELOCK_CHILD") != "" {
-		TestLockExcludesOtherProcesses(t)
+	if child(t) {
 		return
 	}
-	runChildren(t, "TestLockExcludesAfterTheHolderRemovesTheFile", true)
+	l := newLocks(t)
+	l.holder(true)
+	l.waiter("b") // waits on the file that is about to go
+	old, err := os.Stat(l.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.release()
+	// Gone, or already made again by the waiter that found it gone.
+	l.await(func() bool { cur, err := os.Stat(l.path); return err != nil || !os.SameFile(old, cur) })
+	l.waiter("c") // finds a new file
+	l.check(3)
 }
 
-func runChildren(t *testing.T, test string, remove bool) {
-	t.Helper()
+// locks runs child processes of one test against one lock file.
+type locks struct {
+	t              *testing.T
+	dir, path, log string
+	wg             sync.WaitGroup
+}
+
+func newLocks(t *testing.T) *locks {
 	dir := t.TempDir()
-	logPath := filepath.Join(dir, "log")
-	os.WriteFile(logPath, nil, 0o644)
-	var wg sync.WaitGroup
-	for i := range 6 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if remove {
-				// Stagger the starts, so some processes wait on a file that
-				// is then removed while later ones find a new file.
-				time.Sleep(time.Duration(i) * 60 * time.Millisecond)
-			}
-			cmd := exec.Command(os.Args[0], "-test.run=^"+test+"$")
-			cmd.Env = append(os.Environ(), "FILELOCK_CHILD="+strconv.Itoa(i),
-				"FILELOCK_PATH="+filepath.Join(dir, "lock"), "FILELOCK_LOG="+logPath)
-			if remove {
-				cmd.Env = append(cmd.Env, "FILELOCK_REMOVE=1")
-			}
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Errorf("child: %v\n%s", err, out)
-			}
-		}()
+	l := &locks{t: t, dir: dir, path: filepath.Join(dir, "lock"), log: filepath.Join(dir, "log")}
+	os.WriteFile(l.log, nil, 0o644)
+	return l
+}
+
+// holder starts a child that takes the lock and holds it until release,
+// then removes the file if remove, and returns once it holds it.
+func (l *locks) holder(remove bool) {
+	env := []string{"FILELOCK_ROLE=hold"}
+	if remove {
+		env = append(env, "FILELOCK_REMOVE=1")
 	}
-	wg.Wait()
-	got, _ := os.ReadFile(logPath)
-	for i := 0; i < len(got); i += 2 {
-		if string(got[i:i+2]) != "<>" {
-			t.Fatalf("critical sections overlapped: %s", got)
+	l.start("a", env)
+	l.await(func() bool { b, _ := os.ReadFile(l.log); return len(b) > 0 })
+}
+
+// waiter starts a child that takes the lock, and returns once it is about
+// to wait for it.
+func (l *locks) waiter(name string) {
+	l.start(name, []string{"FILELOCK_ROLE=wait"})
+	l.await(func() bool { _, err := os.Stat(filepath.Join(l.dir, name+".ready")); return err == nil })
+	// The child is now at most a system call away from waiting.
+	time.Sleep(2 * time.Millisecond)
+}
+
+func (l *locks) release() { os.WriteFile(filepath.Join(l.dir, "release"), nil, 0o644) }
+
+func (l *locks) start(name string, env []string) {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		cmd := exec.Command(os.Args[0], "-test.run=^"+l.t.Name()+"$")
+		cmd.Env = append(append(os.Environ(), "FILELOCK_CHILD="+name, "FILELOCK_DIR="+l.dir), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			l.t.Errorf("child %s: %v\n%s", name, err, out)
 		}
+	}()
+}
+
+func (l *locks) await(cond func() bool) {
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			l.t.Fatal("timed out")
+		}
+		time.Sleep(time.Millisecond)
 	}
-	if len(got) != 12 {
-		t.Fatalf("log %q", got)
+}
+
+func (l *locks) check(n int) {
+	l.wg.Wait()
+	got, _ := os.ReadFile(l.log)
+	if string(got) != strings.Repeat("<>", n) {
+		l.t.Fatalf("critical sections overlapped or went missing: %s", got)
 	}
+}
+
+// child runs the part of a child process, if this is one.
+func child(t *testing.T) bool {
+	name := os.Getenv("FILELOCK_CHILD")
+	if name == "" {
+		return false
+	}
+	dir := os.Getenv("FILELOCK_DIR")
+	path := filepath.Join(dir, "lock")
+	if os.Getenv("FILELOCK_ROLE") == "wait" {
+		os.WriteFile(filepath.Join(dir, name+".ready"), nil, 0o644)
+	}
+	unlock, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, _ := os.OpenFile(filepath.Join(dir, "log"), os.O_APPEND|os.O_WRONLY, 0)
+	log.WriteString("<")
+	if os.Getenv("FILELOCK_ROLE") == "hold" {
+		for {
+			if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+	} else {
+		// Long enough for a process started meanwhile to reach the lock.
+		time.Sleep(30 * time.Millisecond)
+	}
+	log.WriteString(">")
+	log.Close()
+	if os.Getenv("FILELOCK_REMOVE") != "" {
+		// Remove the lock file while holding it, as session.Prune does.
+		os.Remove(path)
+	}
+	unlock()
+	return true
 }
 
 func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {

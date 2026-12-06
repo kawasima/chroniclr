@@ -13,6 +13,7 @@ import (
 // Matches come stronger force first, then by ID: the hook requires reading
 // them in this order (render.MaxRequired).
 func TestResolveOrdersByForceThenID(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	os.Mkdir(filepath.Join(root, corpus.DirName), 0o755)
 	// IDs run against force order, so sorting by ID alone fails.

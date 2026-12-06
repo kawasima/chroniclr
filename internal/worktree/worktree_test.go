@@ -6,8 +6,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
-	"time"
 )
 
 func run(t *testing.T, dir string, args ...string) {
@@ -26,16 +27,41 @@ func put(t *testing.T, path, text string) {
 	}
 }
 
+// repo is a working tree with sub/a, sub/b and other committed. It is made
+// once and copied: Git would take three processes per test.
 func repo(t *testing.T) string {
 	t.Helper()
+	template.once.Do(func() {
+		dir, err := os.MkdirTemp("", "worktree-fixture-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		template.dir = dir
+		put(t, filepath.Join(dir, "sub", "a"), "a\n")
+		put(t, filepath.Join(dir, "sub", "b"), "b\n")
+		put(t, filepath.Join(dir, "other"), "o\n")
+		run(t, dir, "init", "-q", "--template=")
+		run(t, dir, "add", ".")
+		run(t, dir, "commit", "-qm", "init")
+	})
 	top, _ := filepath.EvalSymlinks(t.TempDir())
-	put(t, filepath.Join(top, "sub", "a"), "a\n")
-	put(t, filepath.Join(top, "sub", "b"), "b\n")
-	put(t, filepath.Join(top, "other"), "o\n")
-	run(t, top, "init", "-q")
-	run(t, top, "add", ".")
-	run(t, top, "commit", "-qm", "init")
+	if err := os.CopyFS(top, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
 	return top
+}
+
+var template struct {
+	once sync.Once
+	dir  string
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if template.dir != "" {
+		os.RemoveAll(template.dir)
+	}
+	os.Exit(code)
 }
 
 func since(t *testing.T, dir string, before *Snapshot) ([]string, *Snapshot) {
@@ -48,6 +74,7 @@ func since(t *testing.T, dir string, before *Snapshot) ([]string, *Snapshot) {
 }
 
 func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
+	t.Parallel()
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
 	put(t, filepath.Join(sub, "dirty"), "untracked before\n")
@@ -69,7 +96,6 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	}
 	// A file dirty before the turn that changes again is seen; one that
 	// stays as it was is not.
-	time.Sleep(10 * time.Millisecond)
 	put(t, filepath.Join(sub, "dirty"), "changed again\n")
 	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"sub/dirty"}) {
 		t.Fatalf("got %v", changed)
@@ -77,6 +103,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 }
 
 func TestSinceSeesCommitsAndResets(t *testing.T) {
+	t.Parallel()
 	top := repo(t)
 	before, _ := Take(top)
 	put(t, filepath.Join(top, "sub", "a"), "committed\n")
@@ -93,29 +120,38 @@ func TestSinceSeesCommitsAndResets(t *testing.T) {
 	}
 }
 
-func TestTakeBeforeTheFirstCommitAndWithConflicts(t *testing.T) {
+func TestTakeBeforeTheFirstCommit(t *testing.T) {
+	t.Parallel()
 	top, _ := filepath.EvalSymlinks(t.TempDir())
-	run(t, top, "init", "-q")
+	run(t, top, "init", "-q", "--template=")
 	put(t, filepath.Join(top, "with space"), "x\n")
 	s, err := Take(top)
 	if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
 		t.Fatalf("initial: %+v %v", s, err)
 	}
-	run(t, top, "add", ".")
-	run(t, top, "commit", "-qm", "a")
-	run(t, top, "checkout", "-qb", "other")
-	put(t, filepath.Join(top, "with space"), "other\n")
-	run(t, top, "commit", "-qam", "b")
-	run(t, top, "checkout", "-q", "-")
-	put(t, filepath.Join(top, "with space"), "main\n")
-	run(t, top, "commit", "-qam", "c")
-	exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "other").Run()
-	if s, _ := Take(top); s.Dirty["with space"] == (File{}) || s.Head == "" {
-		t.Fatalf("conflict not recorded: %+v", s)
+}
+
+// A file in conflict is recorded. The conflict is written into the index
+// as a merge leaves it, without merging.
+func TestTakeWithAConflict(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "with space"), "<<<<<<< ours\n")
+	cmd := exec.Command("git", "-C", top, "update-index", "--index-info")
+	cmd.Stdin = strings.NewReader("100644 " + blobA + " 1\twith space\n100644 " + blobA + " 2\twith space\n100644 " + blobA + " 3\twith space\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if s, err := Take(top); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
+		t.Fatalf("conflict not recorded: %+v %v", s, err)
 	}
 }
 
+// blobA is the blob of sub/a in repo, so it exists in the object store.
+const blobA = "78981922613b2afb6025042ff6bd878ac1994e85"
+
 func TestTakeOutsideGit(t *testing.T) {
+	t.Parallel()
 	if _, err := Take(t.TempDir()); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
@@ -124,6 +160,7 @@ func TestTakeOutsideGit(t *testing.T) {
 // Review of PR #10, P2-1: a dirty file rewritten with the same size and
 // times is seen.
 func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
+	t.Parallel()
 	top := repo(t)
 	path := filepath.Join(top, "sub", "a")
 	put(t, path, "one\n")
@@ -139,6 +176,7 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 // Where the file system keeps a change time, files are not read: a large
 // untracked file costs nothing to record.
 func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
+	t.Parallel()
 	top := repo(t)
 	path := filepath.Join(top, "unreadable")
 	put(t, path, "x")
@@ -179,6 +217,7 @@ func TestOutsideGitWhateverTheLocale(t *testing.T) {
 // A file that could not be examined was not observed: it is an error, not
 // a state that two different contents would share.
 func TestAFileThatCannotBeExaminedIsNotObserved(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permissions do not stop this user")
 	}

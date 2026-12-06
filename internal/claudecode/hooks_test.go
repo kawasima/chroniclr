@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/corpustest"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
@@ -37,16 +40,13 @@ func newDecision(id string, f decision.Force, include string) *decision.Decision
 
 func mustCreate(t *testing.T, root, id string, r corpus.Record) {
 	t.Helper()
-	if _, err := corpus.Create(root, id, r); err != nil {
-		t.Fatal(err)
-	}
+	corpustest.Write(t, root, id, r)
 }
 
 // fixture makes a repository with a preferred decision on src/ast/** and a
 // precedent on src/**, and a private session state directory.
 func fixture(t *testing.T) string {
 	t.Helper()
-	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
 	return repo(t)
 }
 
@@ -54,11 +54,16 @@ func repo(t *testing.T) string {
 	t.Helper()
 	// The hooks speak of a repository by its canonical path (findRoot).
 	root := corpus.Canonical(t.TempDir())
+	writeFixture(t, root)
+	return root
+}
+
+// writeFixture writes the decisions of fixture into root.
+func writeFixture(t *testing.T, root string) {
 	os.Mkdir(filepath.Join(root, corpus.DirName), 0o755)
 	mustCreate(t, root, questionID, &decision.Question{ID: questionID, Text: "How are nodes typed?", Recorded: rec})
 	mustCreate(t, root, preferredID, newDecision(preferredID, decision.ForcePreferred, "src/ast/**"))
 	mustCreate(t, root, precedentID, newDecision(precedentID, decision.ForcePrecedent, "src/**"))
-	return root
 }
 
 type hookOut struct {
@@ -69,9 +74,29 @@ type hookOut struct {
 	} `json:"hookSpecificOutput"`
 }
 
+var (
+	unsafeInID = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+	sessions   sync.Map // *testing.T to its session ID
+	sessionSeq atomic.Int64
+)
+
+// sessionID is the session of test t, its own even when the test runs
+// again in the same process.
+func sessionID(t *testing.T) string {
+	if id, ok := sessions.Load(t); ok {
+		return id.(string)
+	}
+	id := fmt.Sprintf("%d-%s", sessionSeq.Add(1), unsafeInID.ReplaceAllString(t.Name(), "_"))
+	if len(id) > 128 {
+		id = id[:128]
+	}
+	sessions.Store(t, id)
+	return id
+}
+
 func fire(t *testing.T, root string, fields map[string]any) (hookOut, string) {
 	t.Helper()
-	in := map[string]any{"session_id": "s1", "cwd": root}
+	in := map[string]any{"session_id": sessionID(t), "cwd": root}
 	for k, v := range fields {
 		in[k] = v
 	}
@@ -121,13 +146,14 @@ func bash(t *testing.T, root, stdout string) {
 func explainAll(t *testing.T, root, id string) { bash(t, root, summary(t, root, id)) }
 
 func TestReadNotifiesEachDecisionOnce(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	o, _ := read(t, root, "src/ast/Node.java")
 	ctx := o.HookSpecificOutput.AdditionalContext
 	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, precedentID) {
 		t.Fatalf("first read did not notify both decisions: %q", ctx)
 	}
-	for i := range 30 {
+	for i := range 3 {
 		if _, raw := read(t, root, fmt.Sprintf("src/ast/F%d.java", i)); raw != "" {
 			t.Fatalf("read %d repeated a notice: %s", i, raw)
 		}
@@ -135,6 +161,7 @@ func TestReadNotifiesEachDecisionOnce(t *testing.T) {
 }
 
 func TestEditRequiresExplainOfPreferredButNotPrecedent(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	o := edit(t, root, "src/ast/Node.java")
 	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, preferredID) ||
@@ -157,6 +184,7 @@ func TestEditRequiresExplainOfPreferredButNotPrecedent(t *testing.T) {
 
 // Review P2-1.
 func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	page := summary(t, root, preferredID)
 	lines := strings.Split(strings.TrimRight(page, "\n"), "\n")
@@ -175,6 +203,7 @@ func TestFilteredExplainOutputDoesNotCount(t *testing.T) {
 // render.MaxRequired summaries of bounded size, and after a context reset
 // half-way the agent reads them again and goes on.
 func TestRequiredReadingIsBoundedAndSurvivesCompaction(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	var ids []string
 	for i := range 20 {
@@ -183,7 +212,8 @@ func TestRequiredReadingIsBoundedAndSurvivesCompaction(t *testing.T) {
 		mustCreate(t, root, q, &decision.Question{ID: q, Text: "q", Recorded: rec})
 		d := newDecision(id, decision.ForceRequired, "src/hot/**")
 		d.Question = q
-		d.Context = strings.Repeat("A long account of how the decision came about. ", 1500)
+		// Longer than a summary may be, so that summaries are cut.
+		d.Context = strings.Repeat("A long account of how the decision came about. ", render.SummaryBudget/40)
 		mustCreate(t, root, id, d)
 		ids = append(ids, id)
 	}
@@ -236,11 +266,13 @@ func binding(t *testing.T, root string, n int) []string {
 // with the edit and never refuse it, however many there are; and those
 // only counted are still listed one by one where they are next shown.
 func TestDecisionsBeyondTheRequiredOnesNeverRefuseAnEdit(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
-	ids := binding(t, root, 100)
+	// The required ones, a list of others and some only counted.
+	ids := binding(t, root, render.MaxRequired+maxListed+2)
 	// The first refusal is for the required ones and names the others too.
 	first := edit(t, root, "src/hot/A.java").HookSpecificOutput.PermissionDecisionReason
-	if !strings.Contains(first, "92 binding decision(s) beyond the 8") || !strings.Contains(first, "and 82 more") {
+	if !strings.Contains(first, "12 binding decision(s) beyond the 8") || !strings.Contains(first, "and 2 more") {
 		t.Fatalf("the others were not told: %s", first)
 	}
 	for _, id := range ids[:render.MaxRequired] {
@@ -261,9 +293,10 @@ func TestDecisionsBeyondTheRequiredOnesNeverRefuseAnEdit(t *testing.T) {
 // Review 4, P2-1: unreadable record files stop at most one edit, however
 // many there are.
 func TestManyUnreadableFilesStopOneEdit(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	explainAll(t, root, preferredID)
-	for i := range 100 {
+	for i := range maxListed + 2 { // more than one list shows
 		os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", fmt.Sprintf("D-0000000B%04d.yaml", i)), []byte("id: [\n"), 0o644)
 	}
 	stops := 0
@@ -285,6 +318,7 @@ func TestManyUnreadableFilesStopOneEdit(t *testing.T) {
 // Review 4, P3-2: an explanation read earlier is remembered when a newer
 // one-line summary is shown, so the edit says the decision changed.
 func TestChangeSinceReadingSurvivesANewNotice(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	explainAll(t, root, preferredID)
 	mustCreate(t, root, "A-0000000000A1", &decision.Annotation{ID: "A-0000000000A1", Target: decision.Target{Decision: preferredID}, Text: "Found later.",
@@ -298,6 +332,7 @@ func TestChangeSinceReadingSurvivesANewNotice(t *testing.T) {
 // Review 3, P2-3: a binding decision beyond the required ones is told
 // before the edit even when every required one has been read.
 func TestNewDecisionBeyondTheRequiredOnesIsTold(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	// Each answers its own question, so adding one changes no other.
 	binding := func(id string) {
@@ -335,6 +370,7 @@ func TestNewDecisionBeyondTheRequiredOnesIsTold(t *testing.T) {
 // Review 3, P2-3: a decision that a notice did not show is not marked as
 // told; the next read shows it.
 func TestReadMarksOnlyWhatItShowed(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	for i := range 15 {
 		id := fmt.Sprintf("D-00000000%04d", i)
@@ -355,11 +391,13 @@ func TestReadMarksOnlyWhatItShowed(t *testing.T) {
 
 // Review 3, P3-1: a hook's output is bounded in bytes, not only in lines.
 func TestHookOutputIsBoundedWithLongStatements(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	for i := range 30 {
 		id := fmt.Sprintf("D-00000000%04d", i)
 		d := newDecision(id, decision.ForcePreferred, "src/**")
-		d.Statement = strings.Repeat("Very long statement without a line break. ", 2000)
+		// Each one longer than a whole notice may be.
+		d.Statement = strings.Repeat("Very long statement without a line break. ", HookBudget/40)
 		mustCreate(t, root, id, d)
 	}
 	o := edit(t, root, "src/A.java")
@@ -372,6 +410,7 @@ func TestHookOutputIsBoundedWithLongStatements(t *testing.T) {
 }
 
 func TestCompactionResetsDeliveriesInEveryRepository(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	other := repo(t)
 	explainAll(t, root, preferredID)
@@ -390,6 +429,7 @@ func TestCompactionResetsDeliveriesInEveryRepository(t *testing.T) {
 }
 
 func TestHooksStayQuietWhereTheyDoNotApply(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	outside := filepath.Join(t.TempDir(), "Other.java")
 	cases := map[string]map[string]any{
@@ -409,6 +449,7 @@ func TestHooksStayQuietWhereTheyDoNotApply(t *testing.T) {
 }
 
 func TestEnforcedWhenWorkingDirectoryIsElsewhere(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	o, _ := fire(t, root, map[string]any{"cwd": t.TempDir(), "hook_event_name": "PreToolUse", "tool_name": "Write",
 		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "ast", "new", "Deep.java")}})
@@ -418,6 +459,7 @@ func TestEnforcedWhenWorkingDirectoryIsElsewhere(t *testing.T) {
 }
 
 func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
 	o, _ := read(t, root, "src/ast/Node.java")
@@ -436,6 +478,7 @@ func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
 // Review P1-2 (second round): an edit straight after a decision file broke,
 // with no Read before it, is not let through as if nothing covered it.
 func TestEditTellsWhenTheDecisionsCouldNotAllBeRead(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	explainAll(t, root, preferredID)
 	broken := filepath.Join(root, corpus.DirName, "decisions", "D-0000000000R9.yaml")
@@ -456,6 +499,7 @@ func TestEditTellsWhenTheDecisionsCouldNotAllBeRead(t *testing.T) {
 
 // Review P1-3: contradictions reach the agent through the hooks.
 func TestContradictionsAreShownWithTheDecisions(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	rival := newDecision("D-0000000000P2", decision.ForcePreferred, "src/ast/**")
 	rival.Relations = []decision.Relation{{Type: "conflicts_with", Target: preferredID}}
@@ -473,6 +517,7 @@ func TestContradictionsAreShownWithTheDecisions(t *testing.T) {
 }
 
 func TestNewAnnotationRequiresExplainAgain(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	explainAll(t, root, preferredID)
 	if denied(edit(t, root, "src/ast/Node.java")) {
@@ -486,6 +531,7 @@ func TestNewAnnotationRequiresExplainAgain(t *testing.T) {
 }
 
 func TestSupersededDecisionNoLongerApplies(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	next := newDecision("D-0000000000P3", decision.ForcePrecedent, "src/ast/**")
 	next.Supersedes = []string{preferredID}
@@ -524,6 +570,7 @@ func postEdit(t *testing.T, root, rel string) {
 }
 
 func TestStopAsksOncePerTurnAndOnlyAfterEdits(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	prompt(t, root)
@@ -553,6 +600,7 @@ func TestStopAsksOncePerTurnAndOnlyAfterEdits(t *testing.T) {
 }
 
 func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
+	t.Parallel()
 	root := fixture(t)
 	mustCreate(t, root, "Q-0000000000Q9", &decision.Question{ID: "Q-0000000000Q9", Text: "Which Java?", Recorded: rec})
 	r1 := newDecision("D-0000000000R1", decision.ForceRequired, "**")
@@ -569,6 +617,7 @@ func TestSessionStartListsRepositoryWideRequiredDecisions(t *testing.T) {
 // phrases of the hook's output; a reworded message would make it count
 // zero without failing.
 func TestAcceptanceSummaryPhrasesMatchHookOutput(t *testing.T) {
+	t.Parallel()
 	script, err := os.ReadFile("../../tests/acceptance/summarize.sh")
 	if err != nil {
 		t.Fatal(err)

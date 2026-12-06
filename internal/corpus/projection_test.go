@@ -34,6 +34,7 @@ func claimed(status string) *decision.Decision {
 }
 
 func TestForkIsReportedUntilMerged(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	// Two branches each replaced A1; Git merges the files without conflict.
@@ -51,6 +52,7 @@ func TestForkIsReportedUntilMerged(t *testing.T) {
 
 // Review P2-2: a fork two generations down is still a fork.
 func TestForkThroughLaterGenerationsIsReported(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
@@ -66,6 +68,7 @@ func TestForkThroughLaterGenerationsIsReported(t *testing.T) {
 }
 
 func TestWithdrawingSuccessorDoesNotRevivePredecessor(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
@@ -81,6 +84,7 @@ func TestWithdrawingSuccessorDoesNotRevivePredecessor(t *testing.T) {
 
 // Review P1-3: a supersedes cycle is reported and its decisions stay in effect.
 func TestSupersedesCycleKeepsDecisionsVisible(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, successor("D-0000000000A1", "D-0000000000B1"))
 	mustCreate(t, root, successor("D-0000000000B1", "D-0000000000A1"))
@@ -97,6 +101,7 @@ func TestSupersedesCycleKeepsDecisionsVisible(t *testing.T) {
 
 // Review P1-3: contradictions are part of what every query sees.
 func TestContradictionsConcernTheDecisionsInvolved(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	a := sampleDecision("D-0000000000A1", "src/**")
@@ -124,6 +129,7 @@ func TestContradictionsConcernTheDecisionsInvolved(t *testing.T) {
 }
 
 func TestClaimVerdictsAreReportedRegardlessOfOrder(t *testing.T) {
+	t.Parallel()
 	for _, ids := range [][2]string{{"A-0000000000A1", "A-0000000000A2"}, {"A-0000000000A2", "A-0000000000A1"}} {
 		root := newRoot(t)
 		mustCreate(t, root, claimed("confirmed"))
@@ -146,6 +152,7 @@ func TestClaimVerdictsAreReportedRegardlessOfOrder(t *testing.T) {
 }
 
 func TestAnnotationOnMissingClaimIsReported(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
 	mustCreate(t, root, annotation("A-0000000000A1", "C9", "confirmed"))
@@ -155,6 +162,7 @@ func TestAnnotationOnMissingClaimIsReported(t *testing.T) {
 }
 
 func TestDanglingReferencesAndDerivationCycles(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	a := sampleDecision("D-0000000000A1", "src/**")
 	b := sampleDecision("D-0000000000B2", "src/**")
@@ -181,6 +189,7 @@ func questionIDs(ls []QuestionLink) []string {
 // Q1. It must still be found as broader, related links are not followed
 // further, and a cycle in the hierarchy is an error.
 func TestQuestionHierarchy(t *testing.T) {
+	t.Parallel()
 	root := newRoot(t)
 	for _, q := range []string{"Q-000000000001", "Q-000000000002", "Q-000000000003", "Q-000000000004"} {
 		mustCreate(t, root, question(q))
