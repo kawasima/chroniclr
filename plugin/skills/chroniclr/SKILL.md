@@ -47,27 +47,27 @@ JSON
 
 chroniclr record <<'JSON'
 {
-  "question": "Q-...",
+  "question": "Q-<id>",
   "statement": "What was chosen, in one sentence.",
   "rationale": "Why, in a few sentences.",
-  "scope": {"include": ["src/module/**"]},
+  "scope": {"include": ["src/<module>/**"]},
   "context": "How the decision came about, in prose.",
   "criteria": [{"id": "K1", "text": "...", "priority": "must|high|medium|low"}],
   "options": [
-    {"id": "O1", "text": "...", "chosen": true},
-    {"id": "O2", "text": "...", "chosen": false, "rejectedBecause": "..."}
+    {"id": "O1", "text": "...", "chosen": "true|false"},
+    {"id": "O2", "text": "...", "chosen": "true|false", "rejectedBecause": "..."}
   ],
-  "arguments": [{"option": "O2", "criterion": "K1", "stance": "pro|con", "text": "...", "claims": ["C1"]}],
+  "arguments": [{"option": "O<n>", "criterion": "K<n>", "stance": "pro|con", "text": "...", "claims": ["C<n>"]}],
   "claims": [{"id": "C1", "text": "...", "kind": "fact|assumption|requirement|preference|decision",
-              "provenance": {"source": "code:path/File.java", "revision": "git:4f2a91c", "assertedBy": "agent|human:<name>",
+              "provenance": {"source": "<source, such as code:src/File.java>", "revision": "git:<commit>", "assertedBy": "agent|human:<name>",
                              "extraction": "quote|summary|inference|observation"}}],
   "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."]},
-  "reconsiderWhen": [{"text": "...", "claims": ["C1"]}]
+  "reconsiderWhen": [{"text": "...", "claims": ["C<n>"]}]
 }
 JSON
 ```
 
-`statement`, `rationale`, `scope` and `reconsiderWhen` are required, and a `preferred` or `required` decision also needs a `question`. Every option says whether it was `chosen`, and exactly one is. Where the example lists choices such as `"pro|con"`, pick one; Chroniclr refuses the list itself. Fill in the rest only with what you actually know.
+`statement`, `rationale`, `scope` and `reconsiderWhen` are required, and a `preferred` or `required` decision also needs a `question`. Every option says whether it was `chosen`, as JSON `true` or `false`, and exactly one is `true`; a rejected option says why in `rejectedBecause`. In the example, `"..."` is text you write, `<...>` is a value you fill in, such as an ID or a path, and a list like `"pro|con"` is a choice: write one of them. Chroniclr refuses a list or an unfilled ID as it stands. Leave out a field you have nothing for rather than keep the example's value. Fill in the rest only with what you actually know.
 
 Rules for recording:
 
@@ -85,14 +85,14 @@ Rules for recording:
 
 Records are never edited. Add a record instead:
 
-- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `question` and `force`: the successor answers the same question with the same force. If you give a different question or a weaker force, Chroniclr records it and says what changed.
+- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
 - Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
 - Record that a claim was confirmed or refuted, or add context found later:
 
   ```sh
   chroniclr annotate <<'JSON'
-  {"target": {"decision": "D-...", "claim": "C1"}, "status": "confirmed|refuted",
-   "text": "What you found.", "provenance": {"source": "...", "assertedBy": "agent|human:<name>", "extraction": "quote|summary|inference|observation"}}
+  {"target": {"decision": "D-<id>", "claim": "C<n>"}, "status": "confirmed|refuted",
+   "text": "What you found.", "provenance": {"source": "<source>", "assertedBy": "agent|human:<name>", "extraction": "quote|summary|inference|observation"}}
   JSON
   ```
 
@@ -100,7 +100,7 @@ Records are never edited. Add a record instead:
 
   ```sh
   chroniclr reframe <<'JSON'
-  {"from": "Q-narrow", "to": "Q-broad", "relation": "broader|narrower|related", "reason": "..."}
+  {"from": "Q-<id>", "to": "Q-<id>", "relation": "broader|narrower|related", "reason": "..."}
   JSON
   ```
 

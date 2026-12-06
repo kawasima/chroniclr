@@ -1,0 +1,85 @@
+id: D-AD285KSDDDYT
+question: Q-78CNTYCEXMCR
+statement: Without force in the input, supersede gives the successor the strongest force of the decisions it replaces, and without question, the question they share. Both are resolved when the record is written and stored in it. A successor that is weaker, or answers another question than one it replaces, is recorded, and supersede says what changed.
+rationale: 'The default precedent exists so that recording many small decisions does not constrain unrelated work. A successor replaces decisions that already bound its scope, so that reason does not hold for it, and leaving force out must not weaken it. Resolving at write time keeps each record meaningful on its own, and no schema field is added that every record would carry from then on. In the runs behind issue #2 the agents gave force explicitly, so this default alone would not have changed them; what made them do so is a question about the skill''s examples.'
+force: preferred
+scope:
+  include:
+  - internal/cli/lifecycle.go
+  - internal/cli/input.go
+criteria:
+- id: K1
+  text: Leaving force out of a successor does not make it weaker
+  priority: must
+- id: K2
+  text: Each record means the same whatever happens to other records later
+  priority: must
+- id: K3
+  text: No change to the record format that cannot be undone
+  priority: high
+options:
+- id: O1
+  text: Default to the strongest force of the predecessors, resolved at write time
+  chosen: true
+- id: O2
+  text: Accept a weaker force only with a reason in a dedicated field
+  chosen: false
+  rejectedBecause: Every record would carry the field from then on, and Chroniclr cannot judge the reason; rationale already holds it. An optional field can be added later if needed.
+- id: O3
+  text: Keep the default precedent and warn when the successor is weaker
+  chosen: false
+  rejectedBecause: A successor that leaves force out would still be weaker than what it replaces, which nobody chose; the warning only reports it after it is recorded.
+- id: O4
+  text: Store force as inherited and derive it from the predecessors at load time
+  chosen: false
+  rejectedBecause: A successor's meaning would depend on its predecessors, which ties force to the lifecycle derivation.
+arguments:
+- option: O3
+  criterion: K1
+  stance: con
+  text: With precedent as the default, leaving force out weakens a preferred or required decision.
+  claims:
+  - C2
+- option: O4
+  criterion: K2
+  stance: con
+  text: The force read from a record would change with other records.
+- option: O2
+  criterion: K3
+  stance: con
+  text: A required field stays in every record written after it.
+claims:
+- id: C1
+  text: In acceptance runs A, C and D on 2026-12-05, the agent's supersede input for D-0ACCEPT00042 (preferred) set force to precedent, and the successor was stored as precedent.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: tests/acceptance/results/{a-keep/20261205T231141,c-revisit/20261205T231300,d-doubt-the-record/20261205T231355}/1 (local run output, not in Git)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    excerpt: '"force": "precedent"'
+- id: C2
+  text: spec/semantics.md makes precedent the default so that recording many small decisions does not constrain unrelated work.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:spec/semantics.md
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: quote
+    revision: git:99182d5
+    excerpt: '`precedent` is the default, so recording many small decisions does not constrain unrelated work.'
+consequences:
+  expected:
+  - A superseded preferred or required decision keeps binding its scope unless the successor's input sets a weaker force.
+  acceptedTradeoffs:
+  - Weakening a decision through supersede needs force written in the input.
+reconsiderWhen:
+- text: Successors are commonly meant to bind less than what they replace, so the inherited force is usually overridden.
+- text: Readers need the reason for a change of force in a structured form rather than in rationale.
+recorded:
+  at: '2026-12-06T02:36:08Z'
+  by: agent:claude-code
+  session: 0c56bb8d-541e-4e11-a158-98b8b40360b4
+  baseCommit: fedc2725555fe27f74e3bc012cf9df7ed4aa88b3
