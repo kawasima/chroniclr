@@ -38,6 +38,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/kawasima/chroniclr/internal/gitcmd"
 )
 
 // Snapshot is the state of the part of a working tree under one directory.
@@ -431,14 +433,13 @@ func (s *Snapshot) between(dir, from string) ([]string, error) {
 
 func git(dir string, args ...string) ([]byte, error) { return gitWith(dir, nil, nil, args...) }
 
-// gitWith runs Git in dir with env added and stdin, if any.
+// gitWith runs Git in dir with env added and stdin, if any. Every Git
+// command of the package runs as gitcmd sets it up: it takes no Git
+// variable of the environment it was started in, reads paths as files and
+// takes no optional lock.
 func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotePath=false"}, args...)...)
-	// Status may refresh the index; it must not wait for or take a lock
-	// another Git process holds.
-	// Paths given to Git are files, never patterns: a file named
-	// ":(glob)x" is that file.
-	cmd.Env = append(append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1"), env...)
+	cmd := gitcmd.Command(dir, append([]string{"-c", "core.quotePath=false"}, args...)...)
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdin = stdin
 	out, err := cmd.Output()
 	var exit *exec.ExitError

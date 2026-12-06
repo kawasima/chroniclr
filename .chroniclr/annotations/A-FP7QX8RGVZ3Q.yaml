@@ -1,0 +1,15 @@
+id: A-FP7QX8RGVZ3Q
+target:
+  decision: D-ZCHS4NWGY4DA
+  claim: C3
+text: 'The accepted trade-off counts three more Git processes for a file compared with the earlier HEAD; with the check that the earlier HEAD is still held, cat-file -e, it is four: cat-file, ls-tree, update-index and diff. Ordinary edits still take only the status.'
+provenance:
+  source: code:internal/worktree/worktree.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-06T14:04:54Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1f0d71c48c06ea2425472187298b839f206ddd1f

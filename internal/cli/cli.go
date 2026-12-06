@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/gitcmd"
 	"github.com/kawasima/chroniclr/internal/render"
 )
 
@@ -161,9 +161,7 @@ func (env Env) git(dir string, args ...string) string {
 }
 
 func gitOutput(dir string, args ...string) string {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
+	out, err := gitcmd.Command(dir, args...).Output()
 	if err != nil {
 		return ""
 	}

@@ -1,0 +1,14 @@
+id: A-JJXFN46JH4SW
+target:
+  decision: D-ZCHS4NWGY4DA
+text: 'Setting GIT_LITERAL_PATHSPECS on top of the inherited environment did not make paths literal in every case: with GIT_GLOB_PATHSPECS or GIT_ICASE_PATHSPECS inherited, Git refused to run at all, and inherited GIT_DIR or GIT_INDEX_FILE made it read another repository. The package''s Git commands now run in the environment D-C6D7J548J1Y1 decides, which keeps this decision''s rule that a path is a file.'
+provenance:
+  source: code:internal/worktree/worktree_test.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-06T14:04:54Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1f0d71c48c06ea2425472187298b839f206ddd1f

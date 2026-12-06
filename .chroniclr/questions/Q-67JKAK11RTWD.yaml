@@ -1,0 +1,8 @@
+id: Q-67JKAK11RTWD
+text: What environment do Chroniclr's Git commands run in?
+background: Chroniclr runs Git to observe working trees, to note the commit a record was made at, and to check releases. Git takes the repository, the index, settings, how to read paths and what to print from environment variables, which a Git hook or a person's shell may pass on to Chroniclr.
+recorded:
+  at: '2026-12-06T14:04:26Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1f0d71c48c06ea2425472187298b839f206ddd1f

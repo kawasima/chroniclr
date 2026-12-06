@@ -542,3 +542,37 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 		t.Fatal("a repository Git cannot read was taken to hold no commit")
 	}
 }
+
+// Git variables of the environment Chroniclr runs in, as a Git hook or a
+// shell passes them on, change nothing: not the repository or index read,
+// not settings, not how paths are read, and not what Git prints when a
+// commit is gone. It sets the environment, so it runs alone.
+func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
+	top, other := repo(t), repo(t)
+	before, err := Take(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sub/a is settled by comparing with HEAD, sub/b by the status.
+	run(t, top, "rm", "-q", "--cached", "sub/a")
+	put(t, filepath.Join(top, "sub", "a"), "x\n")
+	put(t, filepath.Join(top, "sub", "b"), "x\n")
+	for k, v := range map[string]string{
+		"GIT_DIR":               filepath.Join(other, ".git"),
+		"GIT_WORK_TREE":         other,
+		"GIT_INDEX_FILE":        filepath.Join(other, ".git", "index"),
+		"GIT_CONFIG_PARAMETERS": "'core.ignorestat'='true'",
+		"GIT_GLOB_PATHSPECS":    "1",
+		"GIT_ICASE_PATHSPECS":   "1",
+		"GIT_NOGLOB_PATHSPECS":  "1",
+		"GIT_TRACE":             "1",
+	} {
+		t.Setenv(k, v)
+	}
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a", "sub/b"}) {
+		t.Fatalf("got %v", changed)
+	}
+	if got, err := before.held(strings.Repeat("0", len(before.Head))); got != "" || err != nil {
+		t.Fatalf("gone: %q %v", got, err)
+	}
+}
