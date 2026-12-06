@@ -1,0 +1,38 @@
+id: D-TSFV7XWHE8D3
+question: Q-XSZJC1G00RM0
+statement: What each force asks of later work is written once, as decision.Force.Meaning, which every explanation shows next to the force and the spec's table of forces repeats word for word, held by a test. Hook messages and the skill do not restate it.
+rationale: Hook messages paraphrased the forces and dropped what a required decision asks, revisiting it with the person; the spec said openly and the skill said with the person. Where an agent reads the decision, it reads what the force asks.
+force: preferred
+scope:
+  include:
+  - internal/**
+  - plugin/**
+  - spec/semantics.md
+  exclude:
+  - '**/*_test.go'
+options:
+- id: O1
+  text: One definition in the code, shown in every explanation, with the spec held to it by a test
+  chosen: true
+- id: O2
+  text: Correct each message that paraphrases a force
+  chosen: false
+  rejectedBecause: The next message written by hand drifts again.
+claims:
+- id: C1
+  text: TestTheSpecSaysWhatEachForceMeans fails when the spec's table of forces differs from Force.Meaning.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/decision/deliberation_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:9c807b3
+reconsiderWhen:
+- text: A force's meaning comes to depend on the decision, not only on the force.
+recorded:
+  at: '2026-12-06T10:46:11Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd

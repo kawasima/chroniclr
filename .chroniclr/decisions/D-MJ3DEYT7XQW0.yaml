@@ -1,0 +1,39 @@
+id: D-MJ3DEYT7XQW0
+question: Q-JNDKV59QGFZD
+statement: The plugin registers chroniclr hook once for each event the code handles, for every tool; which tools an event handles is decided in the code alone, by its table of events, and a test holds hooks.json to that table.
+rationale: The events and tools were listed three times, in hooks.json's matchers, in the dispatch and in a test, and a tool left out of a matcher is never checked. With no matchers there is one list, and the command it registers reads the same in any shell. A tool the code ignores costs a process of about 5 ms.
+force: preferred
+scope:
+  include:
+  - plugin/hooks/hooks.json
+  - internal/claudecode/hooks.go
+options:
+- id: O1
+  text: Register every tool, decide in the code
+  chosen: true
+- id: O2
+  text: Keep matchers and test them against the tool sets
+  chosen: false
+  rejectedBecause: It keeps two lists, and the test was a third that compared only what it listed.
+claims:
+- id: C1
+  text: A PreToolUse hook for Grep, which the code ignores, takes a median of 5.55 ms over 30 runs on this repository on an Apple silicon Mac.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: the command built from git:9c807b3
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  acceptedTradeoffs:
+  - Every tool call starts a chroniclr process, about 5 ms for a tool it ignores.
+reconsiderWhen:
+- text: A hook process costs enough per tool call that agents notice it.
+  claims:
+  - C1
+recorded:
+  at: '2026-12-06T10:46:11Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd

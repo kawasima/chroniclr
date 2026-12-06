@@ -1,0 +1,47 @@
+id: D-GFWVFTKNGJWB
+question: Q-JZR9VGJC8EQV
+statement: 'An explanation is one list of blocks, each a heading with entries that have a head and detail; the summary, the sections, the documents render writes and the challenge page are all made from it. Text is never cut: the summary shows a block whole when it fits, otherwise the heads of its entries that fit whole and the section that has all of it, or a line naming the block and its section, and every list labels a decision with its whole statement and leaves out items, never words. Headings name a decision by its ID.'
+rationale: 'The end of a sentence often holds its conditions: cutting statements to 300 bytes and entries to their fair share of a block dropped the conditions of a rule and left rejected options with a word of their reason, which misleads where leaving them out with a pointer does not. The budget is still shared by max-min fairness among blocks by what each lacks to be whole. A heading carrying the statement repeated it on every page and could not be bounded.'
+force: preferred
+scope:
+  include:
+  - internal/render/**
+  exclude:
+  - '**/*_test.go'
+context: 'A review of the records of PR #10 found the one-line form of two required decisions cut before the rule they stated, and an audit found rejected reasons abridged to one word.'
+options:
+- id: O1
+  text: Show text whole or leave it out and name where it is
+  chosen: true
+- id: O2
+  text: Keep cutting between words, and ask authors to put the rule first
+  chosen: false
+  rejectedBecause: It depends on every author, and still cuts conditions that cannot come first.
+- id: O3
+  text: Limit the length of a statement when it is written
+  chosen: false
+  rejectedBecause: Published records are longer than any useful limit and cannot change; the other fields would still be cut.
+claims:
+- id: C1
+  text: 'TestSummaryNeverCutsText and TestSummaryKeepsTheMainPartsWhateverIsLong pass: no word is cut, the summary stays within 8 KiB, and a part too long to show is named with its section.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:9c807b3
+consequences:
+  acceptedTradeoffs:
+  - A statement longer than a summary's share is left out of the summary and read with --section context.
+  - A list of long statements names fewer of them and points to the command that lists the rest.
+reconsiderWhen:
+- text: Agents act on summaries without reading the sections they name, so a part left out is in effect never read.
+supersedes:
+- D-0EZT9CX1WM23
+recorded:
+  at: '2026-12-06T10:45:53Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd

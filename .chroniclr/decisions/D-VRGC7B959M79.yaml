@@ -1,0 +1,41 @@
+id: D-VRGC7B959M79
+question: Q-Z2K3MY95HQWW
+statement: 'Build every suggested command with render.Invocation, where the invocation is known: --root when the working directory is outside the repository, paths relative to the working directory or absolute, written with forward slashes, and arguments quoted for a POSIX shell. The record layer suggests no command; the CLI and the hooks add one to what they report.'
+rationale: An agent runs the command as printed from wherever it is. Commands written by hand in hook messages and in errors of the record layer, which does not know whether --root was given, pointed at the wrong corpus. The scope was a list of the files that build commands, which missed the ones that did it by hand; it now covers all code.
+force: preferred
+scope:
+  include:
+  - internal/**
+  - cmd/**
+  exclude:
+  - '**/*_test.go'
+context: 'An audit of PR #11 found commands written by hand in the session-start message, in the error for a record that cannot be checked and in the error for a decision with supersedes, outside the files D-9YP2G9A99BAE covered.'
+options:
+- id: O1
+  text: Build commands only where the invocation is known, with render.Invocation
+  chosen: true
+- id: O2
+  text: Keep the scope to the files that build commands
+  chosen: false
+  rejectedBecause: A command written by hand anywhere else is not covered, which is how they were missed.
+claims:
+- id: C1
+  text: Claude Code runs Bash commands in Git Bash on Windows.
+  kind: fact
+  status: unverified
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Run an acceptance scenario on Windows.
+reconsiderWhen:
+- text: Claude Code on some platform runs commands in a shell that is not POSIX.
+  claims:
+  - C1
+supersedes:
+- D-9YP2G9A99BAE
+recorded:
+  at: '2026-12-06T10:45:53Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 9c807b3b202a65a319857df4a0ecc15543a500bd
