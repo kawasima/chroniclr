@@ -114,6 +114,17 @@ func TestSinceSeesCommitsAndResets(t *testing.T) {
 	if !slices.Equal(changed, []string{"sub/a"}) {
 		t.Fatalf("commit: got %v", changed)
 	}
+	// Committing a change already observed changes no file (#15); a file
+	// changed again as it is committed is still seen.
+	put(t, filepath.Join(top, "sub", "a"), "observed\n")
+	put(t, filepath.Join(top, "sub", "b"), "observed\n")
+	dirty, _ := Take(top)
+	put(t, filepath.Join(top, "sub", "b"), "changed as committed\n")
+	run(t, top, "commit", "-qam", "observed")
+	if changed, _ := since(t, top, dirty); !slices.Equal(changed, []string{"sub/b"}) {
+		t.Fatalf("commit of observed changes: got %v", changed)
+	}
+	run(t, top, "reset", "-q", "--hard", "HEAD~1")
 	// A commit that no longer exists is compared as an empty tree.
 	run(t, top, "reset", "-q", "--hard", "HEAD~1")
 	after.Head = "0123456789012345678901234567890123456789"
@@ -136,9 +147,12 @@ func TestTakeBeforeTheFirstCommit(t *testing.T) {
 			if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
 				t.Fatalf("initial: %+v %v", s, err)
 			}
+			// Only the file made after the snapshot changed: the other was
+			// observed as it is committed.
+			put(t, filepath.Join(top, "made later"), "y\n")
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "first")
-			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "with space" {
+			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "made later" {
 				t.Fatalf("after the first commit: %v %v", changed, err)
 			}
 		})

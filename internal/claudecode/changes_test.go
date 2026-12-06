@@ -161,6 +161,24 @@ func TestCommittedChangesAreSeen(t *testing.T) {
 	}
 }
 
+// Issue #15: a turn that only commits the changes an earlier turn was asked
+// about changed no code, and is not asked again.
+func TestCommittingChangesAlreadyAskedAboutIsNotAskedAgain(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	if o := stop(t, root); o.Decision != "block" {
+		t.Fatalf("the edit was not asked about: %+v", o)
+	}
+	prompt(t, root)
+	git(t, root, "commit", "-qam", "change")
+	shell(t, root, nil, "git commit -qam change", "")
+	if o := stop(t, root); o.Decision != "" {
+		t.Fatalf("asked again for a commit: %+v", o)
+	}
+}
+
 func TestFilesNamedInACommandAreToldLikeARead(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)

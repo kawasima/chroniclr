@@ -119,8 +119,13 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		// The commits speak only for files clean before, whose content was
+		// the old HEAD's. A file dirty before was compared above by what it
+		// holds, so committing a change already observed changes nothing.
 		for _, rel := range committed {
-			changed[rel] = true
+			if _, ok := before.Dirty[rel]; !ok {
+				changed[rel] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(changed))
