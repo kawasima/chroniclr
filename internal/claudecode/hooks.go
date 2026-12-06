@@ -304,7 +304,7 @@ func (h *handler) afterEdit(s *session.State, t fileTarget) *output {
 // StopChecklist is returned once per turn in which code was edited.
 const StopChecklist = `Before you finish, check whether this turn produced design knowledge that later sessions will need. Chroniclr keeps it; the code alone will not.
 - Did you settle a question the code will not explain by itself? Record it with ` + "`chroniclr record`" + ` (and ` + "`chroniclr question record`" + ` for a new question).
-- Did you replace or drop a recorded decision? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `.
+- Did you replace or drop a recorded decision, merged or not? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `. A record that was itself written wrong and is not on the default branch is recorded again instead (see the chroniclr skill).
 - Did you learn something about an existing decision, such as a claim that turned out true or false? Use ` + "`chroniclr annotate`" + `.
 - Did you reject an option worth remembering? Put it in the decision's options with rejectedBecause.
 - Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.

@@ -5,6 +5,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -12,13 +13,12 @@ import (
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
-// An explanation is shown in two forms: the summary printed by explain,
-// which an agent must read before editing under a binding decision and is
-// bounded, and sections, which hold everything in full. Both are built from
-// one list of parts. Each part has an abridged form for the summary, a
-// share of the summary's budget, and the section that holds it in full;
-// when the abridged form leaves anything out, the summary names that
-// section. So whatever the summary omits, the section it names restores.
+// An explanation is one list of blocks, each a heading with its entries.
+// Every form of it is made from that list: a section prints the blocks
+// that belong to it in full, the Markdown document prints all of them, and
+// the summary printed by explain, which an agent must read before editing
+// under a binding decision, prints what fits in SummaryBudget. A block the
+// summary shows in part names its section, which has it whole.
 
 // SummaryBudget is the most bytes the summary printed by explain may have,
 // receipt included. A hook asks for at most MaxRequired summaries per edit.
@@ -34,291 +34,132 @@ const maxTail = 1024
 // before it take.
 const receiptRoom = 256
 
-// Limits for the items of a summary.
-const (
-	clipTitle = 300
-	clipShort = 300 // list items
-	capList   = 6
-)
+// minEntry is the fewest bytes the summary gives an entry it shortens. An
+// entry that would get less is left out and counted instead, since a few
+// words of it say nothing.
+const minEntry = 100
 
-// A section holds some parts of an explanation in full.
-type section struct {
-	name string
-	full func(b *strings.Builder, e *query.Explanation)
-}
-
-var sections = []section{
-	{"context", func(b *strings.Builder, e *query.Explanation) {
-		question(b, e)
-		decisionBody(b, e.Decision)
-	}},
-	{"reconsider", func(b *strings.Builder, e *query.Explanation) { reconsider(b, e.Decision) }},
-	{"arguments", func(b *strings.Builder, e *query.Explanation) {
-		criteria(b, e.Decision)
-		if len(e.Decision.Options) > 0 {
-			b.WriteString("\n## Options and arguments\n\n")
-			optionsFull(b, e.Decision)
-		}
-	}},
-	{"claims", func(b *strings.Builder, e *query.Explanation) { claimsFull(b, e) }},
-	{"consequences", func(b *strings.Builder, e *query.Explanation) { consequences(b, e.Decision) }},
-	{"annotations", func(b *strings.Builder, e *query.Explanation) { annotationsFull(b, e.Annotations) }},
-	{"related", func(b *strings.Builder, e *query.Explanation) {
-		header(b, e)
-		for _, r := range e.Reframings {
-			fmt.Fprintf(b, "\nReframed (%s): %s is %s: %s\n  Reason: %s\n", r.Reframing.ID, r.Other.ID, reframeWord(r, e.Decision.Question), indent(r.Other.Text, "  "), indent(r.Reframing.Reason, "  "))
-		}
-		related(b, e)
-	}},
-}
+// clipTitle is the most bytes of the first line that labels a record.
+const clipTitle = 300
 
 // Sections names the sections, for `explain --section`.
-var Sections = func() []string {
-	var out []string
-	for _, s := range sections {
-		out = append(out, s.name)
-	}
-	return out
-}()
+var Sections = []string{"context", "reconsider", "arguments", "claims", "consequences", "annotations", "related"}
 
-// A part is a piece of the summary: its abridged form, the bytes it may
-// use, and the section that has it in full. The parts come in order of
-// importance, and bytes a part does not use go to the parts after it.
-type part struct {
-	name    string
-	section string
-	budget  int
-	write   func(a *abridger, e *query.Explanation)
+// A block is one heading of an explanation and its entries.
+type block struct {
+	name    string // how the summary names the block when it leaves it out
+	heading string // the text before the entries
+	section string // the section that prints the block in full
+	entries []entry
 }
 
-// stub is the least a part that has anything says: that it exists and
-// where it is. Room for it is set aside before the budget is shared, so no
-// part disappears from the summary without a trace.
-func (p part) stub() string {
-	return fmt.Sprintf("\n%s: left out for space; in full: --section %s.\n", p.name, p.section)
+// An entry is one item of a block: its head, which the summary shows, and
+// its detail, which only the full form has. Both end with a line break.
+type entry struct{ head, detail string }
+
+func titled(name, section string, entries ...entry) block {
+	return block{name: name, heading: "\n## " + name + "\n\n", section: section, entries: entries}
 }
 
-var parts = []part{
-	{"Status", "related", 900, statusPart},
-	{"Question", "context", 300, func(a *abridger, e *query.Explanation) {
-		if q := e.Question; q != nil {
-			a.printf("\n## Question %s\n\n%s\n", q.ID, a.clip(block(q.Text), clipShort))
-			if q.Background != "" {
-				a.omitted()
-			}
-		}
-	}},
-	{"Reframings", "related", 80, func(a *abridger, e *query.Explanation) {
-		if n := len(e.Reframings); n > 0 {
-			a.printf("The question was reframed %d time(s).\n", n)
-			a.omitted()
-		}
-	}},
-	{"Decision", "context", 1000, func(a *abridger, e *query.Explanation) {
-		a.printf("\n## Decision\n\n%s\n", block(e.Decision.Statement))
-	}},
-	{"Rationale", "context", 1000, func(a *abridger, e *query.Explanation) {
-		a.printf("\n## Rationale\n\n%s\n", block(e.Decision.Rationale))
-	}},
-	{"Reconsider when", "reconsider", 600, func(a *abridger, e *query.Explanation) {
-		a.printf("\n## Reconsider when\n\n")
-		a.list(len(e.Decision.ReconsiderWhen), func(i int) {
-			r := e.Decision.ReconsiderWhen[i]
-			a.printf("- %s", indent(a.clip(r.Text, clipShort), "  "))
-			if len(r.Claims) > 0 {
-				a.printf(" (concerns %s)", a.clip(strings.Join(r.Claims, ", "), 60))
-			}
-			a.printf("\n")
-		})
-	}},
-	{"Options", "arguments", 650, func(a *abridger, e *query.Explanation) {
-		d := e.Decision
-		if len(d.Options) == 0 {
-			return
-		}
-		a.printf("\n## Options\n\n")
-		a.list(len(d.Options), func(i int) {
-			o := d.Options[i]
-			state := "rejected"
-			if o.Chosen {
-				state = "chosen"
-			}
-			a.printf("- %s (%s) %s\n", o.ID, state, indent(a.clip(o.Text, clipShort), "  "))
-			if o.RejectedBecause != "" {
-				a.printf("  Rejected because: %s\n", indent(a.clip(o.RejectedBecause, clipShort), "  "))
-			}
-		})
-		if len(d.Arguments) > 0 {
-			a.printf("%d argument(s) for and against them.\n", len(d.Arguments))
-			a.omitted()
-		}
-	}},
-	{"Criteria", "arguments", 300, func(a *abridger, e *query.Explanation) {
-		d := e.Decision
-		if len(d.Criteria) == 0 {
-			return
-		}
-		a.printf("\n## Criteria\n\n")
-		a.list(len(d.Criteria), func(i int) {
-			c := d.Criteria[i]
-			prio := ""
-			if c.Priority != "" {
-				prio = " [" + c.Priority + "]"
-			}
-			a.printf("- %s%s %s\n", c.ID, prio, indent(a.clip(c.Text, clipShort), "  "))
-		})
-	}},
-	{"Claims", "claims", 550, func(a *abridger, e *query.Explanation) {
-		d := e.Decision
-		if len(d.Claims) == 0 {
-			return
-		}
-		a.printf("\n## Claims\n\n")
-		a.list(len(d.Claims), func(i int) {
-			c := d.Claims[i]
-			a.printf("- %s [%s] %s\n", c.ID, a.clip(strings.Join(claimTags(c, e.Verdicts[c.ID]), ", "), 120), a.line(c.Text, clipShort))
-		})
-		a.omitted() // provenance is only in the section
-	}},
-	{"Expected consequences", "consequences", 300, func(a *abridger, e *query.Explanation) {
-		cq := e.Decision.Consequences
-		if cq == nil || len(cq.Expected)+len(cq.AcceptedTradeoffs) == 0 {
-			return
-		}
-		a.printf("\n## Expected consequences\n\n")
-		items := append([]string{}, cq.Expected...)
-		for _, x := range cq.AcceptedTradeoffs {
-			items = append(items, "Accepted trade-off: "+x)
-		}
-		a.list(len(items), func(i int) { a.printf("- %s\n", indent(a.clip(items[i], clipShort), "  ")) })
-	}},
-	{"Added after the decision", "annotations", 400, func(a *abridger, e *query.Explanation) {
-		if len(e.Annotations) == 0 {
-			return
-		}
-		// Newest first: when a new annotation is what changed, it is shown.
-		as := slices.Clone(e.Annotations)
-		slices.SortStableFunc(as, func(x, y *decision.Annotation) int { return strings.Compare(y.Recorded.At, x.Recorded.At) })
-		a.printf("\n## Added after the decision\n\nThese were not reasons the decision had when it was made. Newest first.\n\n")
-		a.list(len(as), func(i int) {
-			x := as[i]
-			a.printf("- %s on %s: %s\n", x.ID, annotationTarget(x), a.line(x.Text, clipShort))
-		})
-		a.omitted() // provenance is only in the section
-	}},
-	{"Related decisions", "related", 250, func(a *abridger, e *query.Explanation) {
-		if len(e.Related) == 0 {
-			return
-		}
-		a.printf("\n## Related decisions\n\n")
-		a.list(len(e.Related), func(i int) {
-			r := e.Related[i]
-			a.printf("- %s %s [%s, %s] %s\n", r.Type, r.Decision.ID, r.Decision.Force, r.Lifecycle, a.clip(FirstLine(r.Decision.Statement), clipShort))
-		})
-	}},
-	{"Context", "context", 150, func(a *abridger, e *query.Explanation) {
-		if c := e.Decision.Context; c != "" {
-			a.printf("\n## Context\n\n%s\n", block(c))
-		}
-	}},
+func (k block) full() string {
+	var b strings.Builder
+	b.WriteString(k.heading)
+	for _, en := range k.entries {
+		b.WriteString(en.head + en.detail)
+	}
+	return b.String()
 }
 
-// statusPart writes how the decision stands: force, scope, lifecycle,
-// replacements and withdrawals, problems and whether the corpus could be
-// read whole. Its section, related, has all of it.
-func statusPart(a *abridger, e *query.Explanation) {
-	d := e.Decision
-	a.printf("\nForce: %s\n", d.Force)
-	a.printf("Scope: %s", a.clip(strings.Join(d.Scope.Include, ", "), 150))
-	if len(d.Scope.Exclude) > 0 {
-		a.printf(" (excluding %s)", a.clip(strings.Join(d.Scope.Exclude, ", "), 150))
+// written is the block in full, or nothing if it has no entries.
+func (k block) written() string {
+	if len(k.entries) == 0 {
+		return ""
 	}
-	a.printf("\nRecorded: %s by %s\n", d.Recorded.At, a.clip(d.Recorded.By, 80))
-	a.printf("Status: %s\n", e.Status.Lifecycle)
-	if n := len(e.Unreadable); n > 0 {
-		a.printf("Incomplete: %d record file(s) could not be read, so this explanation may lack a withdrawal, successor, annotation or reframing; validate lists them.\n", n)
-	}
-	a.list(len(e.Successors), func(i int) {
-		s := e.Successors[i]
-		a.printf("Superseded by: %s [%s] %s\n", s.ID, s.Force, a.clip(FirstLine(s.Statement), 150))
-	})
-	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
-		a.printf("Now in effect instead: %s\n", a.clip(strings.Join(e.InEffect, ", "), 150))
-	}
-	a.list(len(e.Withdrawals), func(i int) {
-		w := e.Withdrawals[i]
-		a.printf("Withdrawn by: %s on %s by %s\n  Reason: %s\n", w.ID, w.Recorded.At, a.clip(w.Recorded.By, 80), indent(a.clip(w.Reason, clipShort), "  "))
-	})
-	if len(d.Supersedes) > 0 {
-		a.printf("Supersedes: %s\n", a.clip(strings.Join(d.Supersedes, ", "), 150))
-	}
-	a.list(len(e.Diagnostics), func(i int) {
-		dg := e.Diagnostics[i]
-		a.printf("%s: %s\n", diagnosticLabel(dg), a.clip(dg.Message, clipShort))
-	})
+	return k.full()
 }
 
-// abridger writes one part of a summary and notes whether it left
-// anything out.
-type abridger struct {
-	b   strings.Builder
-	cut bool
+func (k block) stub() string {
+	return fmt.Sprintf("\n%s: left out for space; in full: --section %s.\n", k.name, k.section)
 }
 
-func (a *abridger) printf(format string, args ...any) { fmt.Fprintf(&a.b, format, args...) }
-
-// omitted notes that the part leaves out something its section has.
-func (a *abridger) omitted() { a.cut = true }
-
-// line labels a text of this decision by its first line, clipped to n
-// bytes, and notes when that leaves anything out. Labels of other records
-// need no note: their ID is how to read them in full.
-func (a *abridger) line(s string, n int) string {
-	l := a.clip(FirstLine(s), n)
-	if l != strings.TrimSpace(s) {
-		a.cut = true
+// note ends a block the summary shows in part.
+func (k block) note(dropped int) string {
+	if dropped > 0 {
+		return fmt.Sprintf("(%d more; in full: --section %s.)\n", dropped, k.section)
 	}
-	return l
+	return fmt.Sprintf("(Abridged; in full: --section %s.)\n", k.section)
 }
 
-func (a *abridger) clip(s string, n int) string {
-	if len(s) > n {
-		a.cut = true
+// size is the length of the block in full.
+func (k block) size() int {
+	n := len(k.heading)
+	for _, en := range k.entries {
+		n += len(en.head) + len(en.detail)
 	}
-	return clip(s, n)
+	return n
 }
 
-// list writes the first capList items.
-func (a *abridger) list(n int, item func(int)) {
-	for i := range min(n, capList) {
-		item(i)
+// abridge renders the block in at most room bytes: whole if it fits,
+// otherwise the heads of as many of its first entries as can each have all
+// they ask or at least minEntry bytes, with the room shared fairly among
+// them. If not even the first entry fits, it renders the stub.
+func (k block) abridge(room int) string {
+	if k.size() <= room {
+		return k.full()
 	}
-	if n > capList {
-		a.printf("(%d more)\n", n-capList)
-		a.cut = true
-	}
-}
-
-// render returns the part within budget bytes, naming its section if
-// anything was left out.
-func (a *abridger) render(section string, budget int) string {
-	more := fmt.Sprintf("(Abridged; in full: --section %s.)\n", section)
-	text := a.b.String()
-	if !a.cut && len(text) <= budget {
-		return text
-	}
-	if limit := budget - len(more) - len("…\n"); len(text) > limit {
-		limit = max(limit, 0)
-		for limit > 0 && !utf8.RuneStart(text[limit]) {
-			limit--
+	// A fair share gives each entry at least min(ask, minEntry) exactly when
+	// the room holds the sum of those, so the entries to keep are the
+	// longest run from the first for which it does.
+	n, least := 0, 0
+	for i, en := range k.entries {
+		least += min(len(en.head), minEntry)
+		if least > room-len(k.heading)-len(k.note(len(k.entries)-i-1)) {
+			break
 		}
-		text = text[:limit] + "…\n"
+		n = i + 1
 	}
-	return text + more
+	if n == 0 {
+		return k.stub()
+	}
+	asks := make([]int, n)
+	for i, en := range k.entries[:n] {
+		asks[i] = len(en.head)
+	}
+	note := k.note(len(k.entries) - n)
+	share := fair(asks, room-len(k.heading)-len(note))
+	var b strings.Builder
+	b.WriteString(k.heading)
+	for i, en := range k.entries[:n] {
+		b.WriteString(clip(en.head, share[i]))
+	}
+	b.WriteString(note)
+	return b.String()
+}
+
+// fair shares total among demands so that each gets all it asks or an
+// equal share of what the others leave, whichever is less (max-min
+// fairness). It returns nil when total is negative.
+func fair(demands []int, total int) []int {
+	if total < 0 {
+		return nil
+	}
+	order := make([]int, len(demands))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return demands[a] - demands[b] })
+	share := make([]int, len(demands))
+	for j, i := range order {
+		share[i] = min(demands[i], total/(len(order)-j))
+		total -= share[i]
+	}
+	return share
 }
 
 // ExplainSummary renders the summary of an explanation, ending with its
-// receipt.
+// receipt. Every block keeps at least its stub, and the rest of the budget
+// is shared fairly among the blocks by what each would take whole, so no
+// long field crowds out the others.
 func ExplainSummary(e *query.Explanation, inv Invocation) string {
 	d := e.Decision
 	var b strings.Builder
@@ -328,37 +169,41 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 		// A repository path too long to repeat; the agent has it already.
 		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s>`.\n", d.ID, strings.Join(Sections, "|"))
 	}
-	// Each part is written in full first. The title, the tail, the receipt
-	// and a stub for every part that has anything are set aside; the rest
-	// is shared in order of importance. A part gets its own share plus what
-	// earlier parts left, as far as the rest goes; one that cannot fit even
-	// abridged is replaced by its stub.
-	written := make([]abridger, len(parts))
-	stubs := 0
-	for i, p := range parts {
-		p.write(&written[i], e)
-		if written[i].b.Len() > 0 {
-			stubs += len(p.stub())
-		}
+	ks := blocks(e, inv)
+	// Every block gets at least the room of its stub. The rest is shared fairly among
+	// the blocks by what each lacks to be whole. A block shown in part may
+	// use less than it was given; what it leaves is shared again, until a
+	// round shows nothing more.
+	out := make([]string, len(ks))
+	room := make([]int, len(ks))
+	total := SummaryBudget - b.Len() - len(tail) - receiptRoom
+	spare := total
+	for i, k := range ks {
+		out[i] = k.abridge(len(k.stub()))
+		room[i] = len(out[i])
+		spare -= room[i]
 	}
-	left := SummaryBudget - b.Len() - len(tail) - receiptRoom - stubs
-	carry := 0
-	for i, p := range parts {
-		a := &written[i]
-		if a.b.Len() == 0 {
-			carry += p.budget
-			continue
+	for shown := total - spare; spare > 0; {
+		lack := make([]int, len(ks))
+		for i, k := range ks {
+			lack[i] = max(k.size()-room[i], 0)
 		}
-		stub := p.stub()
-		allowed := min(p.budget+carry, left+len(stub))
-		text := a.render(p.section, allowed)
-		if len(text) > allowed {
-			text = stub
+		for i, extra := range fair(lack, spare) {
+			if extra > 0 {
+				out[i] = ks[i].abridge(room[i] + extra)
+				room[i] = len(out[i])
+			}
 		}
-		left -= len(text) - len(stub)
-		carry = max(p.budget+carry-len(text), 0)
-		b.WriteString(text)
+		now := 0
+		for _, n := range room {
+			now += n
+		}
+		if now <= shown {
+			break
+		}
+		shown, spare = now, total-now
 	}
+	b.WriteString(strings.Join(out, ""))
 	b.WriteString(tail)
 	text := b.String()
 	r := Receipt{DecisionID: d.ID, ContentHash: e.ContentHash(), PayloadHash: payloadHash(text)}
@@ -368,12 +213,15 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 // ExplainSection renders page n of one section of an explanation in full.
 func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocation) (string, int, error) {
 	d := e.Decision
-	i := slices.IndexFunc(sections, func(s section) bool { return s.name == name })
-	if i < 0 {
+	if !slices.Contains(Sections, name) {
 		return "", 0, fmt.Errorf("unknown section %q; use one of %s", name, strings.Join(Sections, ", "))
 	}
 	var b strings.Builder
-	sections[i].full(&b, e)
+	for _, k := range blocks(e, inv) {
+		if k.section == name {
+			b.WriteString(k.full())
+		}
+	}
 	if strings.TrimSpace(b.String()) == "" {
 		fmt.Fprintf(&b, "%s records no %s.\n", d.ID, name)
 	}
@@ -381,140 +229,185 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 	return Page(heading, b.String(), at, inv, "explain", d.ID, "--section", name)
 }
 
-func diagnosticLabel(d corpus.Diagnostic) string {
-	if d.Severity == corpus.SeverityError {
-		return "Problem"
-	}
-	return "Warning"
-}
-
 // Document writes the whole explanation as a stand-alone Markdown document
 // for people, in the spirit of an architecture decision record.
 func Document(w io.Writer, e *query.Explanation) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, FirstLine(e.Decision.Statement))
-	header(&b, e)
-	incompleteNote(&b, len(e.Unreadable), "this document", DefaultInvocation)
-	question(&b, e)
-	decisionBody(&b, e.Decision)
-	criteria(&b, e.Decision)
-	if len(e.Decision.Options) > 0 {
-		b.WriteString("\n## Options\n\n")
-		optionsFull(&b, e.Decision)
+	for _, k := range blocks(e, DefaultInvocation) {
+		b.WriteString(k.full())
 	}
-	if len(e.Decision.Claims) > 0 {
-		b.WriteString("\n## Claims\n\n")
-		claimsFull(&b, e)
-	}
-	consequences(&b, e.Decision)
-	reconsider(&b, e.Decision)
-	if len(e.Annotations) > 0 {
-		b.WriteString("\n## Added after the decision\n\n")
-		b.WriteString("These were not reasons the decision had when it was made.\n\n")
-		annotationsFull(&b, e.Annotations)
-	}
-	related(&b, e)
 	_, err := io.WriteString(w, b.String())
 	return err
 }
 
-func header(b *strings.Builder, e *query.Explanation) {
+// blocks lays out an explanation, most important first.
+func blocks(e *query.Explanation, inv Invocation) []block {
 	d := e.Decision
-	b.WriteString("\n")
-	fmt.Fprintf(b, "Force: %s\n", d.Force)
-	fmt.Fprintf(b, "Scope: %s", strings.Join(d.Scope.Include, ", "))
-	if len(d.Scope.Exclude) > 0 {
-		fmt.Fprintf(b, " (excluding %s)", strings.Join(d.Scope.Exclude, ", "))
+	var ks []block
+	add := func(k block) {
+		if len(k.entries) > 0 {
+			ks = append(ks, k)
+		}
 	}
-	b.WriteString("\n")
-	fmt.Fprintf(b, "Recorded: %s by %s\n", d.Recorded.At, d.Recorded.By)
-	fmt.Fprintf(b, "Status: %s\n", e.Status.Lifecycle)
+	text := func(name, section, s string) {
+		if s != "" {
+			add(titled(name, section, entry{head: para(s)}))
+		}
+	}
+
+	add(block{name: "Status", heading: "\n", section: "related", entries: statusEntries(e, inv)})
+	if q := e.Question; q != nil {
+		en := entry{head: para(q.Text)}
+		if q.Background != "" {
+			en.detail = "\n" + para(q.Background)
+		}
+		add(titled("Question "+q.ID, "context", en))
+	}
+	text("Decision", "context", d.Statement)
+	text("Rationale", "context", d.Rationale)
+	add(reconsiderBlock(d))
+	add(criteriaBlock("Criteria", d.Criteria))
+	add(list("Options", "arguments", len(d.Options), func(i int) entry { return optionEntry(d.Options[i], d.Arguments) }))
+	add(list("Claims", "claims", len(d.Claims), func(i int) entry { return claimEntry(d.Claims[i], e.Verdicts[d.Claims[i].ID]) }))
+	var consequences []string
+	if cq := d.Consequences; cq != nil {
+		consequences = slices.Clone(cq.Expected)
+		for _, x := range cq.AcceptedTradeoffs {
+			consequences = append(consequences, "Accepted trade-off: "+x)
+		}
+	}
+	add(list("Expected consequences", "consequences", len(consequences), func(i int) entry {
+		return entry{head: "- " + indent(consequences[i], "  ") + "\n"}
+	}))
+	add(annotationsBlock(e.Annotations))
+	add(list("Reframed questions", "related", len(e.Reframings), func(i int) entry {
+		r := e.Reframings[i]
+		return entry{head: fmt.Sprintf("- Reframed (%s): %s is %s: %s\n  Reason: %s\n", r.Reframing.ID, r.Other.ID, reframeWord(r, d.Question), indent(r.Other.Text, "  "), indent(r.Reframing.Reason, "  "))}
+	}))
+	add(list("Related decisions", "related", len(e.Related), func(i int) entry {
+		r := e.Related[i]
+		return decisionEntry(r.Type, r.Decision, r.Lifecycle)
+	}))
+	text("Context", "context", d.Context)
+	return ks
+}
+
+// list is a block of n entries.
+func list(name, section string, n int, en func(int) entry) block {
+	es := make([]entry, n)
+	for i := range es {
+		es[i] = en(i)
+	}
+	return titled(name, section, es...)
+}
+
+func reconsiderBlock(d *decision.Decision) block {
+	return list("Reconsider when", "reconsider", len(d.ReconsiderWhen), func(i int) entry {
+		r := d.ReconsiderWhen[i]
+		h := "- " + indent(r.Text, "  ")
+		if len(r.Claims) > 0 {
+			h += " (concerns " + strings.Join(r.Claims, ", ") + ")"
+		}
+		return entry{head: h + "\n"}
+	})
+}
+
+func criteriaBlock(name string, cs []decision.Criterion) block {
+	return list(name, "arguments", len(cs), func(i int) entry {
+		prio := cs[i].Priority
+		if prio == "" {
+			prio = "unstated"
+		}
+		return entry{head: fmt.Sprintf("- %s [%s] %s\n", cs[i].ID, prio, indent(cs[i].Text, "  "))}
+	})
+}
+
+// annotationsBlock lists annotations newest first: when a new annotation is
+// what changed, it is shown.
+func annotationsBlock(as []*decision.Annotation) block {
+	as = slices.Clone(as)
+	slices.SortStableFunc(as, func(x, y *decision.Annotation) int { return strings.Compare(y.Recorded.At, x.Recorded.At) })
+	k := list("Added after the decision", "annotations", len(as), func(i int) entry {
+		a := as[i]
+		return entry{
+			head:   fmt.Sprintf("- %s on %s: %s\n", a.ID, annotationTarget(a), indent(a.Text, "  ")),
+			detail: "  " + provenanceLine(a.Provenance, a.Recorded.At) + "\n" + excerpt(a.Provenance),
+		}
+	})
+	k.heading += "These were not reasons the decision had when it was made. Newest first.\n\n"
+	return k
+}
+
+// decisionEntry labels another decision by how it relates to this one.
+func decisionEntry(typ string, d *decision.Decision, lifecycle string) entry {
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, FirstLine(d.Statement))}
+}
+
+// statusEntries are how the decision stands: force, scope, lifecycle,
+// whether the corpus could be read whole, replacements, withdrawals and
+// problems.
+func statusEntries(e *query.Explanation, inv Invocation) []entry {
+	d := e.Decision
+	scope := strings.Join(d.Scope.Include, ", ")
+	if len(d.Scope.Exclude) > 0 {
+		scope += " (excluding " + strings.Join(d.Scope.Exclude, ", ") + ")"
+	}
+	ls := []string{"Force: " + string(d.Force), "Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By, "Status: " + string(e.Status.Lifecycle)}
+	if n := len(e.Unreadable); n > 0 {
+		ls = append(ls, incomplete(n, "this explanation", inv))
+	}
 	for _, s := range e.Successors {
-		fmt.Fprintf(b, "Superseded by: %s [%s] %s\n", s.ID, s.Force, FirstLine(s.Statement))
+		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, FirstLine(s.Statement)))
 	}
 	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
-		fmt.Fprintf(b, "Now in effect instead: %s\n", strings.Join(e.InEffect, ", "))
+		ls = append(ls, "Now in effect instead: "+strings.Join(e.InEffect, ", "))
 	}
 	for _, w := range e.Withdrawals {
-		fmt.Fprintf(b, "Withdrawn by: %s on %s by %s\n  Reason: %s\n", w.ID, w.Recorded.At, w.Recorded.By, indent(w.Reason, "  "))
+		ls = append(ls, fmt.Sprintf("Withdrawn by: %s on %s by %s\n  Reason: %s", w.ID, w.Recorded.At, w.Recorded.By, indent(w.Reason, "  ")))
 	}
 	if len(d.Supersedes) > 0 {
-		fmt.Fprintf(b, "Supersedes: %s\n", strings.Join(d.Supersedes, ", "))
+		ls = append(ls, "Supersedes: "+strings.Join(d.Supersedes, ", "))
 	}
-	diagnostics(b, e.Diagnostics)
+	for _, dg := range e.Diagnostics {
+		ls = append(ls, diagnosticLabel(dg)+": "+dg.Message)
+	}
+	es := make([]entry, len(ls))
+	for i, l := range ls {
+		es[i] = entry{head: l + "\n"}
+	}
+	return es
 }
 
-// diagnostics writes corpus problems that concern a decision.
-func diagnostics(b *strings.Builder, ds []corpus.Diagnostic) {
-	for _, d := range ds {
-		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), d.Message)
+func optionEntry(o decision.Option, args []decision.Argument) entry {
+	state := "rejected"
+	if o.Chosen {
+		state = "chosen"
 	}
-}
-
-func question(b *strings.Builder, e *query.Explanation) {
-	q := e.Question
-	if q == nil {
-		return
+	en := entry{head: fmt.Sprintf("- %s (%s) %s\n", o.ID, state, indent(o.Text, "  "))}
+	if o.RejectedBecause != "" {
+		en.head += "  Rejected because: " + indent(o.RejectedBecause, "  ") + "\n"
 	}
-	fmt.Fprintf(b, "\n## Question %s\n\n%s\n", q.ID, block(q.Text))
-	if q.Background != "" {
-		fmt.Fprintf(b, "\n%s\n", block(q.Background))
-	}
-	for _, r := range e.Reframings {
-		fmt.Fprintf(b, "\nReframed (%s): %s is %s: %s\n  Reason: %s\n", r.Reframing.ID, r.Other.ID, reframeWord(r, q.ID), FirstLine(r.Other.Text), indent(r.Reframing.Reason, "  "))
-	}
-}
-
-func decisionBody(b *strings.Builder, d *decision.Decision) {
-	fmt.Fprintf(b, "\n## Decision\n\n%s\n", block(d.Statement))
-	fmt.Fprintf(b, "\n## Rationale\n\n%s\n", block(d.Rationale))
-	if d.Context != "" {
-		fmt.Fprintf(b, "\n## Context\n\n%s\n", block(d.Context))
-	}
-}
-
-func criteria(b *strings.Builder, d *decision.Decision) {
-	if len(d.Criteria) == 0 {
-		return
-	}
-	b.WriteString("\n## Criteria\n\n")
-	for _, c := range d.Criteria {
-		prio := ""
-		if c.Priority != "" {
-			prio = " [" + c.Priority + "]"
+	for _, a := range args {
+		if a.Option != o.ID {
+			continue
 		}
-		fmt.Fprintf(b, "- %s%s %s\n", c.ID, prio, indent(c.Text, "  "))
+		en.detail += "  - " + a.Stance
+		if a.Criterion != "" {
+			en.detail += " on " + a.Criterion
+		}
+		en.detail += ": " + indent(a.Text, "    ")
+		if len(a.Claims) > 0 {
+			en.detail += " (rests on " + strings.Join(a.Claims, ", ") + ")"
+		}
+		en.detail += "\n"
 	}
+	return en
 }
 
-func optionsFull(b *strings.Builder, d *decision.Decision) {
-	for _, o := range d.Options {
-		state := "rejected"
-		if o.Chosen {
-			state = "chosen"
-		}
-		fmt.Fprintf(b, "- %s (%s) %s\n", o.ID, state, indent(o.Text, "  "))
-		if o.RejectedBecause != "" {
-			fmt.Fprintf(b, "  Rejected because: %s\n", indent(o.RejectedBecause, "  "))
-		}
-		for _, a := range d.Arguments {
-			if a.Option != o.ID {
-				continue
-			}
-			fmt.Fprintf(b, "  - %s", a.Stance)
-			if a.Criterion != "" {
-				fmt.Fprintf(b, " on %s", a.Criterion)
-			}
-			fmt.Fprintf(b, ": %s", indent(a.Text, "    "))
-			if len(a.Claims) > 0 {
-				fmt.Fprintf(b, " (rests on %s)", strings.Join(a.Claims, ", "))
-			}
-			b.WriteString("\n")
-		}
-	}
-}
-
-func claimTags(c decision.Claim, v corpus.Verdicts) []string {
+// claimEntry is a claim with its status, who asserted it and its later
+// verdicts as the head, and the rest of its provenance as detail.
+func claimEntry(c decision.Claim, v corpus.Verdicts) entry {
 	tags := []string{c.Kind, c.Status}
 	if c.Assumed {
 		tags = append(tags, "assumed")
@@ -523,41 +416,42 @@ func claimTags(c decision.Claim, v corpus.Verdicts) []string {
 	for _, a := range v.Assessments {
 		tags = append(tags, "later "+a.Status+" ("+a.Annotation+")")
 	}
-	return tags
+	en := entry{
+		head:   fmt.Sprintf("- %s [%s] %s\n", c.ID, strings.Join(tags, ", "), indent(c.Text, "  ")),
+		detail: "  " + provenanceLine(c.Provenance, "") + "\n" + excerpt(c.Provenance),
+	}
+	if c.VerifyBy != "" {
+		en.detail += "  Verify by: " + indent(c.VerifyBy, "  ") + "\n"
+	}
+	return en
 }
 
-func claimsFull(b *strings.Builder, e *query.Explanation) {
-	for _, c := range e.Decision.Claims {
-		b.WriteString(ClaimLine(c))
-		for _, a := range e.Verdicts[c.ID].Assessments {
-			fmt.Fprintf(b, "  Later verdict: %s (%s)\n", a.Status, a.Annotation)
-		}
-	}
+// ClaimLine renders one claim with its status and full provenance.
+func ClaimLine(c decision.Claim) string {
+	en := claimEntry(c, corpus.Verdicts{})
+	return en.head + en.detail
 }
 
-func consequences(b *strings.Builder, d *decision.Decision) {
-	cq := d.Consequences
-	if cq == nil || len(cq.Expected)+len(cq.AcceptedTradeoffs) == 0 {
-		return
+func provenanceLine(p decision.Provenance, at string) string {
+	s := fmt.Sprintf("Asserted by %s, recorded by %s", p.AssertedBy, p.RecordedBy)
+	if at != "" {
+		s += " at " + at
 	}
-	b.WriteString("\n## Expected consequences\n\n")
-	for _, x := range cq.Expected {
-		fmt.Fprintf(b, "- %s\n", indent(x, "  "))
+	s += " (" + p.Extraction
+	if p.Source != "" {
+		s += " of " + p.Source
 	}
-	for _, x := range cq.AcceptedTradeoffs {
-		fmt.Fprintf(b, "- Accepted trade-off: %s\n", indent(x, "  "))
+	if p.Revision != "" {
+		s += " at " + p.Revision
 	}
+	return s + ")"
 }
 
-func reconsider(b *strings.Builder, d *decision.Decision) {
-	b.WriteString("\n## Reconsider when\n\n")
-	for _, r := range d.ReconsiderWhen {
-		fmt.Fprintf(b, "- %s", indent(r.Text, "  "))
-		if len(r.Claims) > 0 {
-			fmt.Fprintf(b, " (concerns %s)", strings.Join(r.Claims, ", "))
-		}
-		b.WriteString("\n")
+func excerpt(p decision.Provenance) string {
+	if p.Excerpt == "" {
+		return ""
 	}
+	return "  Excerpt:\n    " + indent(p.Excerpt, "    ") + "\n"
 }
 
 func annotationTarget(a *decision.Annotation) string {
@@ -569,24 +463,6 @@ func annotationTarget(a *decision.Annotation) string {
 		t += ", marking it " + a.Status
 	}
 	return t
-}
-
-func annotationsFull(b *strings.Builder, as []*decision.Annotation) {
-	for _, a := range as {
-		fmt.Fprintf(b, "- %s on %s: %s\n", a.ID, annotationTarget(a), indent(a.Text, "  "))
-		fmt.Fprintf(b, "  %s\n", provenanceLine(a.Provenance, a.Recorded.At))
-		provenanceDetail(b, a.Provenance)
-	}
-}
-
-func related(b *strings.Builder, e *query.Explanation) {
-	if len(e.Related) == 0 {
-		return
-	}
-	b.WriteString("\n## Related decisions\n\n")
-	for _, r := range e.Related {
-		fmt.Fprintf(b, "- %s %s [%s, %s] %s\n", r.Type, r.Decision.ID, r.Decision.Force, r.Lifecycle, FirstLine(r.Decision.Statement))
-	}
 }
 
 // reframeWord says how the other question relates to the decision's question q.
@@ -606,40 +482,28 @@ func reframeWord(r query.ReframedQuestion, q string) string {
 	return rel + " than this question"
 }
 
-// ClaimLine renders one claim with its status and full provenance.
-func ClaimLine(c decision.Claim) string {
-	var b strings.Builder
-	tags := []string{c.Kind, c.Status}
-	if c.Assumed {
-		tags = append(tags, "assumed")
+func diagnosticLabel(d corpus.Diagnostic) string {
+	if d.Severity == corpus.SeverityError {
+		return "Problem"
 	}
-	fmt.Fprintf(&b, "- %s [%s] %s\n", c.ID, strings.Join(tags, ", "), indent(c.Text, "  "))
-	fmt.Fprintf(&b, "  %s\n", provenanceLine(c.Provenance, ""))
-	provenanceDetail(&b, c.Provenance)
-	if c.VerifyBy != "" {
-		fmt.Fprintf(&b, "  Verify by: %s\n", indent(c.VerifyBy, "  "))
-	}
-	return b.String()
+	return "Warning"
 }
 
-func provenanceLine(p decision.Provenance, at string) string {
-	s := fmt.Sprintf("Asserted by %s, recorded by %s", p.AssertedBy, p.RecordedBy)
-	if at != "" {
-		s += " at " + at
+// diagnostics writes corpus problems that concern a decision.
+func diagnostics(b *strings.Builder, ds []corpus.Diagnostic) {
+	for _, d := range ds {
+		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), d.Message)
 	}
-	s += " (" + p.Extraction
-	if p.Source != "" {
-		s += " of " + p.Source
-	}
-	if p.Revision != "" {
-		s += " at " + p.Revision
-	}
-	return s + ")"
 }
 
-func provenanceDetail(b *strings.Builder, p decision.Provenance) {
-	if p.Excerpt != "" {
-		fmt.Fprintf(b, "  Excerpt:\n    %s\n", indent(p.Excerpt, "    "))
+func incomplete(n int, what string, inv Invocation) string {
+	return fmt.Sprintf("Incomplete: %d record file(s) could not be read, so %s may lack a withdrawal, successor, annotation or reframing. `%s` lists them.", n, what, inv.Cmd("validate", "--page", "1"))
+}
+
+// incompleteNote says that what follows may lack records that could not be read.
+func incompleteNote(b *strings.Builder, n int, what string, inv Invocation) {
+	if n > 0 {
+		b.WriteString(incomplete(n, what, inv) + "\n")
 	}
 }
 
@@ -653,26 +517,36 @@ func FirstLine(s string) string {
 	return clip(s, clipTitle)
 }
 
-// clip shortens s to at most n bytes without splitting a character.
+// clip shortens s to at most n bytes, ending it with "…" and the line
+// break s ends with. It cuts after the last whole word that fits, inside a
+// word only when that would keep less than half, and never inside a
+// character.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
+	end := ""
+	if strings.HasSuffix(s, "\n") {
+		end = "\n"
 	}
-	return s[:n] + "…"
+	cut := n - len("…") - len(end)
+	if cut <= 0 {
+		return ""
+	}
+	for !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	if r, _ := utf8.DecodeRuneInString(s[cut:]); !unicode.IsSpace(r) {
+		if i := strings.LastIndexFunc(s[:cut], unicode.IsSpace); i > cut/2 {
+			cut = i
+		}
+	}
+	return strings.TrimRightFunc(s[:cut], unicode.IsSpace) + "…" + end
 }
 
-func block(s string) string { return strings.TrimRight(s, "\n") }
+// para is a text as a block of lines ending with a line break.
+func para(s string) string { return strings.TrimRight(s, "\n") + "\n" }
 
 func indent(s, prefix string) string {
 	return strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n"+prefix)
-}
-
-// incompleteNote says that what follows may lack records that could not be read.
-func incompleteNote(b *strings.Builder, n int, what string, inv Invocation) {
-	if n > 0 {
-		fmt.Fprintf(b, "Incomplete: %d record file(s) could not be read, so %s may lack a withdrawal, successor, annotation or reframing. `%s` lists them.\n", n, what, inv.Cmd("validate", "--page", "1"))
-	}
 }

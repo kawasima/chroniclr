@@ -39,3 +39,40 @@ jobs:
             echo "== $t"
             GOOS=${t%/*} GOARCH=${t#*/} go vet ./...
           done
+
+  # The repository's own decision records. Validity is a property of one
+  # state, immutability of a change between two, so both are checked.
+  # Published records are those on the canonical branch, the repository's
+  # default branch, as it was before the change: see Immutability in
+  # spec/semantics.md.
+  records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: The corpus is valid
+        run: go run ./cmd/chroniclr validate
+      - name: Published records are unchanged
+        env:
+          EVENT: ${{ github.event_name }}
+          CANONICAL: ${{ github.event.repository.default_branch }}
+          REF: ${{ github.ref_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            # HEAD is the merge of the pull request into its base.
+            scripts/check-published-records.sh "origin/$CANONICAL" "$PR_BASE" HEAD
+          elif [ "$PUSH_BEFORE" = 0000000000000000000000000000000000000000 ]; then
+            echo "The branch is new; there is no earlier state to compare with."
+          elif [ "$REF" = "$CANONICAL" ]; then
+            # origin/$CANONICAL is already the pushed state, so what was
+            # published is the state before the push.
+            scripts/check-published-records.sh "$PUSH_BEFORE" "$PUSH_BEFORE" HEAD
+          else
+            scripts/check-published-records.sh "origin/$CANONICAL" "$PUSH_BEFORE" HEAD
+          fi

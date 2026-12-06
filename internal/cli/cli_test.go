@@ -147,7 +147,7 @@ func TestRecordFillsClaimRecorderFromEnvironment(t *testing.T) {
 	var created struct{ ID string }
 	json.Unmarshal([]byte(r.stdout), &created)
 	out := run(t, dir, "", nil, "explain", created.ID, "--section", "claims").stdout
-	if !strings.Contains(out, "C1 [fact, unverified]") || !strings.Contains(out, "Asserted by human:maintainer, recorded by agent:claude-code (summary of test:fixture)") {
+	if !strings.Contains(out, "C1 [fact, unverified, asserted by human:maintainer, summary]") || !strings.Contains(out, "Asserted by human:maintainer, recorded by agent:claude-code (summary of test:fixture)") {
 		t.Fatalf("unexpected explain output:\n%s", out)
 	}
 	forged := strings.Replace(in, `"extraction":"summary"`, `"extraction":"summary","recordedBy":"human:maintainer"`, 1)
@@ -215,7 +215,7 @@ func TestReframeAndAnnotateShowInExplain(t *testing.T) {
 	recordJSON(t, dir, `{"target":{"decision":"`+d+`","claim":"C1"},"status":"refuted","text":"Only 2% of payloads exceed the limit.","provenance":{"assertedBy":"agent","source":"metrics:sync-sizes","extraction":"observation"}}`, "annotate")
 	out := run(t, dir, "", nil, "explain", d).stdout + run(t, dir, "", nil, "explain", d, "--section", "related").stdout
 	for _, want := range []string{
-		"The question was reframed 1 time(s).",
+		"## Reframed questions",
 		q2 + " is broader than this question",
 		"Sending updated data was one possible answer",
 		"## Added after the decision",

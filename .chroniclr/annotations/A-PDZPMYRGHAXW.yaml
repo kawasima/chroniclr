@@ -1,0 +1,15 @@
+id: A-PDZPMYRGHAXW
+target:
+  decision: D-YPX0HXVBKTY8
+  claim: C2
+text: 'Who made this claim is not established, so assertedBy human:reviewer is a guess. The fourth review of PR #1 was pasted into session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 without an author, and the person who pasted it is not shown to have written it. What can be checked is that the pasted review says this. The claim''s text and status are unaffected.'
+provenance:
+  source: Claude Code transcript of session 61dc5d25-21de-4c04-9a88-ed0410e0b2e0 (local, not in Git)
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-06T03:01:25Z'
+  by: agent:claude-code
+  session: 61dc5d25-21de-4c04-9a88-ed0410e0b2e0
+  baseCommit: 808c49b193621ced6b8eee6a95eae4370e8427d3
