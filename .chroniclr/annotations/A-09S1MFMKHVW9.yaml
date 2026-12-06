@@ -1,0 +1,15 @@
+id: A-09S1MFMKHVW9
+target:
+  decision: D-K2MM24XPPYSK
+text: On Windows a .chroniclr that is a file makes reading .chroniclr/decisions report the directory as missing, not as unreadable, so the corpus loaded as empty. recordFiles now takes a kind directory as absent only when the directory above it is a directory of records; otherwise it is an unreadable problem of its kind. Found by TestFindRoot on windows-latest in CI.
+provenance:
+  source: code:internal/corpus/corpus.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:2901c8e
+recorded:
+  at: '2026-12-06T22:55:23Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 2901c8ee734611a1a59aedbabbabb1086eb2e316
