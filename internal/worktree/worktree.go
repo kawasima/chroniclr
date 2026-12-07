@@ -137,7 +137,10 @@ func locate(dir string) (top, prefix string, err error) {
 
 // Since returns the files under dir that changed since before, relative to
 // dir with forward slashes, in sorted order, and a snapshot of now to
-// compare later ones with.
+// compare later ones with. A directory with a trailing slash stands for
+// the files under it, which changed but cannot be listed: a nested
+// repository that is gone, or whose earlier commit is, and "./" for every
+// file when the tree's earlier commit is gone.
 func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	if before == nil {
 		return nil, nil, fmt.Errorf("no snapshot to compare with")
@@ -153,6 +156,10 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	changed, err := now.since(before, prefix)
 	if err != nil {
 		return nil, nil, err
+	}
+	// The tree itself stands for every file in it, under prefix too.
+	if changed[""] {
+		return []string{"./"}, now, nil
 	}
 	var out []string
 	for rel := range changed {
@@ -200,22 +207,34 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 		}
 	}
 	// The earlier HEAD is looked up once, and only if something is compared
-	// with it.
+	// with it. A snapshot holds only its ID: once the repository no longer
+	// holds it, as after a garbage collection or with another repository in
+	// its place, what the files clean then held is not known, and every file
+	// of the tree is reported, as the tree itself ("").
 	var old *string
 	held := func() (string, error) {
 		if old == nil {
-			h, err := s.held(before.Head)
+			h, ok, err := s.held(before.Head)
 			if err != nil {
 				return "", err
+			}
+			if !ok {
+				return "", errPastGone
 			}
 			old = &h
 		}
 		return *old, nil
 	}
+	gone := func(err error) (map[string]bool, error) {
+		if errors.Is(err, errPastGone) {
+			return map[string]bool{"": true}, nil
+		}
+		return nil, err
+	}
 	if before.Head != s.Head {
 		from, err := held()
 		if err != nil {
-			return nil, err
+			return gone(err)
 		}
 		committed, err := s.between(from, prefix)
 		if err != nil {
@@ -232,7 +251,7 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 	if len(maybe) > 0 {
 		from, err := held()
 		if err != nil {
-			return nil, err
+			return gone(err)
 		}
 		differ, err := s.differFrom(from, maybe)
 		if err != nil {
@@ -244,7 +263,8 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 	}
 	// Each nested repository is compared with itself. One that appeared
 	// changed every file it holds, as from a repository with nothing; one
-	// that is gone changed every file under its directory.
+	// that is gone, or whose past is, changed every file under its
+	// directory, kept as the directory.
 	for path := range before.Nested {
 		if s.Nested[path] == nil {
 			changed[path] = true
@@ -272,7 +292,8 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 //
 // What a path holds is decided in one place, look, from the file system
 // alone. Git only names paths: the status vouches for a file it compared
-// with HEAD and the index, and every other path Git names, where Git did
+// with HEAD and the index, and every other path Git names, where it found
+// no file and so names none of what may be there instead, or where Git did
 // not look at a file or a repository may be, is looked at. Git does not
 // look at a file the index marks as assumed unchanged or to be skipped,
 // which it takes to hold what the index does, nor into a submodule's
@@ -329,8 +350,15 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		case slices.Contains(modes, gitlink):
 			unseen[rel] = true
 		default:
-			if s.Dirty[rel], err = s.file(rel); err != nil {
+			// Where Git found no file, a directory or a repository may be,
+			// whose files it does not name.
+			f, err := s.file(rel)
+			if err != nil {
 				return nil, err
+			}
+			s.Dirty[rel] = f
+			if f.Sum == "absent" {
+				unseen[rel] = true
 			}
 		}
 	}
@@ -616,26 +644,31 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	return out, nil
 }
 
-// held returns the commit from if the repository still holds it, and ""
-// if Git says it does not, as after a reset and a garbage collection: a
-// commit that is gone is compared as no commit, which holds nothing. Git
+// errPastGone says that the commit an earlier snapshot was taken at is no
+// longer in the repository.
+var errPastGone = errors.New("the earlier commit is gone")
+
+// held returns the commit from, "" being no commit, and whether the
+// repository still holds it. A commit that is gone, as after a reset and a
+// garbage collection, or with another repository in the place of the one
+// it was in, is not taken for no commit: what it held is not known. Git
 // says so on stdout, in the answer it was asked for; failing to answer is
 // an error.
-func (s *Snapshot) held(from string) (string, error) {
+func (s *Snapshot) held(from string) (string, bool, error) {
 	if from == "" {
-		return "", nil
+		return "", true, nil
 	}
 	out, err := gitWith(s.Top, nil, strings.NewReader(from+"\n"), "cat-file", "--batch-check")
 	if err != nil {
-		return "", fmt.Errorf("cannot tell whether commit %s is still in %s: %w", from, s.Top, err)
+		return "", false, fmt.Errorf("cannot tell whether commit %s is still in %s: %w", from, s.Top, err)
 	}
 	switch f := strings.Fields(string(out)); {
 	case len(f) == 2 && f[1] == "missing":
-		return "", nil
+		return "", false, nil
 	case len(f) == 3 && f[1] == "commit":
-		return from, nil
+		return from, true, nil
 	default:
-		return "", fmt.Errorf("cannot tell whether commit %s is still in %s: git cat-file said %q", from, s.Top, out)
+		return "", false, fmt.Errorf("cannot tell whether commit %s is still in %s: git cat-file said %q", from, s.Top, out)
 	}
 }
 

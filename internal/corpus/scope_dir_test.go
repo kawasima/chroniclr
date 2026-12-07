@@ -29,6 +29,10 @@ func TestADirectoryIsInAScopeThatReachesIntoIt(t *testing.T) {
 		{[]string{"**"}, []string{"n*/**"}, "nested/src/", false},
 		{[]string{"**"}, []string{"nested/src/**"}, "nested/", true},
 		{[]string{"**"}, []string{"nested/*.java"}, "nested/", true},
+		// The whole tree, whose earlier commit is gone.
+		{[]string{"a/b.go"}, nil, "./", true},
+		{[]string{"**"}, []string{"a/**"}, "./", true},
+		{[]string{"**"}, []string{"**"}, "./", false},
 	} {
 		_, in := MatchScope(decision.Scope{Include: c.include, Exclude: c.exclude}, c.dir)
 		if in != c.in {

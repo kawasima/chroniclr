@@ -108,7 +108,9 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 
 // A commit Git no longer holds, as after a reset and a garbage
 // collection, is compared as none: every file differs.
-func TestSinceComparesAGoneCommitAsNone(t *testing.T) {
+// Review of PR #19: a commit that is gone is not a commit holding nothing.
+// What the files clean then held is not known, so every file is reported.
+func TestSinceReportsTheWholeTreeWhenItsCommitIsGone(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
 	before, err := Take(top, nil)
@@ -116,7 +118,7 @@ func TestSinceComparesAGoneCommitAsNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	before.Head = strings.Repeat("0", len(before.Head))
-	if changed, _ := since(t, top, before); len(changed) != 3 {
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"./"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
@@ -569,14 +571,17 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.held(s.Head); got != s.Head || err != nil {
-		t.Fatalf("held: %q %v", got, err)
+	if got, ok, err := s.held(s.Head); got != s.Head || !ok || err != nil {
+		t.Fatalf("held: %q %v %v", got, ok, err)
 	}
-	if got, err := s.held(strings.Repeat("0", len(s.Head))); got != "" || err != nil {
-		t.Fatalf("gone: %q %v", got, err)
+	if got, ok, err := s.held(""); got != "" || !ok || err != nil {
+		t.Fatalf("no commit: %q %v %v", got, ok, err)
+	}
+	if _, ok, err := s.held(strings.Repeat("0", len(s.Head))); ok || err != nil {
+		t.Fatalf("gone: %v %v", ok, err)
 	}
 	broken := &Snapshot{Top: t.TempDir()}
-	if _, err := broken.held(s.Head); err == nil {
+	if _, _, err := broken.held(s.Head); err == nil {
 		t.Fatal("a repository Git cannot read was taken to hold no commit")
 	}
 }
@@ -610,8 +615,8 @@ func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a", "sub/b"}) {
 		t.Fatalf("got %v", changed)
 	}
-	if got, err := before.held(strings.Repeat("0", len(before.Head))); got != "" || err != nil {
-		t.Fatalf("gone: %q %v", got, err)
+	if _, ok, err := before.held(strings.Repeat("0", len(before.Head))); ok || err != nil {
+		t.Fatalf("gone: %v %v", ok, err)
 	}
 }
 
@@ -786,4 +791,50 @@ func TestSubmodulesAreSeenWhenClean(t *testing.T) {
 	step("the repository committed")
 	run(t, top, "reset", "-q", "HEAD~1")
 	step("the commit undone, the repository kept")
+}
+
+// Review of PR #19: a nested repository replaced by another holds no
+// commit the earlier one was at, so what its files held is not known; its
+// directory stands for them, the files only the earlier one held too.
+func TestSinceReportsANestedRepositoryWhoseCommitIsGone(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	mod := filepath.Join(top, "mod")
+	put(t, filepath.Join(mod, "old"), "old\n")
+	run(t, mod, "init", "-q", "--template=")
+	run(t, mod, "add", ".")
+	run(t, mod, "commit", "-qm", "old")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(mod)
+	put(t, filepath.Join(mod, "new"), "new\n")
+	run(t, mod, "init", "-q", "--template=")
+	run(t, mod, "add", ".")
+	run(t, mod, "commit", "-qm", "new")
+	if changed, _ := since(t, top, before); !slices.Contains(changed, "mod/") {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// Where the status found no file, Git names nothing of what is there
+// instead: a repository put in the place of a tracked file holds files of
+// the tree all the same.
+func TestSinceLooksWhereTheStatusFoundNoFile(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "r"), "a file\n")
+	run(t, top, "add", "r")
+	run(t, top, "commit", "-qm", "r")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(top, "r"))
+	put(t, filepath.Join(top, "r", "f"), "f\n")
+	run(t, filepath.Join(top, "r"), "init", "-q", "--template=")
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"r", "r/f"}) {
+		t.Fatalf("got %v", changed)
+	}
 }

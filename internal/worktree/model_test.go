@@ -109,18 +109,31 @@ func (v view) under(rel string) string {
 	return ""
 }
 
-// covers reports whether got names rel or a directory of a repository
-// there at a and gone at b holding it, which stands for its files.
-func covers(got []string, rel string, a, b view) bool {
-	if slices.Contains(got, rel) {
+// covers reports whether got names rel or a directory holding it, which
+// stands for its files; whether a directory may be named is checked apart.
+func covers(got []string, rel string) bool {
+	if slices.Contains(got, rel) || slices.Contains(got, "./") {
 		return true
 	}
-	for d := filepath.ToSlash(filepath.Dir(rel)); d != "."; d = filepath.ToSlash(filepath.Dir(d)) {
-		if a.repos[d] && !b.repos[d] && slices.Contains(got, d+"/") {
+	for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+		if slices.Contains(got, d+"/") {
 			return true
 		}
 	}
 	return false
+}
+
+// nested returns the directories of the repositories s holds nested in
+// it, at any depth, relative to its top.
+func nested(s *Snapshot) map[string]bool {
+	out := map[string]bool{}
+	for dir, n := range s.Nested {
+		out[strings.TrimSuffix(dir, "/")] = true
+		for d := range nested(n) {
+			out[dir+d] = true
+		}
+	}
+	return out
 }
 
 // try runs git in dir, as a person might, whether or not it can succeed.
@@ -193,6 +206,18 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				os.Symlink(target, at(p))
 				return "link " + p + " to a directory outside"
 			}
+			// lost reports whether the commit the repository at dir was at,
+			// at the last observation, is gone from the repository there
+			// now, which Git is asked directly.
+			lost := func(dir string, b view) bool {
+				s := before
+				if dir != "." {
+					if s = before.Nested[dir+"/"]; s == nil || !b.repos[dir] {
+						return false
+					}
+				}
+				return s.Head != "" && exec.Command("git", "-C", at(dir), "cat-file", "-e", s.Head+"^{commit}").Run() != nil
+			}
 			ops := []func() string{
 				func() string { p := paths[r.IntN(len(paths))]; write(p); return "write " + p },
 				func() string { p := paths[r.IntN(len(paths))]; write(p); return "write " + p },
@@ -214,6 +239,27 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				func() string { os.RemoveAll(at("m/.git")); return "remove m/.git" },
 				func() string { try(at("m"), "commit", "-qam", "c"); return "commit -a in m" },
 				func() string { try(top, "init", "-q", "r"); return "init r" },
+				// The commit an observation was taken at may go: with the
+				// objects collected, or another repository in its place.
+				func() string {
+					try(top, "reflog", "expire", "--expire=now", "--all")
+					try(top, "gc", "-q", "--prune=now")
+					return "gc"
+				},
+				func() string {
+					try(at("m"), "reset", "-q", "--hard", "HEAD~1")
+					try(at("m"), "reflog", "expire", "--expire=now", "--all")
+					try(at("m"), "gc", "-q", "--prune=now")
+					return "reset --hard HEAD~1 and gc in m"
+				},
+				func() string {
+					os.RemoveAll(at("r"))
+					try(top, "init", "-q", "r")
+					write("r/f")
+					try(at("r"), "add", "-A")
+					try(at("r"), "commit", "-qm", "c")
+					return "replace r with another repository"
+				},
 				func() string { os.RemoveAll(at("r/.git")); return "remove r/.git" },
 			}
 			if runtime.GOOS != "windows" { // links need a privilege there
@@ -241,20 +287,28 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				}
 				want := changed(a, b)
 				for _, rel := range want {
-					if !covers(got, rel, a, b) {
+					if !covers(got, rel) {
 						t.Fatalf("after %q: %s changed and is not reported (got %v, want %v)", did, rel, got, want)
 					}
 				}
+				was, is := nested(before), nested(now)
 				for _, rel := range got {
-					// A repository gone stands for its files, and the files
+					// A repository gone, or whose commit may be, stands for
+					// its files, and the tree for all of them; the files
 					// of one that appeared or went may be reported, since
 					// they cannot be compared with themselves. A file
 					// written with what it held may be reported: where it
 					// is kept, a file is known by its change time.
 					dir, isDir := strings.CutSuffix(rel, "/")
 					_, there := b.files[rel]
+					// A repository the snapshots hold appearing or going
+					// counts too: one initialised over files the outer tree
+					// tracks is held only once Git names it.
 					moved := there && a.under(rel) != b.under(rel)
-					if !slices.Contains(want, rel) && !(isDir && a.repos[dir] && !b.repos[dir]) && !moved && !(there && touched(rel, a, b)) {
+					for d := path.Dir(rel); d != "." && there; d = path.Dir(d) {
+						moved = moved || was[d] != is[d]
+					}
+					if !slices.Contains(want, rel) && !(isDir && (a.repos[dir] && !b.repos[dir] || was[dir] && !is[dir] || lost(dir, b))) && !moved && !(there && touched(rel, a, b)) {
 						t.Fatalf("after %q: %s is reported and did not change (got %v, want %v)", did, rel, got, want)
 					}
 				}
