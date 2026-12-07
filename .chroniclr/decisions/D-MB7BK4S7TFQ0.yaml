@@ -1,0 +1,130 @@
+id: D-MB7BK4S7TFQ0
+question: Q-AWH14X3Q2AWP
+statement: Ask Git about the whole working tree, the status, the index and the diff between commits alike, and keep a path Git names as the corpus's when its first names are directories of the tree, read following no link (Snapshot.stat), that are the corpus's directory, as the file system says (os.SameFile), before anything there is looked at; which nested repository holds a path is decided the same way. The corpus's directory is where its path leads, found with its links resolved, and one that is not a directory of the tree fails the observation; two snapshots are compared only when their tops are one directory, and otherwise the whole tree is reported.
+rationale: 'Git names a path as its index holds it, or as it read it in the directory, or with the case of a directory its index holds, and these differ from each other and from the corpus''s path where the file system takes two names for one, by case or by Unicode normalization. Git matches a pathspec to those names as a string, and rewrites it first by its settings: on macOS core.precomposeunicode turns every argument to NFC, so a directory the index names in NFD is in no answer to any pathspec, its spelling included, and icase folds ASCII only. No set of pathspecs can then be shown to name every path of the directory, and every attempt found another spelling left out. Asking about the whole tree makes Git''s answer complete by construction, and whether a path is under the corpus is a question about directories, which the file system answers whatever the spelling. Git follows no link inside the tree, so the directories leading to a path are read following no link, as the rest of the observation reads them. Only what is in the corpus is then looked at, so a repository nested elsewhere is not opened. A directory to observe that is not there leaves which of Git''s paths are in it unknown, which is an error, not an empty part. D-7WJEEJBVWMNA left two comparisons by spelling: which nested repository holds a path was a prefix of strings, though Git names the repository as the directory gives it and a path as the index may; and two snapshots were compared by their paths without asking whether their tops were one directory, so after a nested repository''s .git was removed the tree above was compared with it, its paths relative to another top, and nothing was reported.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/worktree.go
+  - internal/gitcmd/gitcmd.go
+context: 'A review of PR #21 at 90f9d34 reported F15 to F17, and the person, pasting it without an author, asked that findings raised again and again be removed before review, saying the analysis so far had not reached the root cause. The findings of the branch fall into two kinds: arithmetic on path strings, going up, joining, making relative or cleaning, done on names not shown to be directories, and sameness decided by comparing spellings where the file system or Git decides it; with a third, an unknown taken as an answer. A sweep for the first kind found that the working directory of a hook and of the command was used as spelled, so FindRoot went up a path through a link, and a test against the system''s own .. showed it finding the repository holding the link. A review by another agent before the push found that two snapshots of different trees were compared, that a directory that could not be resolved gave the one above it, and that a long word of a command was told as a failed check. A review of PR #21 at 90f9d34, pasted into the session without an author, reported F15: a pathspec of :(literal,icase) misses a directory named in another Unicode case or normalization; F16: a path Git names was kept as the corpus''s by following a link put in place of a directory; F17: a path that failed past a link lost the corpus of the directory it reached. A review of the fix by another agent, before it was pushed, found that a pathspec of every spelling the index holds still misses a directory the index names in NFD on macOS, since Git turns each argument to NFC there, and that a corpus directory that is gone made the observation report nothing. The person asked for the root cause and a design that leaves none.'
+criteria:
+- id: K1
+  text: Every change Git names under the corpus's directory is kept, whatever case or Unicode normalization Git, the directory and the session spell it in
+  priority: must
+- id: K2
+  text: A path is read as a file, never a pattern
+  priority: must
+- id: K3
+  text: A path Git names is the corpus's only through directories of the tree, never a link
+  priority: must
+- id: K4
+  text: Observing a corpus below the top costs what that part of the tree costs
+  priority: high
+options:
+- id: O1
+  text: Ask about the whole tree and keep paths by directory identity read following no link
+  chosen: true
+- id: O2
+  text: One literal pathspec without regard to case, in the stored spelling (gitcmd.Folded)
+  chosen: false
+  rejectedBecause: icase folds ASCII only, so a directory named in another Unicode case or normalization is left out; chosen in D-5XWT21J1ZENR.
+- id: O3
+  text: A literal pathspec for every spelling of the directory the whole index holds, and the stored one
+  chosen: false
+  rejectedBecause: Git on macOS turns every argument to NFC, so a directory the index names in NFD is still left out, with its tracked files Git ignores lost entirely.
+- id: O4
+  text: Spell the prefix as the directories store it, and compare as strings
+  chosen: false
+  rejectedBecause: Git's index can name the directory in another case than it has, and Git, asked with the stored case, leaves those files out.
+arguments:
+- option: O3
+  criterion: K1
+  stance: con
+  text: An NFD index name is in no answer to an NFD pathspec on macOS.
+  claims:
+  - C1
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Every combination of index, directory and session names the file system takes for one is seen, NFD index included.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: con
+  text: Git status costs the whole tree, about 200 ms per observation at 100,000 files.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: In a repository on macOS with git 2.54.0 whose index names cafe+U+0301/i, git status reports it for the whole tree and, given that directory in NFD as a pathspec, reports only what the index names in NFC.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: observation of a scratch repository with git 2.54.0 on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: 'TestSinceSeesADirectoryWhateverItIsNamed and TestSinceFailsWhereTheDirectoryIsGone pass at 021494d, and fail with worktree.go asking for every spelling of the index: five NFD cases and both cases of a gone directory.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:021494d
+- id: C3
+  text: In a tree of 100,000 committed files in 100 directories, Since for one directory took 219 ms on macOS at 021494d, against 36 ms with one pathspec at 90f9d34; git status alone took 186 ms for the whole tree and 20 ms for one directory.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: benchmark of worktree.Since on a scratch repository
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:021494d
+- id: C4
+  text: Where a directory of the index is named in another Unicode normalization than the directory gives it, git status on macOS names a changed file there twice, as the index has it and as untracked, as the directory gives it.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: observation of a scratch repository with git 2.54.0 on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: TestSinceComparesOnlySnapshotsOfOneTree passes at d3da564 and fails at 5e7a07b, which reports nothing.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d3da564
+consequences:
+  expected:
+  - A corpus below the top is watched however it is reached and named, in any case or normalization.
+  - A link in place of a directory leads none of Git's paths into the corpus.
+  - A corpus directory that is gone is a failed observation, told as such.
+  - Snapshots of two different trees are never compared path by path.
+  acceptedTradeoffs:
+  - Every observation runs git status over the whole tree, about 200 ms per hook in a tree of 100,000 files, and lists the whole index.
+  - A file Git names in two normalizations is reported under both, each leading to it.
+reconsiderWhen:
+- text: Git comes to match pathspecs by the file system's identity of names, or to take them without rewriting.
+  claims:
+  - C1
+- text: Observation of a large monorepo becomes too slow for a hook.
+  claims:
+  - C3
+supersedes:
+- D-7WJEEJBVWMNA
+recorded:
+  at: '2026-12-07T08:28:51Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: d3da564ce3458c14fd8f085d1d4a99efb7503b9a
