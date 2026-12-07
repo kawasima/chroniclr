@@ -945,12 +945,15 @@ func told(event string, out *output, n *notice, person string) *output {
 }
 
 // tell puts msg, for the agent and the person, before what the output of
-// event already says. A message longer than maxTold, which only what an
-// error says can make it, is cut after its last word that fits.
+// event already says. What an error says may come from anywhere, Git's
+// stderr or a file's name, so msg is shown on one line (plain.Line); a
+// message longer than maxTold as shown, which only an error can make, is
+// cut after its last word that fits.
 func tell(event string, out *output, msg string) *output {
 	if msg == "" {
 		return out
 	}
+	msg = plain.Line(msg)
 	if len(msg) > maxTold {
 		const more = " …"
 		cut := strings.LastIndexByte(msg[:maxTold-len(more)+1], ' ')

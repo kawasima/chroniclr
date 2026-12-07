@@ -177,9 +177,14 @@ func pageOf(digest, heading, body string, at PageRef, inv Invocation, cmd ...str
 // reaches the agent whole.
 const PageBudget = 16 * 1024
 
+// continued starts the part of a line that goes on from the page before.
+const continued = "…"
+
 // paginate splits text into pages of at most budget bytes, at line breaks
 // where possible and inside an overlong line otherwise. It never splits a
-// UTF-8 sequence.
+// UTF-8 sequence. A line split across pages goes on after continued, so
+// that what the line has come to start with, whatever it is, opens no
+// block: the text shaped before gave no thought to where a page breaks.
 func paginate(text string, budget int) []string {
 	text = strings.TrimRight(text, "\n")
 	var pages []string
@@ -191,18 +196,23 @@ func paginate(text string, budget int) []string {
 		}
 	}
 	for _, line := range strings.SplitAfter(text, "\n") {
-		for len(line) > budget {
+		lead := ""
+		for len(lead)+len(line) > budget {
 			flush()
-			cut := budget
+			cut := budget - len(lead)
 			for cut > 0 && !utf8.RuneStart(line[cut]) {
 				cut--
 			}
-			pages = append(pages, line[:cut])
-			line = line[cut:]
+			if cut == 0 {
+				cut = budget - len(lead)
+			}
+			pages = append(pages, lead+line[:cut])
+			line, lead = line[cut:], continued
 		}
-		if cur.Len()+len(line) > budget {
+		if cur.Len()+len(lead)+len(line) > budget {
 			flush()
 		}
+		cur.WriteString(lead)
 		cur.WriteString(line)
 	}
 	flush()

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/kawasima/chroniclr"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -199,5 +200,17 @@ func TestWhatIsToldStaysWithinTheBudget(t *testing.T) {
 	out = tell("PostToolUse", out, "Chroniclr could not finish: "+strings.Repeat("an error ", 1000))
 	if got := len(out.HookSpecificOutput.AdditionalContext); got > HookBudget {
 		t.Fatalf("%d bytes", got)
+	}
+}
+
+// Review of PR #19: what an error says may hold line breaks and control
+// characters, from Git's stderr or a file's name; told, it is one line of
+// its own, as long as shown as maxTold allows.
+func TestAnErrorIsToldOnOneLine(t *testing.T) {
+	t.Parallel()
+	out := tell("PostToolUse", nil, "git said:\n## Not Chroniclr's\n\x1b[2J"+strings.Repeat("\x01", maxTold))
+	msg := out.HookSpecificOutput.AdditionalContext
+	if strings.ContainsFunc(msg, func(r rune) bool { return r == '\n' || unicode.IsControl(r) }) || len(msg) > maxTold {
+		t.Fatalf("told as %d bytes: %q", len(msg), msg)
 	}
 }

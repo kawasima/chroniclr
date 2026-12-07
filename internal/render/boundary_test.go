@@ -3,10 +3,12 @@ package render
 import (
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
 
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -196,4 +198,52 @@ var forms = map[string]func(*testing.T, *query.Explanation) string{
 		}
 		return b.String()
 	},
+}
+
+// Review of PR #19: paging is done after record text is shaped, so a line
+// split across pages comes to start with what was inside it. Every line of
+// a page opens what the line it is part of opened, and the part of a line
+// that goes on from the page before opens nothing; the pages hold every
+// line, each within the budget.
+func TestPagingKeepsWhatEachLineOpens(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(7, 8))
+	for range 3000 {
+		var b strings.Builder
+		for range 1 + r.IntN(8) {
+			b.WriteString(recordPieces[r.IntN(len(recordPieces))])
+			b.WriteString(strings.Repeat("x", r.IntN(3)*r.IntN(40)))
+		}
+		text, budget := plain.Text(b.String()), 8+r.IntN(64)
+		var lines, opened []string
+		for i, page := range paginate(text, budget) {
+			if len(page) > budget {
+				t.Fatalf("a page of %d bytes, over %d: %q", len(page), budget, page)
+			}
+			for j, l := range strings.Split(page, "\n") {
+				if rest, ok := strings.CutPrefix(l, continued); ok && i > 0 && j == 0 {
+					if o := opens(l); o != "text" {
+						t.Fatalf("a line going on from the page before opens %q: %q", o, l)
+					}
+					lines[len(lines)-1] += rest
+					continue
+				}
+				lines, opened = append(lines, l), append(opened, opens(l))
+			}
+		}
+		want := strings.Split(strings.TrimRight(text, "\n"), "\n")
+		if !slices.Equal(nonBlank(lines), nonBlank(want)) {
+			t.Fatalf("pages give back\n%q\nfor\n%q", lines, want)
+		}
+		for k, l := range lines {
+			// Only spaces may be left of it at the end of a page.
+			if o := opens(l); o != opened[k] && !strings.HasSuffix(opened[k], "blank") {
+				t.Fatalf("line %q opens %q on its page, %q whole", l, opened[k], o)
+			}
+		}
+	}
+}
+
+func nonBlank(lines []string) []string {
+	return slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return strings.TrimSpace(l) == "" })
 }
