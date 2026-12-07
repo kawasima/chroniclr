@@ -285,23 +285,24 @@ func TestSpellingsReachTheFileWritingCreates(t *testing.T) {
 	for _, rel := range paths {
 		path := root + string(filepath.Separator) + filepath.FromSlash(rel)
 		rels, err := new(Names).RelPaths(root, path)
+		before := files(root)
 		if os.WriteFile(path, nil, 0o644) != nil {
 			continue // nothing can be created there
 		}
 		created++
 		file, _ := os.Stat(path)
+		// Where the file was created is what the file system lists.
+		appeared := len(files(root)) > len(before)
 		if err != nil {
 			t.Errorf("%s: %v", rel, err)
 		}
-		inside := false
 		for _, r := range rels {
 			fi, serr := os.Stat(filepath.Join(root, filepath.FromSlash(r)))
 			if serr != nil || !os.SameFile(fi, file) {
 				t.Errorf("%s: spelling %s does not reach the file created", rel, r)
 			}
-			inside = true
 		}
-		if !inside && strings.HasPrefix(evalOrSelf(path), evalOrSelf(root)+string(filepath.Separator)) {
+		if appeared && len(rels) == 0 {
 			t.Errorf("%s: the file created is in the repository, with no spelling", rel)
 		}
 	}
@@ -310,9 +311,14 @@ func TestSpellingsReachTheFileWritingCreates(t *testing.T) {
 	}
 }
 
-func evalOrSelf(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return p
+// files lists the regular files under root, following no link.
+func files(root string) []string {
+	var out []string
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
 }

@@ -264,7 +264,7 @@ func bare(err error) error {
 }
 
 // maxLinks is how many symbolic links one path may go through, as Linux
-// allows (filepath.EvalSymlinks allows 255).
+// allows.
 const maxLinks = 40
 
 // resolve returns the absolute path p with its symbolic links resolved, as
@@ -276,13 +276,13 @@ const maxLinks = 40
 // its target, where writing through it creates the file. A .. after a name
 // that is not there names nothing the system could create, and is an
 // error, as is any failure other than a name not being there, such as a
-// loop of links or a directory that cannot be searched.
+// loop of links or a directory that cannot be searched. It is not
+// filepath.EvalSymlinks, which takes .. by the directory reached on
+// Windows too, where the system takes it by name, and fails on a path
+// not there yet.
 func resolve(p string) (string, error) {
 	if dotDotByName {
 		p = filepath.Clean(p)
-	}
-	if r, err := filepath.EvalSymlinks(p); !absent(err) {
-		return r, err
 	}
 	sep := string(filepath.Separator)
 	vol := filepath.VolumeName(p)
