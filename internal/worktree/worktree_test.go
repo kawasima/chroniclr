@@ -369,6 +369,10 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 			{"a change staged, then marked and put back", nil, steps(edit("sub/a", "x\n"), git("add", "sub/a"), marked, edit("sub/a", "a\n")), nil},
 			{"not there, then put back as HEAD has it", steps(marked, remove("sub/a")), edit("sub/a", "a\n"), []string{"sub/a"}},
 			{"not there, and left so", steps(marked, remove("sub/a")), nothing, nil},
+			{"its directory replaced by a file", marked, func(t *testing.T, top string) {
+				os.RemoveAll(at(top, "sub"))
+				put(t, at(top, "sub"), "a file\n")
+			}, []string{"sub", "sub/a", "sub/b"}},
 			{"the mark taken off", marked, git("update-index", strings.Replace(mark, "--", "--no-", 1), "sub/a"), nil},
 		} {
 			if mark == "" && c.name == "the mark taken off" {
@@ -740,6 +744,16 @@ func TestSubmodulesAreSeenWhenClean(t *testing.T) {
 	// is seen, whatever Git records for the path and when.
 	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
 	step("checked out once more", "mod/other", "mod/sub/a", "mod/sub/b")
+	// Review of PR #19: what Git records of a path and what is there are
+	// apart; a submodule marked and replaced by a file is both changes.
+	run(t, top, "update-index", "--assume-unchanged", "mod")
+	os.RemoveAll(filepath.Join(top, "mod"))
+	put(t, filepath.Join(top, "mod"), "a file\n")
+	step("marked, then replaced by a file", "mod", "mod/")
+	os.Remove(filepath.Join(top, "mod"))
+	run(t, top, "update-index", "--no-assume-unchanged", "mod")
+	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
+	step("checked out after that", "mod", "mod/other", "mod/sub/a", "mod/sub/b")
 	os.RemoveAll(filepath.Join(top, "mod"))
 	put(t, filepath.Join(top, "mod"), "a file\n")
 	step("replaced by a file", "mod", "mod/")
