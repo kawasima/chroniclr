@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -247,11 +248,15 @@ func (h *handler) namedFiles() ([]string, error) {
 
 // watchedRoots returns the corpus roots a Bash command may touch, as far as
 // can be told before it runs: the working directory's and those of the
-// files it names.
-func (h *handler) watchedRoots(named []string) []string {
+// files it names; and why any other root could not be found.
+func (h *handler) watchedRoots(named []string) ([]string, error) {
 	var roots []string
+	var errs []error
 	add := func(dir string) {
-		if r, err := findRoot(dir); err == nil && !slices.Contains(roots, r) {
+		r, err := findRoot(dir)
+		if err != nil {
+			errs = append(errs, notFound(err))
+		} else if !slices.Contains(roots, r) {
 			roots = append(roots, r)
 		}
 	}
@@ -259,20 +264,25 @@ func (h *handler) watchedRoots(named []string) []string {
 	for _, p := range named {
 		add(filepath.Dir(p))
 	}
-	return roots
+	return roots, errors.Join(errs...)
 }
 
-// namedTargets returns the files of named that are inside a corpus.
-func (h *handler) namedTargets(named []string) []fileTarget {
+// namedTargets returns the files of named that are inside a corpus, and why
+// any other could not be checked.
+func (h *handler) namedTargets(named []string) ([]fileTarget, error) {
 	var out []fileTarget
+	var errs []error
 	for _, path := range named {
 		root, err := findRoot(filepath.Dir(path))
 		if err != nil {
+			errs = append(errs, notFound(err))
 			continue
 		}
-		if t, ok := newTarget(h.corpus(root), h.input.Cwd, path); ok && !t.inCorpusDir() {
+		t, ok, err := newTarget(h.corpus(root), h.input.Cwd, path)
+		errs = append(errs, err)
+		if ok && !t.inCorpusDir() {
 			out = append(out, t)
 		}
 	}
-	return out
+	return out, errors.Join(errs...)
 }

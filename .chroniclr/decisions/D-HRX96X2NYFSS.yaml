@@ -1,0 +1,129 @@
+id: D-HRX96X2NYFSS
+question: Q-62SAMZ9FHN43
+statement: A path's stored spelling is read from the directories below the repository root, an entry spelled as written or else the one entry that is the same file (os.SameFile), with a path spelled outside the root meeting it at the ancestor that is the same directory; Canonical takes the stored path of a directory in one call where the platform gives it (F_GETPATH on macOS) and lists the directories elsewhere; MatchScope compares patterns and paths in Unicode NFC, with golang.org/x/text; and a stored name that cannot be found, in a directory that cannot be listed or among hard links, is an error the hooks tell as a check they could not make.
+rationale: 'Whether names differ only in case or normalization is a property of a file system, a mount or a directory, not of an operating system, so only the directory knows the stored name; folding case in Go would confuse two files on a file system that tells them apart. Normalization is a separate question: the stored name is still NFD where a pattern is NFC, and paths reported by Git never go through RelPaths, so NFC is applied where every path meets a pattern. Listing every directory from the top cost tens of milliseconds per call in a temporary directory of 82,000 entries and made the hook tests nineteen times slower, so RelPaths looks only below the root, and Canonical, which resolves links anyway, keeps the one-call answer macOS gives. A spelling that cannot be found could be the one a scope or an exclusion holds, so checking the file under the others would tell the agent it was checked when it was not.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/paths.go
+  - internal/corpus/realpath_*.go
+  - internal/corpus/scope.go
+  - internal/decision/decision.go
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/cli/commands.go
+context: 'Issue #4. A design analysis pasted into the session without an author proposed reading stored names from directory entries, NFC at MatchScope, propagating failures, and removing the per-platform realpath files. The person chose to make golang.org/x/text a direct dependency and to report failures. Removing F_GETPATH entirely was measured and turned out too slow, so it stays for Canonical only.'
+criteria:
+- id: K1
+  text: Two files a file system tells apart are never taken for one
+  priority: must
+- id: K2
+  text: A file reached by a spelling the file system folds is in the scopes of its stored name, on any platform
+  priority: must
+- id: K3
+  text: Every path that reaches a scope, from an edit tool or from Git, is compared the same way
+  priority: must
+- id: K4
+  text: A hook stays within milliseconds wherever the repository is
+  priority: high
+- id: K5
+  text: A check that could not be made is told, not passed
+  priority: high
+options:
+- id: O1
+  text: Stored names from directory entries below the root, F_GETPATH for Canonical on macOS, NFC in MatchScope, failures told
+  chosen: true
+- id: O2
+  text: Add a Linux counterpart of the platform call
+  chosen: false
+  rejectedBecause: Linux has no call that returns a stored name, and the property belongs to the file system, not the OS.
+- id: O3
+  text: Fold case and normalization in Go when comparing names
+  chosen: false
+  rejectedBecause: It takes two files of a case-sensitive file system for one, and Go's folding need not be the file system's.
+- id: O4
+  text: List every directory from the top for every path and for Canonical, with no platform call
+  chosen: false
+  rejectedBecause: 'Measured: a listing of a temporary directory of 82,000 entries takes 40 ms and the hook tests went from 1.4 s to 27 s.'
+- id: O5
+  text: Normalize to NFC in RelPaths
+  chosen: false
+  rejectedBecause: Paths Git reports are matched without RelPaths, and a normalized name must not be used to open a file or key a repository.
+- id: O6
+  text: Leave out a stored spelling that cannot be found and check under the others
+  chosen: false
+  rejectedBecause: An exclusion that only the missing spelling matches would let the file be checked as in scope without saying so.
+arguments:
+- option: O4
+  criterion: K4
+  stance: con
+  text: Every hook paid a listing of each directory above the repository.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: The stored name is the directory's own, on any file system.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: Listing a temporary directory of 82,067 entries took 39.8 ms, and with Canonical listing every directory from the top the claudecode tests took 27 s against 1.4 s before; with F_GETPATH for Canonical and RelPaths looking only below the root they took 1.5 to 2.1 s.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'measurement on macOS in the session for issue #4'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a53b24d
+- id: C2
+  text: TestRelPathsSeeTheStoredCase, TestRelPathsFindTheStoredNameOfANormalizedName, TestRelPathsDoNotGuessAmongHardLinks, TestRelPathsReportADirectoryThatCannotBeListed, TestMatchScopeIsCanonicallyEquivalent, TestAnEditInAnotherCaseIsAnEditOfTheStoredFile and TestAnEditWhoseSpellingCannotBeFoundIsToldUnchecked pass on APFS, none skipped.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/paths_test.go and internal/claudecode/spelling_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a53b24d
+- id: C3
+  text: The person chose to make golang.org/x/text a direct dependency for NFC, and to tell a stored name that cannot be found as a check not made.
+  kind: decision
+  status: unverified
+  provenance:
+    source: 'answers to two questions asked in the session for issue #4'
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+    excerpt: x/text を直接依存にする; 検査不能として通知する
+- id: C4
+  text: An ubuntu-latest GitHub Actions runner can mount an ext4 image with casefold and set +F on a directory, so the casefold job runs the case tests there.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: The casefold job in .github/workflows/ci.yml passes with the tests not skipped.
+consequences:
+  expected:
+  - A path in another case or normalization than stored falls under the stored name's scopes on Linux casefold directories and WSL mounts too.
+  - NFC and NFD names of a pattern and a file match whether the path comes from an edit tool or from Git.
+  acceptedTradeoffs:
+  - A repository under a directory that can be searched but not listed cannot be checked, and every hook there says so.
+  - Canonical on Linux and Windows lists each directory above the repository once per call.
+  - Two files whose names differ only in normalization are in the same scopes.
+  - macOS keeps a platform file, realpath_darwin.go, for Canonical.
+reconsiderWhen:
+- text: The casefold job cannot run on GitHub's runners.
+  claims:
+  - C4
+- text: Hooks become slow in repositories under large directories on Linux or Windows.
+- text: A scope is wanted that tells apart two names differing only in normalization.
+recorded:
+  at: '2026-12-07T03:12:41Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: a53b24d953b09b51918b6b5b79bf35aae6f95ace

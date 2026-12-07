@@ -12,10 +12,12 @@ import (
 // it does not move while the kernel writes to it.
 var pathMax = unix.PathMax
 
-// diskPath returns the path of an existing file as the file system stores
-// it. macOS file systems are usually case-insensitive, so "SRC/a.java" opens
-// the file stored as "src/a.java"; scopes must see the stored name.
-func diskPath(p string) (string, bool) {
+// storedResolved returns the path of an existing directory as the file
+// system stores it, symbolic links resolved, in one call: the kernel keeps
+// the path it opened under. It is what listing each directory above it
+// finds (listings.storedPath), which in a temporary directory of many
+// entries costs tens of milliseconds a call.
+func storedResolved(p string) (string, bool) {
 	f, err := os.Open(p)
 	if err != nil {
 		return "", false

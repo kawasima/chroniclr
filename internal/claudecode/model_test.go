@@ -141,7 +141,7 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 	m.rebase()
 	// The agents work from outside the repository, which they reach with
 	// --root, as a background subagent may in another repository.
-	m.cwd = corpus.Canonical(t.TempDir())
+	m.cwd = canonicalTemp(t)
 	fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	prompt(t, m.cwd)
 	preShell(t, m.cwd, nil, "cat "+filepath.Join(root, "src/util/Strings.java"))

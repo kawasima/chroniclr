@@ -149,7 +149,7 @@ var events = map[string]func(*handler) (*output, error){
 			person, _ := unobserved(n, &s.Work)
 			return told("UserPromptSubmit", nil, n, person)
 		})
-		return tell("UserPromptSubmit", out, releaseNotice()), err
+		return tell("UserPromptSubmit", out, releaseNotice()), errors.Join(err, notFound(rerr))
 	},
 	"Stop": func(h *handler) (*output, error) { return h.update(false, h.beforeStop) },
 	"SubagentStop": func(h *handler) (*output, error) {
@@ -233,13 +233,13 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	}
 	root, err := findRoot(nearestDir(filepath.Dir(path)))
 	if err != nil {
-		return nil, nil
-	}
-	if len(corpus.RelPaths(root, path)) == 0 {
-		return nil, nil
+		return nil, notFound(err)
 	}
 	c := h.corpus(root)
-	t, _ := newTarget(c, h.input.Cwd, path)
+	t, ok, err := newTarget(c, h.input.Cwd, path)
+	if !ok || err != nil {
+		return nil, err
+	}
 	return h.update(true, func(s *session.State) *output {
 		s.Loaded(c.Root, c.Diagnostics)
 		s.Work.Meet(c.Root)
@@ -247,13 +247,18 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	})
 }
 
-// newTarget is the file at path, which is inside the corpus c.
-func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool) {
-	rels := corpus.RelPaths(c.Root, path)
-	if len(rels) == 0 {
-		return fileTarget{}, false
+// newTarget is the file at path in the corpus c, if it is inside the
+// repository. A spelling of it that cannot be found is an error: a scope
+// could hold the file under that spelling, so it cannot be checked.
+func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool, error) {
+	rels, err := corpus.RelPaths(c.Root, path)
+	if err != nil {
+		return fileTarget{}, false, fmt.Errorf("could not tell every spelling of %s: %w", render.PathWord(path), err)
 	}
-	return fileTarget{corpus: c, rels: rels, inv: invocationFor(cwd, c.Root)}, true
+	if len(rels) == 0 {
+		return fileTarget{}, false, nil
+	}
+	return fileTarget{corpus: c, rels: rels, inv: invocationFor(cwd, c.Root)}, true, nil
 }
 
 // invocationFor returns how to run chroniclr on the corpus at root from cwd:
@@ -263,8 +268,13 @@ func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool) {
 func invocationFor(cwd, root string) render.Invocation {
 	r, err := corpus.FindRoot(cwd)
 	// Paths are shown relative to the working directory, in the spelling
-	// roots are kept in (findRoot).
-	return render.NewInvocation(corpus.Canonical(cwd), root, err != nil || !sameDir(r, root))
+	// roots are kept in (findRoot). A working directory without one only
+	// shows paths that could have been relative as absolute.
+	dir, cerr := corpus.Canonical(cwd)
+	if cerr != nil {
+		dir = cwd
+	}
+	return render.NewInvocation(dir, root, err != nil || !sameDir(r, root))
 }
 
 // findRoot finds the corpus above start, spelled canonically: everything
@@ -275,7 +285,20 @@ func findRoot(start string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return corpus.Canonical(root), nil
+	c, err := corpus.Canonical(root)
+	if err != nil {
+		return "", fmt.Errorf("could not tell how the file system spells the repository at %s: %w", render.PathWord(root), err)
+	}
+	return c, nil
+}
+
+// notFound returns err unless it says that no corpus was found, which
+// leaves nothing to check.
+func notFound(err error) error {
+	if errors.Is(err, corpus.ErrNoCorpus) {
+		return nil
+	}
+	return err
 }
 
 func sameDir(a, b string) bool {
@@ -302,8 +325,11 @@ func nearestDir(dir string) string {
 func (h *handler) sessionStart() (*output, error) {
 	session.Prune(sessionsKept)
 	root, err := findRoot(h.input.Cwd)
+	if err = notFound(err); err != nil {
+		return nil, err
+	}
 	var c *corpus.Corpus
-	if err == nil {
+	if root != "" {
 		c = h.corpus(root)
 	}
 	return h.update(c != nil, func(s *session.State) *output {
@@ -797,16 +823,17 @@ func (h *handler) beforeBash() (*output, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots := h.watchedRoots(named)
+	roots, rerr := h.watchedRoots(named)
 	if len(roots) == 0 {
-		return nil, nil
+		return nil, rerr
 	}
-	return h.update(true, func(s *session.State) *output {
+	out, err := h.update(true, func(s *session.State) *output {
 		for _, root := range roots {
 			s.Work.Meet(root)
 		}
 		return nil
 	})
+	return out, errors.Join(err, rerr)
 }
 
 // afterBash runs when a shell command ended, succeeded or not. A command
@@ -827,10 +854,11 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots := h.watchedRoots(named)
-	targets := h.namedTargets(named)
+	// What could be resolved is checked, and what could not is told.
+	roots, rerr := h.watchedRoots(named)
+	targets, terr := h.namedTargets(named)
 	agent := h.input.AgentID
-	return h.update(receipt || len(roots) > 0, func(s *session.State) *output {
+	out, err := h.update(receipt || len(roots) > 0, func(s *session.State) *output {
 		c := h.ctx(s)
 		if receipt {
 			c.Receive(r.DecisionID, r.ContentHash)
@@ -860,6 +888,7 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 		}
 		return told(event, nil, n, person)
 	})
+	return out, errors.Join(err, rerr, terr)
 }
 
 // UnobservedHeading opens the list of working trees where work goes or

@@ -50,10 +50,21 @@ func fixture(t *testing.T) string {
 	return repo(t)
 }
 
+// canonicalTemp returns a new temporary directory in the spelling the hooks
+// keep roots in (findRoot).
+func canonicalTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := corpus.Canonical(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func repo(t *testing.T) string {
 	t.Helper()
 	// The hooks speak of a repository by its canonical path (findRoot).
-	root := corpus.Canonical(t.TempDir())
+	root := canonicalTemp(t)
 	writeFixture(t, root)
 	return root
 }

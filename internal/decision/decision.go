@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Force says how strongly a decision binds later work inside its scope.
@@ -116,6 +117,8 @@ func (d *Decision) Validate() error {
 // named as src/\\[id\\]/page.tsx; any other backslash, as in a path
 // written with Windows separators, is refused.
 func checkPattern(p string) error {
+	// A pattern is matched in NFC (corpus.MatchScope).
+	p = norm.NFC.String(p)
 	if strings.Contains(escaped.ReplaceAllString(p, ""), "\\") || !doublestar.ValidatePattern(p) {
 		return errors.New("is not a valid repository-relative glob")
 	}

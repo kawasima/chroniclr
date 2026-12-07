@@ -44,6 +44,35 @@ jobs:
           CHRONICLR_WORKTREE_RUNS: 300x10
         run: go test -run TestSinceSeesWhatTheFileSystemShows ./internal/worktree
 
+  # Linux file systems usually tell case apart, so on the test job's runner
+  # the tests of names stored in another spelling skip. Here they run in an
+  # ext4 directory that folds case and Unicode normalization, as one with
+  # casefold set does, and a skip fails them.
+  casefold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Mount a directory that folds case
+        run: |
+          img="$RUNNER_TEMP/casefold.img"
+          mnt="$RUNNER_TEMP/casefold"
+          truncate -s 256M "$img"
+          mkfs.ext4 -q -F -O casefold -E encoding=utf8 "$img"
+          mkdir -p "$mnt"
+          sudo mount -o loop "$img" "$mnt"
+          sudo mkdir "$mnt/tmp"
+          sudo chattr +F "$mnt/tmp"
+          sudo chown "$(id -u):$(id -g)" "$mnt/tmp"
+          echo "TMPDIR=$mnt/tmp" >> "$GITHUB_ENV"
+          echo "GOTMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Test there
+        env:
+          CHRONICLR_CASEFOLD: 1
+        run: go test ./internal/corpus ./internal/claudecode ./internal/cli
+
   cross:
     runs-on: ubuntu-latest
     steps:

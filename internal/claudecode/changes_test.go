@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -36,7 +35,7 @@ func gitFixture(t *testing.T) string {
 		git(t, dir, "add", ".")
 		git(t, dir, "commit", "-qm", "init")
 	})
-	root := corpus.Canonical(t.TempDir())
+	root := canonicalTemp(t)
 	if err := os.CopyFS(root, os.DirFS(gitTemplate.dir)); err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +674,7 @@ func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
 // that reads them, once.
 func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
 	t.Parallel()
-	here := corpus.Canonical(t.TempDir())
+	here := canonicalTemp(t)
 	there := gitFixture(t)
 	binding(t, there, render.MaxRequired+2)
 	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))

@@ -124,7 +124,10 @@ func runResolve(env Env, args []string) error {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(env.Dir, p)
 	}
-	rels := corpus.RelPaths(c.Root, p)
+	rels, err := corpus.RelPaths(c.Root, p)
+	if err != nil {
+		return fmt.Errorf("could not tell every spelling of %s, under any of which a scope could hold it: %w", render.Word(*path), err)
+	}
 	if len(rels) == 0 {
 		return fmt.Errorf("%s is outside the repository", *path)
 	}

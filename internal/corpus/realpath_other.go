@@ -2,7 +2,7 @@
 
 package corpus
 
-// diskPath returns the path of an existing file as the file system stores
-// it, where that can differ from the path that opens it. Elsewhere it does
-// not: on Windows filepath.EvalSymlinks already returns the stored case.
-func diskPath(string) (string, bool) { return "", false }
+// storedResolved returns the path of an existing directory as the file
+// system stores it, symbolic links resolved, where the platform gives it in
+// one call. Elsewhere the directories are listed (listings.storedPath).
+func storedResolved(string) (string, bool) { return "", false }
