@@ -311,7 +311,10 @@ func TestRelPathsSeeTheStoredCase(t *testing.T) {
 	os.MkdirAll(filepath.Join(root, "src", "ast"), 0o755)
 	os.WriteFile(filepath.Join(root, "src", "ast", "X.java"), nil, 0o644)
 	other := insensitive(t, root, filepath.Join("SRC", "Ast", "X.java"))
-	for _, p := range []string{other, filepath.Join(root, "SRC", "Ast", "New.java"), strings.ToUpper(root[:3]) + root[3:] + "/src/ast/X.java"} {
+	// The root spelled otherwise meets it at the directory it is: the
+	// directory above the root, which is where the file system folds case
+	// when only part of it does.
+	for _, p := range []string{other, filepath.Join(root, "SRC", "Ast", "New.java"), filepath.Join(filepath.Dir(filepath.Dir(root)), strings.ToUpper(filepath.Base(filepath.Dir(root))), filepath.Base(root), "src", "ast", "X.java")} {
 		rels := relPaths(t, root, p)
 		want := "src/ast/" + filepath.Base(p)
 		if !slices.Contains(rels, want) {
