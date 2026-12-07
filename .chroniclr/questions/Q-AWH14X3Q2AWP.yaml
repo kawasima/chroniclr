@@ -1,0 +1,8 @@
+id: Q-AWH14X3Q2AWP
+text: How does the observation of a working tree tell which of Git's paths are in a corpus below the tree's top?
+background: A corpus need not be at the top of its Git working tree, as in a monorepo with a corpus per module. Git names paths from the top, as its index has them, and the hooks know the corpus by a path of the session's.
+recorded:
+  at: '2026-12-07T07:53:48Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: ff8a49e1f5b5bef6979b115b80db9c1d694a6cc8

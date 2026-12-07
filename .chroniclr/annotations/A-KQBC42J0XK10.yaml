@@ -1,0 +1,15 @@
+id: A-KQBC42J0XK10
+target:
+  decision: D-C6A6VBXSAGSD
+text: 'The path a repository is kept under need not be spelled as Git names the directory: where the file system ignores case, Git''s index can name it in another case than it has. The observation of a corpus below the top does not take Git''s names from this path (see the decision recorded for F12 at ff8a49e).'
+provenance:
+  source: 'review of PR #21 at 8733b48 pasted into the session'
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:ff8a49e
+recorded:
+  at: '2026-12-07T07:53:53Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: ff8a49e1f5b5bef6979b115b80db9c1d694a6cc8

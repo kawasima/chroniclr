@@ -1,0 +1,10 @@
+id: R-TRHF1F8Q1SCJ
+from: Q-AWH14X3Q2AWP
+to: Q-YHHNTG4XG5TP
+relation: narrower
+reason: Which of Git's paths are in a corpus below the top is part of how a working tree is observed.
+recorded:
+  at: '2026-12-07T07:53:53Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: ff8a49e1f5b5bef6979b115b80db9c1d694a6cc8
