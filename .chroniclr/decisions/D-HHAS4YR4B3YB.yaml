@@ -1,0 +1,112 @@
+id: D-HHAS4YR4B3YB
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. What a path holds is decided for each moment Git records apart, never from one of them: a moment (HEAD, the index, the working tree, a commit compared) holds a file at a path when its mode there is a file''s, and a repository is nested at a path while its directory holds .git, looked for wherever any moment has a submodule, HEAD lists one or Git lists a repository it does not track. Every nested repository, clean or not, is recorded and compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, and one that is gone changed every file under its directory, kept as the directory with a trailing slash, which concerns every scope that could hold a file under it. A file replaced by a repository, or the reverse, is both changes. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation.'
+rationale: 'Whether a directory is in a working tree, or is a repository, is a fact of the file system, and Git finds the tree the same way by default. A path can hold a file at one moment and a repository at another, and Git records each moment with a mode of its own, so reading the path''s kind from one of them, the submodule flag of a status entry or the mode in the index, lost one side of every change between a file and a repository, and examined mod/.git under a file. Deciding each moment by its own mode, and the repository by the file system, applies one rule wherever a path''s kind is read: in the status, in a commit''s tree and in the comparison of two commits. A snapshot keeps HEAD and the dirty files because a clean file holds what HEAD holds; a submodule''s entry holds a commit of another repository, not its files, so each nested repository is compared with itself. The files of a repository that is gone cannot be listed afterwards, so its directory stands for them rather than a part of them standing for the whole.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'D-2WX59P6PYKFW found nested repositories from the index and the untracked entries. A further review of PR #19, pasted into the session without an author, showed that a submodule replaced by a staged file, which Git lists as 1 T. S... 160000 100644 100644 mod, was reported only as mod/, so a decision scoped to mod was not told. Trying the other cases with Git found that the same replacement not staged (1 .T S... 160000 160000 100644) failed the observation, and that a file replaced by a repository not staged (1 .T SC.. 100644 100644 160000) lost both the file and the repository.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, in nested repositories too, whatever state Git shows them in
+  priority: must
+- id: K2
+  text: What cannot be observed is a failure, and what cannot be listed is not shown as a complete list
+  priority: must
+- id: K3
+  text: No setting of how Git shows its output changes what is found
+  priority: high
+- id: K4
+  text: An ordinary observation in a repository without submodules costs no more Git processes
+  priority: high
+options:
+- id: O1
+  text: Decide a file at each moment by that moment's mode and a repository by the file system; find repositories wherever any moment has a submodule, HEAD lists one or Git lists an untracked repository; compare each with itself
+  chosen: true
+- id: O2
+  text: Recurse only into the nested repositories git status shows
+  chosen: false
+  rejectedBecause: Git shows a submodule only while it differs from what is recorded, so one clean at both observations was never compared. Chosen in D-MBAWA502B226.
+- id: O3
+  text: Treat a status entry about a submodule as about a repository only, and find submodules where the index's mode is one
+  chosen: false
+  rejectedBecause: An entry is about a file too where another moment holds one, and the index may not hold the submodule the working tree does. Chosen in D-2WX59P6PYKFW.
+- id: O4
+  text: Keep the list of files of every nested repository, so that a removed one can be listed
+  chosen: false
+  rejectedBecause: The session state would grow with every file of every submodule and be written at every hook.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: A submodule committed in, checked out at an earlier commit, taken away, checked out again, removed, replaced by a file staged or not and committed, and a file replaced by a repository staged or not and committed, are each reported as the files and the directory that changed.
+  claims:
+  - C1
+- option: O3
+  criterion: K2
+  stance: con
+  text: With the earlier code, a submodule replaced by a file not staged failed the observation, examining mod/.git under the file.
+  claims:
+  - C2
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A decision scoped under a removed nested repository is told, naming the directory.
+  claims:
+  - C3
+- option: O1
+  criterion: K4
+  stance: con
+  text: Each submodule checked out costs one git status at every observation, and a commit HEAD did not have before costs one ls-tree.
+claims:
+- id: C1
+  text: TestSubmodulesAreSeenWhenClean passes, through the replacements of mod by a file and by a repository.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d51432f
+- id: C2
+  text: 'TestSubmodulesAreSeenWhenClean fails with the code as at git:ce850e8 at the step where mod is replaced by a file: lstat mod/.git: not a directory.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ce850e8
+- id: C3
+  text: TestARemovedNestedRepositoryTellsTheDecisionsUnderIt and TestADirectoryIsInAScopeThatReachesIntoIt pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_test.go and internal/corpus/scope_dir_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d51432f
+consequences:
+  expected:
+  - A session state from an earlier release, whose snapshots hold only the nested repositories Git showed, reports every file of each clean submodule once.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A removed nested repository concerns every decision whose scope could hold a file under it, including some that held none of its files.
+  - A pattern with a brace is taken to reach into any directory.
+  - A nested repository inside an ignored directory is not seen.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Git gains a way to find a working tree other than .git that users rely on.
+supersedes:
+- D-2WX59P6PYKFW
+recorded:
+  at: '2026-12-07T00:18:44Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1b10da90d824216cc389144a4ff7e444f64bbf0a
