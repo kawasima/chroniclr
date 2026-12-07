@@ -58,7 +58,7 @@ const maxFilesNamed = 3
 // and the binding decisions beyond the required reading that known does
 // not hold. Files under .chroniclr/ are not code.
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) corpusChanges {
-	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
+	g := corpusChanges{root: root, inv: h.invocationFor(root), complete: true}
 	c := h.corpus(root)
 	s.Loaded(root, c.Diagnostics)
 	byID := map[string]*unreadChange{}
@@ -253,7 +253,7 @@ func (h *handler) watchedRoots(named []string) ([]string, error) {
 	var roots []string
 	var errs []error
 	add := func(dir string) {
-		r, err := findRoot(dir)
+		r, err := h.findRoot(dir)
 		if err != nil {
 			errs = append(errs, notFound(err))
 		} else if !slices.Contains(roots, r) {
@@ -273,12 +273,12 @@ func (h *handler) namedTargets(named []string) ([]fileTarget, error) {
 	var out []fileTarget
 	var errs []error
 	for _, path := range named {
-		root, err := findRoot(filepath.Dir(path))
+		root, err := h.findRoot(filepath.Dir(path))
 		if err != nil {
 			errs = append(errs, notFound(err))
 			continue
 		}
-		t, ok, err := newTarget(h.corpus(root), h.input.Cwd, path)
+		t, ok, err := h.newTarget(h.corpus(root), path)
 		errs = append(errs, err)
 		if ok && !t.inCorpusDir() {
 			out = append(out, t)

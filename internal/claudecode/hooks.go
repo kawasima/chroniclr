@@ -95,6 +95,29 @@ type handler struct {
 	// corpora are the corpora this hook has loaded, by root: one hook reads
 	// each at most once.
 	corpora map[string]*corpus.Corpus
+	// canonical holds the canonical spelling of each directory this hook
+	// asked for (corpus.Canonical). One event asks it of the same root and
+	// working directory many times, and outside macOS each answer lists
+	// every directory above the one asked for.
+	canonical map[string]canonicalDir
+}
+
+type canonicalDir struct {
+	dir string
+	err error
+}
+
+// canonicalDir returns corpus.Canonical(dir), found once per hook.
+func (h *handler) canonicalDir(dir string) (string, error) {
+	c, ok := h.canonical[dir]
+	if !ok {
+		if h.canonical == nil {
+			h.canonical = map[string]canonicalDir{}
+		}
+		c.dir, c.err = corpus.Canonical(dir)
+		h.canonical[dir] = c
+	}
+	return c.dir, c.err
 }
 
 // corpus returns the corpus at root, loaded once per hook.
@@ -138,7 +161,7 @@ var events = map[string]func(*handler) (*output, error){
 	"UserPromptSubmit": func(h *handler) (*output, error) {
 		// It also arrives when a background subagent reports back: work
 		// not settled stays (session.Work).
-		root, rerr := findRoot(h.input.Cwd)
+		root, rerr := h.findRoot(h.input.Cwd)
 		out, err := h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
 			s.Work.Restart()
@@ -231,12 +254,12 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(h.input.Cwd, path)
 	}
-	root, err := findRoot(nearestDir(filepath.Dir(path)))
+	root, err := h.findRoot(nearestDir(filepath.Dir(path)))
 	if err != nil {
 		return nil, notFound(err)
 	}
 	c := h.corpus(root)
-	t, ok, err := newTarget(c, h.input.Cwd, path)
+	t, ok, err := h.newTarget(c, path)
 	if !ok || err != nil {
 		return nil, err
 	}
@@ -250,7 +273,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 // newTarget is the file at path in the corpus c, if it is inside the
 // repository. A spelling of it that cannot be found is an error: a scope
 // could hold the file under that spelling, so it cannot be checked.
-func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool, error) {
+func (h *handler) newTarget(c *corpus.Corpus, path string) (fileTarget, bool, error) {
 	rels, err := corpus.RelPaths(c.Root, path)
 	if err != nil {
 		return fileTarget{}, false, fmt.Errorf("could not tell every spelling of %s: %w", render.PathWord(path), err)
@@ -258,19 +281,20 @@ func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool, error) {
 	if len(rels) == 0 {
 		return fileTarget{}, false, nil
 	}
-	return fileTarget{corpus: c, rels: rels, inv: invocationFor(cwd, c.Root)}, true, nil
+	return fileTarget{corpus: c, rels: rels, inv: h.invocationFor(c.Root)}, true, nil
 }
 
 // invocationFor returns how to run chroniclr on the corpus at root from cwd:
 // plainly when cwd is inside that repository, else with --root. The hooks
 // find the corpus from the file being edited; the commands they suggest
 // must reach the same one.
-func invocationFor(cwd, root string) render.Invocation {
+func (h *handler) invocationFor(root string) render.Invocation {
+	cwd := h.input.Cwd
 	r, err := corpus.FindRoot(cwd)
 	// Paths are shown relative to the working directory, in the spelling
 	// roots are kept in (findRoot). A working directory without one only
 	// shows paths that could have been relative as absolute.
-	dir, cerr := corpus.Canonical(cwd)
+	dir, cerr := h.canonicalDir(cwd)
 	if cerr != nil {
 		dir = cwd
 	}
@@ -280,12 +304,12 @@ func invocationFor(cwd, root string) render.Invocation {
 // findRoot finds the corpus above start, spelled canonically: everything
 // the hooks keep per corpus is keyed by its root, and two paths to one
 // repository must not make two of it.
-func findRoot(start string) (string, error) {
+func (h *handler) findRoot(start string) (string, error) {
 	root, err := corpus.FindRoot(start)
 	if err != nil {
 		return "", err
 	}
-	c, err := corpus.Canonical(root)
+	c, err := h.canonicalDir(root)
 	if err != nil {
 		return "", fmt.Errorf("could not tell how the file system spells the repository at %s: %w", render.PathWord(root), err)
 	}
@@ -324,7 +348,7 @@ func nearestDir(dir string) string {
 
 func (h *handler) sessionStart() (*output, error) {
 	session.Prune(sessionsKept)
-	root, err := findRoot(h.input.Cwd)
+	root, err := h.findRoot(h.input.Cwd)
 	if err = notFound(err); err != nil {
 		return nil, err
 	}
@@ -342,7 +366,7 @@ func (h *handler) sessionStart() (*output, error) {
 		// What is told is told to the context of the agent that starts.
 		ctx := h.ctx(s)
 		s.Loaded(c.Root, c.Diagnostics)
-		inv := invocationFor(h.input.Cwd, root)
+		inv := h.invocationFor(root)
 		current := 0
 		var repoWide []pendingDecision
 		for _, id := range sortedDecisionIDs(c) {
@@ -559,7 +583,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 	}
 	s.Turn.Prompted = true
 	for _, root := range s.Turn.Roots {
-		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
+		if inv := h.invocationFor(root); inv.Rooted() {
 			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
 		}
 	}
