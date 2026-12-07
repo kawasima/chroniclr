@@ -1,0 +1,15 @@
+id: A-93EVJRQ9X9AQ
+target:
+  decision: D-WNTJT52TCHBF
+text: 'Settling a tree no longer drops everything told about it: when each decision version was last told (session.Told.At) stays, and only the changes it was told for are dropped. It orders what comes first after the tree is settled; dropping it let a tree settled at every end of a turn put its decisions first again (D-F56KQEB3C4FP, TestEveryDecisionIsToldWhileChangesGoOn).'
+provenance:
+  source: code:internal/session/state.go Work.Settle
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d90ca60
+recorded:
+  at: '2026-12-07T23:02:07Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: d90ca601c0949e5d514c1d05b63011f9adf60939

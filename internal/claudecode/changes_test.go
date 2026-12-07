@@ -271,6 +271,54 @@ func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
 	fire(t, cwd, f)
 }
 
+// Issue #6, reviews of PR #22: across hooks, with the working tree
+// observed and the session's state kept between them, a check after a
+// change tells a decision for each change of a file it covers and asks the
+// agent to judge whether it bears on it; a command that changed nothing
+// tells nothing; a decision told is still unread, so the next turn's edit
+// requires it until its summary is read; and once read, it is not told for
+// later changes. An edit asks nothing of the kind.
+func TestAChecksToldDecisionsFollowTheChangesAcrossHooks(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	start(t, root)
+	const node = "src/ast/Node.java"
+	judged := func(out string) bool {
+		return strings.Contains(out, ChangeReadingWhich) && strings.Contains(out, ChangeReadingLeft)
+	}
+	if out := edit(t, root, node).HookSpecificOutput.PermissionDecisionReason; !strings.Contains(out, preferredID) ||
+		strings.Contains(out, ChangeReadingWhich) || strings.Contains(out, ChangeReadingLeft) {
+		t.Fatalf("the edit's refusal:\n%s", out)
+	}
+	for i, step := range []struct {
+		change string
+		told   bool
+	}{{"class A {}\n", true}, {"", false}, {"class B {}\n", true}} {
+		if step.change != "" {
+			write(t, root, node, step.change)
+		}
+		out := shell(t, root, nil, "true", "")
+		if strings.Contains(out, "- "+preferredID) != step.told || step.told && !judged(out) {
+			t.Fatalf("command %d told %s: %v, want %v:\n%s", i, preferredID, !step.told, step.told, out)
+		}
+	}
+	if out := stop(t, root).Reason; !strings.Contains(out, "- "+preferredID) || !judged(out) {
+		t.Fatalf("the end of the turn:\n%s", out)
+	}
+	prompt(t, root)
+	if !denied(edit(t, root, node)) {
+		t.Fatal("a decision told after a change counted as read")
+	}
+	explainAll(t, root, preferredID)
+	if o := edit(t, root, node); denied(o) {
+		t.Fatalf("the edit is still refused once the summary was read: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	}
+	write(t, root, node, "class C {}\n")
+	if out := shell(t, root, nil, "true", ""); strings.Contains(out, "- "+preferredID) {
+		t.Fatalf("a decision read was told for a later change:\n%s", out)
+	}
+}
+
 // Review of PR #10, P1-1: a change observed by one agent's command is still
 // checked against the agent that has not read the decision.
 func TestAChangeObservedByAnotherAgentIsStillCheckedForEach(t *testing.T) {
@@ -501,21 +549,23 @@ func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
 	}
 }
 
-// After a shell change, the agent is told what an edit with the edit tools
-// would tell: binding decisions beyond the required ones, and record files
-// that could not be read.
-func TestAShellChangeTellsWhatAnEditWould(t *testing.T) {
+// After a change, the agent is told of record files that could not be
+// read with the decisions, since a decision may cover the change without
+// being listed.
+func TestACheckAfterAChangeTellsRecordFilesThatCannotBeRead(t *testing.T) {
 	t.Parallel()
-	root := gitFixture(t)
-	ids := binding(t, root, render.MaxRequired+2)
-	start(t, root)
-	// Broken after the session was told of the records' problems.
+	root := fixture(t)
 	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
-	write(t, root, "src/hot/A.java", "x")
-	ctx := shell(t, root, nil, "gen", "")
-	for _, want := range []string{ids[render.MaxRequired], "beyond the 8", "could not read 1 decision or withdrawal file"} {
-		if !strings.Contains(ctx, want) {
-			t.Fatalf("missing %q:\n%s", want, ctx)
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+		root: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+	}}}
+	s.Context.Decisions = map[string]session.Seen{}
+	n := &notice{limit: HookBudget}
+	h := &handler{input: &Input{Cwd: root}}
+	h.checkChanges(s, n, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}, nil)
+	for _, want := range []string{"- " + preferredID, "could not read 1 decision or withdrawal file"} {
+		if !strings.Contains(n.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, n.String())
 		}
 	}
 }
@@ -647,6 +697,7 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
+	write(t, root, "src/ast/Node.java", "x")
 	session.Update(sessionID(t), false, func(s *session.State) error {
 		for i := range HookBudget / 64 { // their lines alone exceed the budget
 			s.Turn.Roots = append(s.Turn.Roots, fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i))
@@ -654,10 +705,19 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 		s.Turn.Edited = true
 		return nil
 	})
+	// Review of PR #22, fourth round: where records belong is told at
+	// every end of a turn, so it goes after the decisions and does not keep
+	// the changes from being told and settled.
 	o := stop(t, root)
-	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") {
+	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") || !strings.Contains(o.Reason, preferredID) {
 		t.Fatalf("len %d:\n%.400s", len(o.Reason), o.Reason)
 	}
+	session.Update(sessionID(t), false, func(s *session.State) error {
+		if changed := s.Work.Changed(s.Root(root)); len(changed) != 0 {
+			t.Errorf("not settled: %v", changed)
+		}
+		return nil
+	})
 }
 
 // On Windows commands may run through the PowerShell tool.
@@ -671,23 +731,27 @@ func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
 	}
 }
 
-// Review of PR #10, third round: decisions beyond the required ones that
-// cover changes in another corpus are told with that corpus and the command
-// that reads them, once.
-func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
+// Review of PR #10, third round: decisions that cover changes in another
+// corpus are told with that corpus and the command that reads them, once.
+func TestDecisionsCoveringChangesInAnotherCorpusAreToldWithIt(t *testing.T) {
 	t.Parallel()
-	here := canonicalTemp(t)
-	there := gitFixture(t)
-	binding(t, there, render.MaxRequired+2)
-	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
-	write(t, there, "src/hot/A.java", "x")
-	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+render.PathWord(there)+")") ||
-		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), "for the ones that bear on it")+" and read them.") {
-		t.Fatalf("not told with its corpus:\n%s", ctx)
+	here, there := canonicalTemp(t), fixture(t)
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+		there: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+	}}}
+	s.Context.Decisions = map[string]session.Seen{}
+	h := &handler{input: &Input{Cwd: here}}
+	check := func() string {
+		n := &notice{limit: HookBudget}
+		h.checkChanges(s, n, map[string]bool{there: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: ShellChangeHeading, howToRead: "and check."}, nil)
+		return n.String()
 	}
-	if ctx := shell(t, here, nil, "ls", ""); ctx != "" {
-		t.Fatalf("told again:\n%s", ctx)
+	if out := check(); !strings.Contains(out, ShellChangeHeading+" (decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(out, "- "+preferredID) ||
+		!strings.Contains(out, "Run "+explainCommand(rooted(here, there), ChangeReadingWhich)) {
+		t.Fatalf("not told with its corpus:\n%s", out)
+	}
+	if out := check(); out != "" {
+		t.Fatalf("told again:\n%s", out)
 	}
 }
 
@@ -710,14 +774,15 @@ func TestASubagentStartTellsOnlyItsOwnContext(t *testing.T) {
 
 // Review of PR #10, fourth round: a check settles a tree only when all it
 // found reached the agent, binding decisions beyond the required ones
-// included, and a check done again goes on from what has not reached it.
+// included, and a check done again goes on from what has not reached it,
+// telling nothing twice.
 // Shell commands and the end of a turn check alike (checkChanges).
 func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	t.Parallel()
 	root := fixture(t)
 	ids := binding(t, root, render.MaxRequired+2)
 	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
-		root: {Met: true, Changed: map[string]bool{"src/hot/A.java": true}},
+		root: {Met: true, Changed: map[string]uint64{"src/hot/A.java": 1}},
 	}}}
 	s.Context.Decisions = map[string]session.Seen{}
 	h := &handler{input: &Input{Cwd: root}}
@@ -725,30 +790,29 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	observed := map[string]bool{root: true}
 	check := func(limit int) (string, []string) {
 		n := &notice{limit: limit}
-		done := h.checkChanges(s, n, observed, a)
+		done := h.checkChanges(s, n, observed, a, nil)
 		return n.String(), done
 	}
 	// With little room, each check tells what fits of what has not reached
 	// the agent, and settles only once all of it has.
 	told := map[string]int{}
-	for checks := 0; len(told) < render.MaxRequired; checks++ {
-		out, done := check(250)
-		ids := section(out, "Heading")
-		if checks == render.MaxRequired || len(ids) == 0 || len(done) != 0 {
+	for checks := 0; len(told) < len(ids); checks++ {
+		out, done := check(250 + len(ChangeReadingWhich+ChangeReadingLeft))
+		listed := section(out, "Heading")
+		if checks == len(ids) || len(listed) == 0 || len(done) != 0 && len(told)+len(listed) < len(ids) {
 			t.Fatalf("no progress, or settled with decisions untold (%v):\n%s", done, out)
 		}
-		for _, id := range ids {
+		for _, id := range listed {
 			told[id]++
 		}
 	}
-	for _, id := range ids[:render.MaxRequired] {
+	for _, id := range ids {
 		if told[id] != 1 {
 			t.Fatalf("%s told %d times: %v", id, told[id], told)
 		}
 	}
-	last, done := check(HookBudget)
-	if !strings.Contains(last, "2 binding decision(s) beyond") || len(done) != 1 {
-		t.Fatalf("did not go on to what lies beyond (%v):\n%s", done, last)
+	if last, done := check(HookBudget); last != "" || len(done) != 1 {
+		t.Fatalf("told again, or not settled once all was told (%v):\n%s", done, last)
 	}
 }
 
@@ -840,10 +904,6 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 		{"a record cannot be read", func(t *testing.T, root string) {
 			os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
 		}, false},
-		{"decisions not reaching the agent", func(t *testing.T, root string) {
-			binding(t, root, 1)
-			fillNotice(t)
-		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -876,7 +936,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 			}
 			return nil
 		})
-		fillNotice(t)
+		fillNotice(t, root)
 		stop(t, root)
 		session.Update(sessionID(t), false, func(s *session.State) error {
 			if s.Work.Unobserved()[s.Root(root)] == "" {
@@ -887,13 +947,18 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 	})
 }
 
-// fillNotice gives the session trees elsewhere that could not be observed,
-// which the end of a turn tells first and whose lines fill its notice.
-func fillNotice(t *testing.T) {
+// fillNotice gives the session trees beside root with only a gap, named
+// before it, which the end of a turn tells first and whose lines fill half
+// of its notice, so that root's gap is not told.
+func fillNotice(t *testing.T, root string) {
 	t.Helper()
 	session.Update(sessionID(t), false, func(s *session.State) error {
-		for i := range HookBudget / 64 {
-			s.Work.Trees[fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i)] = &session.Tree{Met: true, Gap: "a gap"}
+		for i := range HookBudget / 32 {
+			dir := filepath.Join(filepath.Dir(s.Root(root)), fmt.Sprintf("000-a-repository-with-a-rather-long-name-%03d", i))
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.Work.Trees[dir] = &session.Tree{Met: true, Gap: "a gap"}
 		}
 		return nil
 	})

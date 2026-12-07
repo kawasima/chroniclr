@@ -1,0 +1,15 @@
+id: A-Z14VKPVXEA7J
+target:
+  decision: D-QVCVFA8QGY37
+text: The list of unobserved trees now takes at most half of what is left of a notice, naming the trees it does not show (claudecode.unobserved). It comes back at every check until its trees are settled, which takes their decisions told in full; taking the whole notice, a long reason could keep them from settling for good (D-JP586V5BNGJT, TestTheUnobservedTreesLeaveRoomForTheDecisions).
+provenance:
+  source: code:internal/claudecode/hooks.go unobserved
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:34ebf9c
+recorded:
+  at: '2026-12-07T23:11:46Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: 34ebf9cde7ecc48b05eea086968413333e450750

@@ -553,8 +553,8 @@ const StopChecklist = `Before you finish, check whether this turn produced desig
 - Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.
 If none applies, say so in one line and stop. Do not invent a decision to satisfy this check.`
 
-// StopChangeHeading heads the changes not settled that fall under required
-// reading nobody working on them has read.
+// StopChangeHeading heads the changes not settled that fall under binding
+// decisions nobody working on them has read.
 const StopChangeHeading = "Chroniclr: files observed to change fall under decisions that nobody working on them has read"
 
 // beforeStop asks once per turn, and only after code was edited, whether
@@ -595,7 +595,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 		read:      s.ExplainedByAnyone,
 		heading:   StopChangeHeading,
 		howToRead: "and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
-	}) {
+	}, nil) {
 		// Settling drops a gap in what was observed, which must have been
 		// told first.
 		if _, gap := s.Work.Unobserved()[root]; !gap || reached[root] {
@@ -608,6 +608,9 @@ func (h *handler) beforeStop(s *session.State) *output {
 		return told("Stop", nil, n, person)
 	}
 	s.Turn.Prompted = true
+	// Where records of a corpus are written comes after the decisions: it is
+	// told at every end of a turn that edited code, and the changes it would
+	// otherwise take the room of stay until told (checkChanges).
 	for _, root := range s.Turn.Roots {
 		if inv := h.invocationFor(root); inv.Rooted() {
 			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
@@ -829,10 +832,15 @@ func requiredReading(ds []pendingDecision, limit int) (required, beyond []pendin
 	return required, beyond
 }
 
-// tellBeyond lists the binding decisions beyond the required ones that
-// cover what, which the agent did not know of, and returns how many reached
-// it. They never stop an edit. all lists them; without it, as when they
-// cover several files, those not shown are named.
+// tellBeyond lists, before an edit, the binding decisions beyond the
+// required ones that cover what, which the agent did not know of, and
+// returns how many reached it. They never stop an edit. all lists them.
+//
+// It asks for the ones that bear on the edit, yet what the agent knows is
+// kept per context, not per edit: a decision told before one edit is not
+// told again before a later edit it may bear on. That is a known limit
+// (issue #6); checks after a change keep what they told per change
+// (checkChanges).
 func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what string, inv render.Invocation, all string) int {
 	heading := fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit:", len(ds), render.MaxRequired, what)
 	shown, reached := n.list(heading, lines(ds), ids(ds), all, "Run "+explainCommand(inv, "for the ones that bear on it")+" and read them.")
@@ -852,7 +860,7 @@ func ids(ds []pendingDecision) []string {
 var shellTools = map[string]bool{"Bash": true, "PowerShell": true}
 
 // ShellChangeHeading opens the notice after a shell command, when files
-// observed to change fall under required reading the agent has not read.
+// observed to change fall under binding decisions the agent has not read.
 // The hooks observe the working tree, not the command, so the notice does
 // not say who made the change.
 const ShellChangeHeading = "Chroniclr: files observed to change in the working tree fall under decisions you have not read in the current context"
@@ -900,27 +908,30 @@ func (h *handler) afterBash(succeeded bool) *output {
 		observed := s.Work.ObserveAll()
 		n := newNotice()
 		person, _ := unobserved(n, &s.Work)
+		// The files the command names are told as when read.
+		named := func() {
+			hinted := map[string]bool{}
+			for _, p := range keyed(s, slices.Concat(places...)) {
+				target := h.target(p)
+				if len(target.rels) == 0 || target.inCorpusDir() {
+					continue
+				}
+				hint := ""
+				if !hinted[p.Root] {
+					hint = explainHint(target.inv)
+				}
+				if meetFile(n, s, c, target, hint) {
+					hinted[p.Root] = true
+				}
+			}
+		}
 		h.checkChanges(s, n, observed, audience{
 			told:      agent,
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
 			heading:   ShellChangeHeading,
 			howToRead: "and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
-		})
-		hinted := map[string]bool{}
-		for _, p := range keyed(s, slices.Concat(places...)) {
-			target := h.target(p)
-			if len(target.rels) == 0 || target.inCorpusDir() {
-				continue
-			}
-			hint := ""
-			if !hinted[p.Root] {
-				hint = explainHint(target.inv)
-			}
-			if meetFile(n, s, c, target, hint) {
-				hinted[p.Root] = true
-			}
-		}
+		}, named)
 		return told(event, nil, n, person)
 	})
 }
@@ -934,23 +945,59 @@ const UnobservedHeading = "Chroniclr could not observe all the work in these wor
 // than with the edit tools is not checked against their decisions, and
 // work going on unchecked must not go on unnoticed. It returns the text
 // it added, for the person too, and the roots it reached.
+//
+// The list comes back at every check until the trees are settled, which
+// takes their decisions told in full, so it takes at most half of what is
+// left of n: a reason of any length, or many trees, then never leaves the
+// decisions without room, and the trees it does not show are named. Of a
+// list cut short, the trees with only a gap go first: an end of a turn that
+// told one settles it and it leaves the list, while a tree that cannot be
+// observed now stays however often it is told, and before them would keep
+// them from being told for as long as it fails. When not one tree fits,
+// how many there are is told, and none is reached.
 func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
 	why := w.Unobserved()
-	var roots, lines, names []string
+	var roots []string
 	for _, root := range w.Roots() {
 		if why[root] != "" {
 			roots = append(roots, root)
-			lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), plain.OneLine(why[root])))
-			names = append(names, render.PathWord(root))
 		}
 	}
-	before := n.b.Len()
-	_, k := n.list(UnobservedHeading, lines, names, "", "")
-	reached := map[string]bool{}
-	for _, root := range roots[:k] {
-		reached[root] = true
+	slices.SortStableFunc(roots, func(a, b string) int {
+		return b2i(w.Failing(a)) - b2i(w.Failing(b))
+	})
+	var lines, names []string
+	for _, root := range roots {
+		lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), plain.OneLine(why[root])))
+		names = append(names, render.PathWord(root))
 	}
-	return strings.TrimSpace(n.b.String()[before:]), reached
+	reached := map[string]bool{}
+	half := &notice{limit: (n.limit - n.b.Len()) / 2}
+	if _, k := half.list(UnobservedHeading, lines, names, "", ""); k > 0 && n.add(half.String()) {
+		for _, root := range roots[:k] {
+			reached[root] = true
+		}
+		return strings.TrimSpace(half.String()), reached
+	}
+	if len(roots) == 0 {
+		return "", reached
+	}
+	short := fmt.Sprintf(UnobservedUnnamed, len(roots))
+	if !n.add(short) {
+		return "", reached
+	}
+	return short, reached
+}
+
+// UnobservedUnnamed says how many working trees went unobserved when not
+// one of their names fits.
+const UnobservedUnnamed = "Chroniclr could not observe all the work in %d working tree(s), whose names did not fit in this notice, so files changed there other than with the edit tools are not all checked against their decisions; tell the person you work for."
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // appendProblems tells the agent about errors in a corpus it has not been

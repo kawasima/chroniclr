@@ -1,0 +1,15 @@
+id: A-7FCYB1MBRFS2
+target:
+  decision: D-JP586V5BNGJT
+text: 'Choosing by what a delivery does now orders the list of unobserved trees too: a tree with only a gap, which an end of a turn that told it settles, goes before one that cannot be observed now, which stays however often it is told; by path, trees failing for good kept the others from being told. When not one tree''s name fits in half of the notice, how many trees went unobserved is told and none is reached, so none is settled; before, nothing was told (review of PR #22, fifth round, pasted into the session without an author). TestTheUnobservedTreesLeaveRoomForTheDecisions holds both.'
+provenance:
+  source: code:internal/claudecode/hooks.go unobserved
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d866c79
+recorded:
+  at: '2026-12-07T23:27:45Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: d866c793fc7262c92b36280265a301ae18ce69b4

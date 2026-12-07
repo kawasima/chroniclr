@@ -221,21 +221,21 @@ func TestReadingOneVersionKeepsAnother(t *testing.T) {
 // only for that tree: settling one tree keeps what concerns another.
 func TestSettlingATreeDropsOnlyWhatConcernsIt(t *testing.T) {
 	s := &State{Work: Work{Trees: map[string]*Tree{
-		"a": {Met: true, Changed: map[string]bool{"x": true}},
-		"b": {Met: true, Changed: map[string]bool{"y": true}},
+		"a": {Met: true, Changed: map[string]uint64{"x": 1}},
+		"b": {Met: true, Changed: map[string]uint64{"y": 1}},
 	}}}
 	s.Agent("sub").Receive("D-1", "h")
-	s.Work.TellOf("a", "", "D-2", "h")
-	s.Work.TellOf("b", "", "D-2", "h")
+	s.Work.TellOf("a", "", "D-2", "h", []string{"x"})
+	s.Work.TellOf("b", "", "D-2", "h", []string{"y"})
 	s.EndAgent("sub")
 	if !s.ExplainedByAnyone("a", "D-1", "h") {
 		t.Fatal("what an ended agent read before settling did not count")
 	}
 	s.Work.Settle("a")
-	if s.ExplainedByAnyone("a", "D-1", "h") || s.Work.ToldOf("a", "", "D-2", "h") || len(s.Work.Changed("a")) != 0 {
+	if s.ExplainedByAnyone("a", "D-1", "h") || s.Work.ToldOf("a", "", "D-2", "h", "x") || len(s.Work.Changed("a")) != 0 {
 		t.Fatal("what concerned the settled tree still counts")
 	}
-	if !s.ExplainedByAnyone("b", "D-1", "h") || !s.Work.ToldOf("b", "", "D-2", "h") || len(s.Work.Changed("b")) != 1 {
+	if !s.ExplainedByAnyone("b", "D-1", "h") || !s.Work.ToldOf("b", "", "D-2", "h", "y") || len(s.Work.Changed("b")) != 1 {
 		t.Fatal("settling one tree dropped what concerns another")
 	}
 }
@@ -266,7 +266,7 @@ func TestANewTurnKeepsEveryTree(t *testing.T) {
 	if tree := w.Trees[clean]; tree == nil || !tree.Met {
 		t.Fatal("a tree without changes stopped being watched")
 	}
-	w.Trees["kept"] = &Tree{Changed: map[string]bool{"x": true}} // as left by a failed record
+	w.Trees["kept"] = &Tree{Changed: map[string]uint64{"x": 1}} // as left by a failed record
 	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
 		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
 	}

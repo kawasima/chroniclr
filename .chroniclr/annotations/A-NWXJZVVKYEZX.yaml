@@ -1,0 +1,15 @@
+id: A-NWXJZVVKYEZX
+target:
+  decision: D-QVCVFA8QGY37
+text: Of the unobserved trees, those with only a gap are now told first and those that cannot be observed now after them, and when not one name fits, how many trees went unobserved is told without reaching any, so a gap is never settled untold and unobserved work is never left untold (D-JP586V5BNGJT, A-7FCYB1MBRFS2).
+provenance:
+  source: code:internal/claudecode/hooks.go unobserved
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d866c79
+recorded:
+  at: '2026-12-07T23:27:51Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: d866c793fc7262c92b36280265a301ae18ce69b4
