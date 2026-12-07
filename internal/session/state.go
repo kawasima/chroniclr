@@ -147,6 +147,17 @@ type Tree struct {
 	Told map[string]map[string]Hashes `json:"told,omitempty"`
 }
 
+// gap adds why to the reasons part of the work went unobserved: each is a
+// fact until the changes are settled, and a later one does not undo it.
+func (t *Tree) gap(why string) {
+	switch {
+	case t.Gap == "":
+		t.Gap = why
+	case !strings.Contains(t.Gap, why):
+		t.Gap += "; " + why
+	}
+}
+
 // EndOfTurn is the key in Tree.Told of what the end of a turn told the
 // main agent. It is kept apart from what the main agent was told after its
 // commands: the end of a turn names what nobody read, even if the agent
@@ -191,12 +202,19 @@ func (w *Work) Meet(root string) {
 		w.Trees[root] = tree
 	}
 	snap, err := worktree.Take(root, tree.Last)
-	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
+	_, incomplete := errors.AsType[*worktree.Incomplete](err)
+	if err != nil && !errors.Is(err, worktree.ErrNotGit) && !incomplete {
 		tree.Failed = err.Error()
 		return
 	}
 	if tree.Failed != "" {
-		tree.Gap = tree.Failed
+		tree.gap(tree.Failed)
+	}
+	// A record that may not hold all of the tree is a record still: what
+	// changes from what it holds is found, and what it may not hold is a
+	// gap in what is observed.
+	if incomplete {
+		tree.gap(err.Error())
 	}
 	tree.Met, tree.Last, tree.Failed = true, snap, ""
 }
@@ -222,7 +240,11 @@ func (w *Work) Observe(root string) error {
 		return nil
 	}
 	changed, now, err := worktree.Since(root, tree.Last)
-	if err != nil {
+	// What an observation found holds even when it could not find all:
+	// the changes are kept, and what it could not see is a gap.
+	if _, incomplete := errors.AsType[*worktree.Incomplete](err); incomplete {
+		tree.gap(err.Error())
+	} else if err != nil {
 		tree.Failed = err.Error()
 		return err
 	}
@@ -363,7 +385,10 @@ func (s *State) Root(dir string) string {
 	}
 	slices.Sort(known)
 	for _, k := range slices.Compact(known) {
-		if corpus.SameDir(k, dir) {
+		// A key whose path now goes through a link, put in place of the
+		// directory or of one on the way, no longer leads to the directory
+		// it was made for, and is not where any path leads.
+		if r, err := corpus.Resolve(k); err == nil && r == k && corpus.SameDir(k, dir) {
 			return k
 		}
 	}

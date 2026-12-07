@@ -89,6 +89,26 @@ type Snapshot struct {
 	// inside caches, for each nested repository, which paths are in it
 	// (under).
 	inside map[string]func(string) (string, bool)
+	// unseen says why part of the directory observed, here or in a nested
+	// repository, may hold what the snapshot does not (Incomplete).
+	unseen []string
+}
+
+// Incomplete is the error of an observation that holds what Git could
+// tell but maybe not all of the directory observed: what it holds is
+// known, and what it does not hold is not known to be absent.
+type Incomplete struct{ Why []string }
+
+func (e *Incomplete) Error() string {
+	return "part of the working tree could not be read, so changes there may not be found: " + strings.Join(e.Why, "; ")
+}
+
+// result returns s with the error that says what it may not hold.
+func (s *Snapshot) result() error {
+	if len(s.unseen) == 0 {
+		return nil
+	}
+	return &Incomplete{Why: s.unseen}
 }
 
 // File identifies what a file held when a snapshot was taken. Two Files
@@ -115,7 +135,11 @@ func Take(dir string, prev *Snapshot) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	return take(top, prefix, prev)
+	s, err := take(top, prefix, prev)
+	if err != nil {
+		return nil, err
+	}
+	return s, s.result()
 }
 
 // locate returns the working tree dir is in, found as Git finds it by
@@ -125,8 +149,8 @@ func Take(dir string, prev *Snapshot) (*Snapshot, error) {
 // its directory, and dir may be spelled otherwise. dir has its symbolic
 // links resolved, so its parents are the directories above it.
 func locate(dir string) (top, prefix string, err error) {
-	// The tree is found up from where dir leads, never up the names dir is
-	// spelled with (corpus.Workdir).
+	// The tree is found up from the directory itself, its path with links
+	// resolved, which goes up alike on every system.
 	var wd string
 	if !filepath.IsAbs(dir) {
 		if wd, err = os.Getwd(); err != nil {
@@ -136,7 +160,7 @@ func locate(dir string) (top, prefix string, err error) {
 			return "", "", err
 		}
 	}
-	abs, err := corpus.Workdir(corpus.Abs(wd, dir))
+	abs, err := corpus.Resolve(corpus.Abs(wd, dir))
 	if err != nil {
 		return "", "", err
 	}
@@ -169,6 +193,15 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	if before == nil {
 		return nil, nil, fmt.Errorf("no snapshot to compare with")
 	}
+	// dir is a directory with its links resolved, as the session keeps
+	// it: a link now on its path, put in place of it or of a directory on
+	// the way, leads into another, whose files are not changes of this
+	// one. A directory renamed or made again at the path is not told.
+	if abs, err := filepath.Abs(dir); err != nil {
+		return nil, nil, err
+	} else if r, err := corpus.Resolve(abs); err != nil || r != abs {
+		return nil, nil, fmt.Errorf("the directory observed, %s, is no longer there: its path leads elsewhere or nowhere", render.Word(abs))
+	}
 	top, prefix, err := locate(dir)
 	if err != nil {
 		return nil, nil, err
@@ -177,11 +210,11 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// Paths of two trees are not paths of one: the directory found to be
-	// the tree's top may have changed, as when its .git was removed and
-	// the tree above is found instead.
-	if !corpus.SameDir(now.Top, before.Top) {
-		return []string{"./"}, now, nil
+	// Paths of two trees are not paths of one: the tree's top may be found
+	// elsewhere, as when a nested repository's .git was removed and the
+	// tree above holds the directory. Both are paths with links resolved.
+	if now.Top != before.Top {
+		return []string{"./"}, now, now.result()
 	}
 	changed, err := now.since(before)
 	if err != nil {
@@ -189,7 +222,7 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	}
 	// The tree itself stands for every file in it, under prefix too.
 	if changed[""] {
-		return []string{"./"}, now, nil
+		return []string{"./"}, now, now.result()
 	}
 	// Git can name one file twice, as its index does and as the directory
 	// does, where its core.ignorecase, which folds ASCII only, does not
@@ -205,7 +238,7 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out), now, nil
+	return slices.Compact(out), now, now.result()
 }
 
 // under returns a function giving the part of rel, a path Git names in
@@ -410,8 +443,37 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	}
 	// Git lists what it could read and says on stderr what it could not,
 	// such as a directory it may not open; the files there are not known.
-	if warning != "" {
-		return nil, fmt.Errorf("git status could not read all of the working tree: %s", warning)
+	// What it listed holds all the same. Git is asked about the whole
+	// tree, so what it could not read may be outside the directory
+	// observed, or on the way to it, which hides what is below: Git is
+	// asked again about the directory alone, which it reaches by its path,
+	// reading what it needs above it, and what it finds is added. What it
+	// could not read then is in the directory. Files the index names there
+	// that Git does not match with prefix, as when it rewrites prefix by its
+	// settings, that status leaves out: Git says which it matches (asked),
+	// and the others are read below.
+	var asked map[string]bool
+	switch {
+	case warning == "":
+	case prefix == "":
+		s.unseen = append(s.unseen, "git status: "+warning)
+	default:
+		more, again, err := gitWarned(top, nil, nil, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none", "--", prefix)
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(out, 0), more...)
+		if again != "" {
+			s.unseen = append(s.unseen, "git status: "+again)
+		}
+		listed, err := git(top, "ls-files", "-z", "--", prefix)
+		if err != nil {
+			return nil, err
+		}
+		asked = map[string]bool{}
+		for _, rel := range strings.Split(string(listed), "\x00") {
+			asked[rel] = true
+		}
 	}
 	// unseen holds the paths to look at, true for those Git names nothing
 	// under, which are submodules: what is in a submodule's directory is not
@@ -488,6 +550,16 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 			continue
 		}
 		s.tracked[rel] = true
+		if asked != nil && !asked[rel] {
+			// The status asked about prefix left it out: whether Git could
+			// read it is found here.
+			if err := s.readable(rel); err != nil {
+				if pe, ok := errors.AsType[*fs.PathError](err); ok {
+					err = pe.Err
+				}
+				s.unseen = append(s.unseen, fmt.Sprintf("%s: %v", render.Word(rel), err))
+			}
+		}
 		f := strings.Fields(meta)
 		if f[1] == gitlink || f[0] == "S" || strings.ToUpper(f[0]) != f[0] {
 			name(rel, f[1] == gitlink)
@@ -536,6 +608,9 @@ func (s *Snapshot) look(rel string, prev *Snapshot, gitlinked bool) error {
 		if err != nil {
 			return nestedErr(rel, err)
 		}
+		for _, why := range n.unseen {
+			s.unseen = append(s.unseen, nestedErr(rel, errors.New(why)).Error())
+		}
 		if s.Nested == nil {
 			s.Nested = map[string]*Snapshot{}
 		}
@@ -557,6 +632,26 @@ func (s *Snapshot) look(rel string, prev *Snapshot, gitlinked bool) error {
 		}
 	}
 	return nil
+}
+
+// readable reports why Git might not have read the file at rel, a path of
+// the tree, or nil: what is there can be examined, following no link, and
+// a file opened.
+func (s *Snapshot) readable(rel string) error {
+	fi, err := s.stat(rel)
+	switch {
+	case absent(err):
+		return nil
+	case err != nil:
+		return err
+	case !fi.Mode().IsRegular():
+		return nil
+	}
+	f, err := os.Open(filepath.Join(s.Top, filepath.FromSlash(rel)))
+	if err == nil {
+		f.Close()
+	}
+	return err
 }
 
 // holds reports whether rel is a file of the tree, which Git says: one
@@ -709,10 +804,6 @@ func (s *Snapshot) isDirty(rel string) bool {
 var ownIndex = []string{"-c", "core.ignoreStat=false", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
 	"-c", "core.untrackedCache=false", "-c", "index.sparse=false"}
 
-// maxPathArgs bounds the bytes of paths named on one command line, well
-// under the shortest limit, Windows' 32,767 characters.
-const maxPathArgs = 16 << 10
-
 // differFrom returns those of rels, relative to Top, whose file in the
 // working tree differs from what the commit from holds, as Git compares
 // them: with its filters, modes and symbolic links, so a difference those
@@ -729,13 +820,10 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	// The files from holds, by path, as ls-tree lists them.
 	held := map[string]string{}
 	if from != "" {
-		// Only the files compared are listed, unless naming them would make
-		// the command line too long for some systems.
-		args := []string{"ls-tree", "-r", "-z", "--full-tree", from}
-		if n := len(strings.Join(rels, " ")); n < maxPathArgs {
-			args = append(append(args, "--"), rels...)
-		}
-		out, err := git(s.Top, args...)
+		// The whole commit is listed: Git matches a pathspec to its names
+		// as a string after rewriting it by its settings, so a file named
+		// in the commit otherwise than here would be left out (take).
+		out, err := git(s.Top, "ls-tree", "-r", "-z", "--full-tree", from)
 		if err != nil {
 			return nil, err
 		}

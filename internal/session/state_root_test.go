@@ -76,4 +76,11 @@ func TestRootOutlivesTheLinkItWasMetThrough(t *testing.T) {
 	if got := s.Root(a); got != a {
 		t.Errorf("Root(%s) = %s", a, got)
 	}
+	// A link put in place of the directory a key was made for leads
+	// elsewhere, and the key is not that directory's.
+	os.Rename(a, filepath.Join(dir, "repo-old"))
+	os.Symlink(b, a)
+	if got := s.Root(b); got != b {
+		t.Errorf("after %s was replaced by a link to %s, Root(%s) = %s", a, b, b, got)
+	}
 }

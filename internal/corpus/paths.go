@@ -281,18 +281,22 @@ func Path(dir, p string) (string, error) {
 	return forms[0], nil
 }
 
-// Workdir returns the directory the absolute path dir leads to, as the
-// system takes it, with its symbolic links resolved. A working directory
-// is taken in this way, since the system resolves a relative path from
-// where the working directory is, not from how it was spelled, and every
-// path worked out from it, joined, made relative or walked up, is then
-// worked out on names that are directories. Where dir cannot be resolved,
-// where it is is not known, which is an error, naming no path, and dir is
-// returned as given.
+// Workdir returns the absolute path dir as the system goes on from it, to
+// a relative path or up by ..: on Linux and macOS, which take .. after
+// the directory reached, where it leads, with its symbolic links
+// resolved; on Windows, which takes .. by the name before it, its names,
+// cleaned. A working directory is taken in this way, so that every path
+// worked out from it, joined, made relative or walked up, is worked out
+// as the system would. Where dir cannot be resolved, where it is is not
+// known, which is an error, naming no path, and dir is returned as given.
+// The directory itself, as a repository is kept by, is Resolve's.
 func Workdir(dir string) (string, error) {
 	resolved, _, _, err := walk(dir)
-	if err != nil {
+	switch {
+	case err != nil:
 		return dir, bare(err)
+	case dotDotByName:
+		return filepath.Clean(dir), nil
 	}
 	return resolved, nil
 }

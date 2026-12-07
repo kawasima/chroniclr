@@ -1,9 +1,11 @@
 package worktree
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -140,35 +142,41 @@ func unique(names []string) []string {
 }
 
 // Where the directory watched is gone, which files Git names are in it is
-// not known: the observation fails rather than find nothing changed. A
-// link put at its path leads to where the directory went, which is
-// observed: the path is the session's, resolved as the system does, and
-// the files Git still names at the old path are gone from there.
+// not known, and where a link is put in its place, or in place of the
+// tree's top above it, its path leads into another directory, whose files
+// are not changes of the one watched: either way the observation fails
+// rather than find nothing changed, or another directory's changes. This
+// holds for a directory below the top and for the top itself.
 func TestSinceFailsWhereTheDirectoryIsGone(t *testing.T) {
 	t.Parallel()
-	for _, then := range []string{"removed", "linked"} {
-		t.Run(then, func(t *testing.T) {
-			t.Parallel()
-			top := repo(t)
-			sub := filepath.Join(top, "sub")
-			before, err := Take(sub, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			os.Rename(sub, filepath.Join(top, "moved"))
-			if then == "linked" {
-				if err := os.Symlink("moved", sub); err != nil {
-					t.Skip(err)
+	for _, at := range []string{"sub", ""} {
+		for _, then := range []string{"removed", "linked"} {
+			t.Run(fmt.Sprintf("%q %s", at, then), func(t *testing.T) {
+				t.Parallel()
+				parent, _ := filepath.EvalSymlinks(t.TempDir())
+				top := filepath.Join(parent, "top")
+				if err := os.CopyFS(top, os.DirFS(repo(t))); err != nil {
+					t.Fatal(err)
 				}
-			}
-			changed, _, err := Since(sub, before)
-			switch {
-			case then == "removed" && err == nil:
-				t.Errorf("got %q and no error", changed)
-			case then == "linked" && (err != nil || !slices.Equal(changed, []string{"a", "b"})):
-				t.Errorf("got %q, %v, want a and b", changed, err)
-			}
-		})
+				dir := filepath.Join(top, at)
+				before, err := Take(dir, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The top is replaced when it is the directory watched,
+				// and the directory below it otherwise.
+				moved := filepath.Join(parent, "moved")
+				os.Rename(dir, moved)
+				if then == "linked" {
+					if err := os.Symlink(moved, dir); err != nil {
+						t.Skip(err)
+					}
+				}
+				if changed, _, err := Since(dir, before); err == nil {
+					t.Errorf("got %q and no error", changed)
+				}
+			})
+		}
 	}
 }
 
@@ -191,5 +199,165 @@ func TestSinceComparesOnlySnapshotsOfOneTree(t *testing.T) {
 	put(t, filepath.Join(n, "sub", "a"), "dirty again\n")
 	if changed, _ := since(t, n, before); !slices.Equal(changed, []string{"./"}) {
 		t.Errorf("got %q, want the whole tree", changed)
+	}
+}
+
+// Git is asked about the whole tree, so what it cannot read may be outside
+// the directory watched: then the changes there are all known. What it
+// cannot read inside leaves the observation incomplete, and what it found
+// is reported all the same.
+func TestWhatGitCannotReadElsewhereLeavesTheDirectoryObserved(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	for _, blocked := range []string{"elsewhere", "sub/blocked"} {
+		t.Run(blocked, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			sub := filepath.Join(top, "sub")
+			before, err := Take(sub, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(top, filepath.FromSlash(blocked))
+			put(t, filepath.Join(dir, "new"), "n\n")
+			os.Chmod(dir, 0)
+			t.Cleanup(func() { os.Chmod(dir, 0o755) })
+			put(t, filepath.Join(sub, "a"), "changed\n")
+			changed, _, err := Since(sub, before)
+			_, incomplete := errors.AsType[*Incomplete](err)
+			inside := blocked != "elsewhere"
+			if !slices.Contains(changed, "a") || incomplete != inside || (err != nil && !incomplete) {
+				t.Errorf("got %q, %v; want a, incomplete %v", changed, err, inside)
+			}
+		})
+	}
+}
+
+// What Git reads above the directory watched decides what it finds there:
+// a directory on the way it cannot list hides everything below it, so the
+// observation is incomplete, even though the directory itself can be read.
+func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being listed")
+	}
+	top := repo(t)
+	sub := filepath.Join(top, "mid", "sub")
+	put(t, filepath.Join(sub, "a"), "a\n")
+	run(t, top, "add", ".")
+	run(t, top, "commit", "-qm", "mid")
+	before, err := Take(sub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(sub, "new"), "n\n")
+	mid := filepath.Join(top, "mid")
+	os.Chmod(mid, 0o311)
+	t.Cleanup(func() { os.Chmod(mid, 0o755) })
+	changed, _, err := Since(sub, before)
+	if _, incomplete := errors.AsType[*Incomplete](err); !incomplete && !slices.Contains(changed, "new") {
+		t.Errorf("got %q, %v: new missed and told complete", changed, err)
+	}
+}
+
+// A directory renamed only in case is the directory its path still leads
+// to, where the file system ignores case, and is observed as before.
+func TestSinceObservesADirectoryRenamedInCase(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	key := filepath.Join(top, "Sub")
+	if _, err := os.Lstat(key); err != nil {
+		if os.Getenv("CHRONICLR_CASEFOLD") != "" {
+			t.Fatal(err)
+		}
+		t.Skip("the file system tells the two names apart")
+	}
+	before, err := Take(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Rename(filepath.Join(top, "sub"), filepath.Join(top, "tmp"))
+	os.Rename(filepath.Join(top, "tmp"), filepath.Join(top, "SUB"))
+	put(t, filepath.Join(top, "SUB", "a"), "changed\n")
+	if changed, _, err := Since(key, before); err != nil || !slices.Contains(changed, "a") {
+		t.Errorf("got %q, %v, want a", changed, err)
+	}
+}
+
+// What Git ignores in the directory watched is not read, by Git or here,
+// so a directory there that cannot be read leaves the observation
+// complete, whatever else in the tree Git could not read.
+func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	top := repo(t)
+	sub := filepath.Join(top, "sub")
+	put(t, filepath.Join(top, ".gitignore"), "build/\n")
+	before, err := Take(sub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(sub, "build"), filepath.Join(top, "elsewhere")} {
+		put(t, filepath.Join(d, "f"), "f\n")
+		os.Chmod(d, 0)
+		t.Cleanup(func() { os.Chmod(d, 0o755) })
+	}
+	put(t, filepath.Join(sub, "a"), "changed\n")
+	if changed, _, err := Since(sub, before); err != nil || !slices.Equal(changed, []string{"a"}) {
+		t.Errorf("got %q, %v, want a and no gap", changed, err)
+	}
+}
+
+// A file Git cannot read in the directory watched is a gap only where the
+// status asked about the directory could not see it: where the index names
+// it in a form Git does not match with the directory's path, as on macOS,
+// where Git turns the path to NFC and an index name in NFD is left out,
+// whatever form the directory has.
+func TestAFileGitCannotReadIsAGapOnlyWhereGitWasNotAsked(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read")
+	}
+	nfc, nfd := "caf\u00e9", "cafe\u0301"
+	for _, stored := range []string{nfc, nfd} {
+		for _, precompose := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%+q/precompose=%v", stored, precompose), func(t *testing.T) {
+				t.Parallel()
+				top := repo(t)
+				dir := filepath.Join(top, stored)
+				put(t, filepath.Join(dir, "locked"), "l\n")
+				put(t, filepath.Join(dir, "a"), "a\n")
+				run(t, top, "-c", fmt.Sprintf("core.precomposeunicode=%v", precompose), "add", ".")
+				run(t, top, "commit", "-qm", "dir")
+				indexed := stored
+				if runtime.GOOS == "darwin" && precompose {
+					indexed = nfc
+				}
+				before, err := Take(dir, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				elsewhere := filepath.Join(top, "elsewhere")
+				put(t, filepath.Join(elsewhere, "f"), "f\n")
+				os.Chmod(elsewhere, 0)
+				t.Cleanup(func() { os.Chmod(elsewhere, 0o755) })
+				locked := filepath.Join(dir, "locked")
+				os.Chmod(locked, 0)
+				t.Cleanup(func() { os.Chmod(locked, 0o644) })
+				put(t, filepath.Join(dir, "a"), "changed\n")
+				_, _, err = Since(dir, before)
+				_, incomplete := errors.AsType[*Incomplete](err)
+				if err != nil && !incomplete {
+					t.Fatal(err)
+				}
+				if want := runtime.GOOS == "darwin" && indexed == nfd; incomplete != want {
+					t.Errorf("incomplete %v, want %v: %v", incomplete, want, err)
+				}
+			})
+		}
 	}
 }

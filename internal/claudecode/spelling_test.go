@@ -323,6 +323,12 @@ func TestChangesUnderACorpusBelowTheTopAreSeenInAnyCase(t *testing.T) {
 // system and Git find there, not the one holding the link.
 func TestTheWorkingDirectoryIsWhereItLeads(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		// Windows takes .. by the name before it, so going up from a
+		// working directory follows its names, as
+		// TestTheCorpusOfADirectoryIsFoundWhereItIs holds with the system.
+		t.Skip("Windows goes up a working directory by its names")
+	}
 	a, b := repo(t), repo(t)
 	write(t, b, "src/ast/Node.java", "class Node {}\n")
 	git(t, b, "init", "-q", "--template=")
