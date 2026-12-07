@@ -70,7 +70,10 @@ jobs:
       - name: Test there
         env:
           CHRONICLR_CASEFOLD: 1
-        run: go test ./internal/corpus ./internal/claudecode ./internal/cli
+          # The working tree's observation, its corpus named in another
+          # case or normalization than Git and the session name it.
+          CHRONICLR_WORKTREE_RUNS: 100x10
+        run: go test ./internal/corpus ./internal/claudecode ./internal/cli ./internal/worktree
 
   cross:
     runs-on: ubuntu-latest

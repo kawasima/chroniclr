@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -37,6 +39,13 @@ import (
 //     goes unobserved while an observation fails, and that it went
 //     unobserved after a tree was recorded afresh following a failure,
 //     until an end of a turn that settles the tree.
+//
+// The agents reach the repository by any path that leads to it: as it is,
+// through a link to it or to a directory in it, or in another case where
+// the file system takes the two for one; they work from outside it, in it
+// or through such a link; and a link they went through may later lead to
+// another repository. Every promise holds of the repository whatever path
+// reached it, and the other repository's changes are never its own.
 //
 // Observation itself can fail: Git cannot read a broken index. A tree that
 // could not be recorded is recorded at the next observation that can, and
@@ -98,6 +107,9 @@ type model struct {
 	t        *testing.T
 	root     string            // the repository
 	cwd      string            // where the agents work
+	inside   bool              // whether cwd leads to the repository
+	ways     []string          // paths that lead to root now, as agents write them
+	alias    string            // a link to root, or to another repository later; "" if none
 	content  map[string]string // what each file holds now; "" is absent
 	observed map[string]string // what it held at the last observation
 	changed  map[string]bool   // observed to change and not settled
@@ -139,17 +151,22 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 		t.Fatal(err)
 	}
 	m.rebase()
+	m.ways = waysTo(t, root, &m.alias)
 	// The agents work from outside the repository, which they reach with
-	// --root, as a background subagent may in another repository.
+	// --root, as a background subagent may in another repository, or in it
+	// by any path that leads there.
 	m.cwd = canonicalTemp(t)
+	if r.Intn(2) == 0 {
+		m.cwd, m.inside = m.ways[r.Intn(len(m.ways))], true
+	}
 	fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	prompt(t, m.cwd)
-	preShell(t, m.cwd, nil, "cat "+filepath.Join(root, "src/util/Strings.java"))
+	preShell(t, m.cwd, nil, "cat "+m.spell(r, "src/util/Strings.java"))
 	agents := []string{"", "s1", "s2"}
 	files := append(modelFiles, brokenRecord, unloadable)
 	all, _ := m.coverage(true)
 	ids := sortedKeys(all)
-	var log []string
+	log := []string{"working in " + m.cwd + ", the repository at " + root}
 	defer func() {
 		if t.Failed() {
 			t.Logf("events:\n%s", strings.Join(log, "\n"))
@@ -170,8 +187,19 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			log = append(log, fmt.Sprintf("write %s %q", f, text))
 			m.write(f, text)
 		case k < 5:
-			log = append(log, "shell by "+agentName(agent))
-			m.shell(agent, "")
+			// A command naming a file by a path that leads to it.
+			command := "cat " + m.spell(r, modelFiles[r.Intn(len(modelFiles))])
+			if m.alias != "" && r.Intn(8) == 0 {
+				other := gitFixture(t)
+				os.Remove(m.alias)
+				os.Symlink(other, m.alias)
+				m.ways = slices.DeleteFunc(m.ways, func(w string) bool { return strings.HasPrefix(w, m.alias) })
+				command = "cat " + filepath.Join(m.alias, "src/util/Strings.java")
+				log = append(log, "the link to the repository now leads to another")
+			}
+			log = append(log, "shell by "+agentName(agent)+": "+command)
+			preShell(t, m.cwd, map[string]any{"agent_id": agent}, command)
+			m.shellCommand(agent, "", command)
 		case k < 6:
 			// Mostly a decision that bears on the changes, as agents read.
 			id := ids[r.Intn(len(ids))]
@@ -199,7 +227,8 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			m.stop()
 		case k < 9:
 			log = append(log, "prompt")
-			prompt(t, m.cwd)
+			_, raw := fire(t, m.cwd, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"})
+			m.heard("", raw, false)
 			m.met = !m.gitBroken
 			if m.met {
 				m.rebase()
@@ -219,10 +248,11 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			}
 		default:
 			log = append(log, "compaction of "+agentName(agent))
-			fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "compact", "agent_id": agent})
+			o, _ := fire(t, m.cwd, map[string]any{"hook_event_name": "SessionStart", "source": "compact", "agent_id": agent})
 			delete(m.live, agent)
 			delete(m.toldShell, agent)
 			delete(m.toldBroken, agent)
+			m.heard(agent, o.HookSpecificOutput.AdditionalContext, true)
 			if agent == "" {
 				m.namedAtStop, m.knownMain = map[string]bool{}, map[string]bool{}
 			}
@@ -337,6 +367,20 @@ func (m *model) problems(agent, out string) {
 	}
 }
 
+// heard keeps that agent was told the record broke, by a hook that tells
+// the problems of the corpus the agents work in, at the start of a context
+// or at a prompt, which promises nothing of it. Working in the repository,
+// the start of a context reads its records (loads), and so sees them
+// fixed.
+func (m *model) heard(agent, out string, loads bool) {
+	if loads && m.inside && m.content[brokenRecord] == "" {
+		m.fixSeen = true
+	}
+	if strings.Contains(out, brokenRecord+" could not be read") {
+		m.toldBroken[agent] = m.breaking + 1
+	}
+}
+
 // coverage returns the required decisions covering the changed files, or
 // every file, and the binding ones beyond them.
 func (m *model) coverage(every bool) (required, beyond map[string]bool) {
@@ -399,13 +443,48 @@ func add(m map[string]map[string]bool, k, v string) {
 	m[k][v] = true
 }
 
+// waysTo returns the paths that lead to root: root itself and, where the
+// system has them, a link to it, a link to a directory in it followed by
+// the rest of the path, and root in another case. alias is set to the
+// link to root.
+func waysTo(t *testing.T, root string, alias *string) []string {
+	ways := []string{root}
+	if runtime.GOOS != "windows" { // links need a privilege there
+		links := canonicalTemp(t)
+		*alias = filepath.Join(links, "repo")
+		if os.Symlink(root, *alias) == nil {
+			ways = append(ways, *alias)
+		}
+		if into := filepath.Join(links, "src"); os.Symlink(filepath.Join(root, "src"), into) == nil {
+			ways = append(ways, into+string(filepath.Separator)+"..")
+		}
+	}
+	upper := filepath.Join(strings.ToUpper(filepath.Dir(root)), filepath.Base(root))
+	if a, err := os.Stat(root); err == nil {
+		if b, err := os.Stat(upper); err == nil && os.SameFile(a, b) && upper != root {
+			ways = append(ways, upper)
+		}
+	}
+	return ways
+}
+
+// spell returns a path that leads to rel in the repository, by any way
+// there is.
+func (m *model) spell(r *rand.Rand, rel string) string {
+	return filepath.Join(m.ways[r.Intn(len(m.ways))], rel)
+}
+
 func (m *model) shell(agent, explain string) {
+	m.shellCommand(agent, explain, "chroniclr explain x")
+}
+
+func (m *model) shellCommand(agent, explain, command string) {
 	stdout := ""
 	if explain != "" {
 		stdout = summary(m.t, m.root, explain)
 		add(m.live, agent, explain)
 	}
-	out := shell(m.t, m.cwd, map[string]any{"agent_id": agent}, "chroniclr explain x", stdout)
+	out := shell(m.t, m.cwd, map[string]any{"agent_id": agent}, command, stdout)
 	m.observe()
 	m.unobserved(out)
 	m.problems(agent, out)
@@ -505,7 +584,7 @@ func (m *model) stop() {
 func (m *model) stateChanged() []string {
 	var out []string
 	session.Update(sessionID(m.t), false, func(s *session.State) error {
-		out = s.Work.Changed(m.root)
+		out = s.Work.Changed(s.Root(m.root))
 		return nil
 	})
 	return out
