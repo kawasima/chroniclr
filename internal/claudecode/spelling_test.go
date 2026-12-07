@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -165,35 +166,42 @@ func TestACommandThatCannotBeReadIsStillObserved(t *testing.T) {
 }
 
 // A file reached through a link from one repository into another is in
-// both: an edit requires the reading each asks for, and at most
+// both, whether the link leads to a directory of the other or to its root:
+// an edit requires the reading each asks for, and at most
 // render.MaxRequired summaries in all, so that it can always go ahead.
 func TestAnEditThroughALinkIntoAnotherRepositoryIsCheckedInBoth(t *testing.T) {
 	t.Parallel()
-	a, b := repo(t), repo(t)
-	if err := os.Symlink(filepath.Join(b, "src"), filepath.Join(a, "vendor")); err != nil {
-		t.Skip(err)
-	}
-	var ids []string
-	for i := range render.MaxRequired {
-		id := fmt.Sprintf("D-00000000000%c", 'A'+i)
-		mustCreate(t, a, id, newDecision(id, decision.ForcePreferred, "vendor/**"))
-		ids = append(ids, id)
-	}
-	ids = append(ids, preferredID) // b's, beyond the first eight
-	o := edit(t, a, "vendor/ast/Node.java")
-	reason := o.HookSpecificOutput.PermissionDecisionReason
-	if !denied(o) || !strings.Contains(reason, preferredID) {
-		t.Fatalf("b's decision was not told: %s", reason)
-	}
-	for _, id := range ids[:render.MaxRequired] {
-		explainAll(t, a, id)
-	}
-	if o := edit(t, a, "vendor/ast/Node.java"); denied(o) {
-		t.Errorf("refused after the first %d were read: %s", render.MaxRequired, o.HookSpecificOutput.PermissionDecisionReason)
-	}
-	explainAll(t, b, preferredID)
-	if denied(edit(t, b, "src/ast/Node.java")) {
-		t.Error("b's decision, read, is still required in b")
+	for _, target := range []string{"src", ""} {
+		t.Run("to "+cmp.Or(target, "the root"), func(t *testing.T) {
+			t.Parallel()
+			a, b := repo(t), repo(t)
+			if err := os.Symlink(filepath.Join(b, target), filepath.Join(a, "vendor")); err != nil {
+				t.Skip(err)
+			}
+			path := filepath.ToSlash(filepath.Join("vendor", strings.TrimPrefix("src/ast/Node.java", target+"/")))
+			var ids []string
+			for i := range render.MaxRequired {
+				id := fmt.Sprintf("D-00000000000%c", 'A'+i)
+				mustCreate(t, a, id, newDecision(id, decision.ForcePreferred, "vendor/**"))
+				ids = append(ids, id)
+			}
+			ids = append(ids, preferredID) // b's, beyond the first eight
+			o := edit(t, a, path)
+			reason := o.HookSpecificOutput.PermissionDecisionReason
+			if !denied(o) || !strings.Contains(reason, preferredID) || !strings.Contains(reason, ids[0]) {
+				t.Fatalf("not both repositories' decisions were told: %s", reason)
+			}
+			for _, id := range ids[:render.MaxRequired] {
+				explainAll(t, a, id)
+			}
+			if o := edit(t, a, path); denied(o) {
+				t.Errorf("refused after the first %d were read: %s", render.MaxRequired, o.HookSpecificOutput.PermissionDecisionReason)
+			}
+			explainAll(t, b, preferredID)
+			if denied(edit(t, b, "src/ast/Node.java")) {
+				t.Error("b's decision, read, is still required in b")
+			}
+		})
 	}
 }
 
@@ -263,5 +271,49 @@ func TestEveryFileACommandNamesIsChecked(t *testing.T) {
 	}
 	if !strings.Contains(parser, parserID) || strings.Contains(parser, notParserID) {
 		t.Errorf("Parser.java was not told its decisions: %s", ctx)
+	}
+}
+
+// A corpus below the top of its working tree is watched whatever case it
+// is reached in and whatever case Git's index names its directory in,
+// where the file system ignores case: a change found by a command is told,
+// and so is one in a later turn.
+func TestChangesUnderACorpusBelowTheTopAreSeenInAnyCase(t *testing.T) {
+	t.Parallel()
+	for _, indexed := range []string{"module", "MODULE"} {
+		t.Run(indexed, func(t *testing.T) {
+			t.Parallel()
+			top := canonicalTemp(t)
+			writeFixture(t, filepath.Join(top, indexed))
+			write(t, top, indexed+"/src/ast/Node.java", "class X {}\n")
+			git(t, top, "init", "-q", "--template=")
+			git(t, top, "add", ".")
+			git(t, top, "commit", "-qm", "init")
+			// The directory is module, whatever case the index names it in.
+			os.Rename(filepath.Join(top, indexed), filepath.Join(top, "tmp"))
+			os.Rename(filepath.Join(top, "tmp"), filepath.Join(top, "module"))
+			cwd := filepath.Join(top, "MoDuLe")
+			if _, err := os.Lstat(cwd); err != nil {
+				if os.Getenv("CHRONICLR_CASEFOLD") != "" {
+					t.Fatal(err)
+				}
+				t.Skip("case-sensitive file system")
+			}
+			const laterID, laterQ = "D-0000000000PC", "Q-0000000000Q2"
+			mustCreate(t, cwd, laterQ, &decision.Question{ID: laterQ, Text: "Where do later classes go?", Recorded: rec})
+			later := newDecision(laterID, decision.ForcePreferred, "src/later/**")
+			later.Question = laterQ
+			mustCreate(t, cwd, laterID, later)
+			start(t, cwd)
+			write(t, top, "module/src/ast/Node.java", "class Changed {}\n")
+			if ctx := shell(t, cwd, nil, "true", ""); !strings.Contains(ctx, preferredID) {
+				t.Errorf("the change was not told: %s", ctx)
+			}
+			prompt(t, cwd)
+			write(t, top, "module/src/later/Later.java", "class Later {}\n")
+			if ctx := shell(t, cwd, nil, "true", ""); !strings.Contains(ctx, laterID) {
+				t.Errorf("the change in the next turn was not told: %s", ctx)
+			}
+		})
 	}
 }

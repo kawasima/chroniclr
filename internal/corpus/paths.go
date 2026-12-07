@@ -38,11 +38,12 @@ type Place struct {
 	Rels []string
 }
 
-// Places returns every corpus the file at path is in: the one above the
-// path as written and the one above it with symbolic links resolved, each
-// once, however its root is spelled (SameDir), with all the file's
-// spellings in it. A link from one repository into
-// another puts the file in both, since the scopes of each hold it. What
+// Places returns every corpus the file at path is in: the one holding
+// each symbolic link the path goes through, and the one holding the file,
+// each once, however its root is spelled (SameDir), with all the file's
+// spellings in it (linked). A link from one repository into another, to
+// any directory of it or to its root, puts the file in both, since the
+// scopes of each hold it. What
 // was found is returned with an error for what could not be; an error
 // names no path.
 func (n *Names) Places(path string) ([]Place, error) {
@@ -50,11 +51,11 @@ func (n *Names) Places(path string) ([]Place, error) {
 	if err != nil {
 		return nil, bare(err)
 	}
-	forms, err := linked(abs)
+	forms, homes, err := linked(abs)
 	errs := []error{err}
 	var out []Place
-	for _, f := range forms {
-		root, err := FindRoot(filepath.Dir(f))
+	for _, h := range homes {
+		root, err := FindRoot(h)
 		switch {
 		case errors.Is(err, ErrNoCorpus):
 			continue
@@ -113,7 +114,7 @@ func (n *Names) RelPaths(root, path string) ([]string, error) {
 	if err != nil {
 		return nil, bare(err)
 	}
-	forms, err := linked(abs)
+	forms, _, err := linked(abs)
 	rels, rerr := n.below(root, forms)
 	return rels, errors.Join(err, rerr)
 }
@@ -125,7 +126,7 @@ func (n *Names) below(root string, forms []string) ([]string, error) {
 	if err != nil {
 		return nil, bare(err)
 	}
-	roots, err := linked(absRoot)
+	roots, _, err := linked(absRoot)
 	errs := []error{err}
 	var out []string
 	add := func(rel string) {
@@ -204,31 +205,51 @@ func meet(roots []string, p string) (string, string, error) {
 	}
 }
 
-// linked returns the forms of the absolute path abs, without duplicates:
-// as written, cleaned, and with symbolic links resolved (resolve). Cleaning
-// takes .. by the name before it, which after a symbolic link names
-// another directory than the system reaches, so the written form is one
-// only when it reaches the file: when it has no .., or resolves where abs
-// does. When abs cannot be resolved, the written form if it is one, and
-// why.
-func linked(abs string) ([]string, error) {
-	written := filepath.Clean(abs)
-	plain := !slices.Contains(strings.Split(abs, string(filepath.Separator)), "..")
-	resolved, err := resolve(abs)
+// linked returns the forms of the absolute path abs, without duplicates,
+// and the directories its corpora are found from (FindRoot). The forms are
+// as written, with symbolic links resolved (resolve), and, for each link
+// the path goes through, as it stands at that link: from the directory
+// holding the link, through the link's name and on as written. The
+// directories are, for each link, the one holding it, which a corpus there
+// names it by, and the one holding the file: a corpus is found from a
+// directory reached, never by going up a path through a link, which
+// leads into the link's directory instead.
+//
+// Cleaning takes .. by the name before it, which after a symbolic link
+// names another directory than the system reaches, so a form other than
+// the resolved one is one only when it reaches the file: when it has no
+// .., or once cleaned resolves where abs does. When abs cannot be
+// resolved, the forms that have no .., and why.
+func linked(abs string) (forms, homes []string, err error) {
+	resolved, crossed, err := walk(abs)
+	add := func(form string) {
+		plain := !slices.Contains(strings.Split(form, string(filepath.Separator)), "..")
+		form = filepath.Clean(form)
+		if !plain && err == nil {
+			if r, rerr := resolve(form); rerr != nil || r != resolved {
+				return
+			}
+		}
+		if (plain || err == nil) && !slices.Contains(forms, form) {
+			forms = append(forms, form)
+		}
+	}
+	add(abs)
+	if err == nil {
+		add(resolved)
+	}
+	for _, c := range crossed {
+		add(c.form)
+		homes = append(homes, c.dir)
+	}
 	switch {
-	case err != nil && plain:
-		return []string{written}, bare(err)
-	case err != nil:
-		return nil, bare(err)
-	case written == resolved:
-		return []string{resolved}, nil
-	case plain:
-		return []string{written, resolved}, nil
+	case err == nil:
+		homes = append(homes, filepath.Dir(resolved))
+	case len(crossed) == 0 && len(forms) > 0:
+		// Up to where it failed the path went through no link.
+		homes = append(homes, filepath.Dir(forms[0]))
 	}
-	if r, err := resolve(written); err == nil && r == resolved {
-		return []string{written, resolved}, nil
-	}
-	return []string{resolved}, nil
+	return forms, homes, bare(err)
 }
 
 // Abs returns the path p names from the directory dir as the system
@@ -254,7 +275,7 @@ func Abs(dir, p string) string {
 // its symbolic links resolved (linked). A path taken in from outside goes
 // through it once, and is then joined and cleaned freely.
 func Path(dir, p string) (string, error) {
-	forms, err := linked(Abs(dir, p))
+	forms, _, err := linked(Abs(dir, p))
 	if len(forms) == 0 {
 		return "", err
 	}
@@ -314,12 +335,24 @@ const maxLinks = 40
 // Windows too, where the system takes it by name, and fails on a path
 // not there yet.
 func resolve(p string) (string, error) {
+	r, _, err := walk(p)
+	return r, err
+}
+
+// A crossing is where a path went through a symbolic link: dir, the
+// directory holding the link, and form, the path from there through the
+// link's name and on as it then stood, unresolved.
+type crossing struct{ dir, form string }
+
+// walk is resolve, which also returns where the path went through links.
+func walk(p string) (string, []crossing, error) {
 	if dotDotByName {
 		p = filepath.Clean(p)
 	}
 	sep := string(filepath.Separator)
 	vol := filepath.VolumeName(p)
 	done, rest := vol+sep, strings.Split(p[len(vol):], sep)
+	var crossed []crossing
 	for links := 0; len(rest) > 0; {
 		name := rest[0]
 		rest = rest[1:]
@@ -327,6 +360,11 @@ func resolve(p string) (string, error) {
 		case "", ".":
 			continue
 		case "..":
+			// .. is looked up in the directory reached, which takes leave
+			// to search it, as any other name does.
+			if _, err := os.Stat(done + sep + ".."); err != nil {
+				return "", crossed, err
+			}
 			done = filepath.Dir(done)
 			continue
 		}
@@ -334,26 +372,27 @@ func resolve(p string) (string, error) {
 		fi, err := os.Lstat(at)
 		switch {
 		case absent(err) && slices.Contains(rest, ".."):
-			return "", errPastMissing
+			return "", crossed, errPastMissing
 		case absent(err):
-			return filepath.Join(append([]string{at}, rest...)...), nil
+			return filepath.Join(append([]string{at}, rest...)...), crossed, nil
 		case err != nil:
-			return "", err
+			return "", crossed, err
 		case fi.Mode()&fs.ModeSymlink != 0:
 		case len(rest) > 0 && !fi.IsDir():
 			// Only a directory is gone through: the system refuses the
 			// path, whatever follows, .. included.
-			return "", &fs.PathError{Op: "resolve", Path: at, Err: syscall.ENOTDIR}
+			return "", crossed, &fs.PathError{Op: "resolve", Path: at, Err: syscall.ENOTDIR}
 		default:
 			done = at
 			continue
 		}
 		if links++; links > maxLinks {
-			return "", errTooManyLinks
+			return "", crossed, errTooManyLinks
 		}
+		crossed = append(crossed, crossing{done, strings.Join(append([]string{at}, rest...), sep)})
 		target, err := os.Readlink(at)
 		if err != nil {
-			return "", err
+			return "", crossed, err
 		}
 		if filepath.IsAbs(target) {
 			v := filepath.VolumeName(target)
@@ -367,7 +406,7 @@ func resolve(p string) (string, error) {
 			done, rest = v+sep, strings.Split(q[len(v):], sep)
 		}
 	}
-	return done, nil
+	return done, crossed, nil
 }
 
 var errPastMissing = errors.New("a .. follows a directory that is not there, so the path names nothing that could be created")

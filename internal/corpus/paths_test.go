@@ -213,7 +213,9 @@ func TestNamesAFileSystemTellsApartStayApart(t *testing.T) {
 }
 
 // A path is in every repository it reaches: through a link from one into
-// another it is in both, under its spellings in each. A file not created
+// another, to a directory of it or to its root, it is in both, under its
+// spellings in each; through a link to a directory in no repository, it is
+// in the one holding the link. A file not created
 // yet, under directories not created yet, is in the repository above it; a
 // path through a file, which the system refuses, is in it as written, with
 // an error.
@@ -234,12 +236,20 @@ func TestPlacesAreEveryRepositoryAPathReaches(t *testing.T) {
 	if err := os.Symlink(filepath.Join(b, "src"), filepath.Join(a, "vendor")); err != nil {
 		t.Skip(err)
 	}
+	os.Symlink(b, filepath.Join(a, "whole"))
+	ext, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Symlink(ext, filepath.Join(a, "ext"))
 	cases := []struct {
 		path    string
 		want    []Place
 		refused bool
 	}{
 		{filepath.Join(a, "vendor", "x.go"), []Place{{a, []string{"vendor/x.go"}}, {b, []string{"src/x.go"}}}, false},
+		{filepath.Join(a, "whole", "src", "x.go"), []Place{{a, []string{"whole/src/x.go"}}, {b, []string{"src/x.go"}}}, false},
+		{filepath.Join(a, "ext", "x.go"), []Place{{a, []string{"ext/x.go"}}}, false},
 		{filepath.Join(a, "new", "dir", "x.go"), []Place{{a, []string{"new/dir/x.go"}}}, false},
 		{filepath.Join(a, "file", "x.go"), []Place{{a, []string{"file/x.go"}}}, true},
 		{filepath.Join(t.TempDir(), "x.go"), nil, false},
@@ -345,8 +355,9 @@ func files(root string) []string {
 
 // A path goes only through directories, as the system takes it: a .. after
 // a directory, or a link to one, leaves the directory reached; after a
-// file, a link to one, or a name that is not there, the path names
-// nothing. Windows takes .. by the name before it, and is left out.
+// file, a link to one, a name that is not there, or a directory that
+// cannot be searched, the path names nothing. Windows takes .. by the name
+// before it, and is left out.
 func TestAPathGoesOnlyThroughDirectories(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -360,7 +371,14 @@ func TestAPathGoesOnlyThroughDirectories(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "file"), nil, 0o644)
 	os.Symlink(filepath.Join(root, "dir", "sub"), filepath.Join(root, "dlink"))
 	os.Symlink(filepath.Join(root, "file"), filepath.Join(root, "flink"))
+	os.Mkdir(filepath.Join(root, "blocked"), 0o755)
+	if os.Geteuid() != 0 {
+		// A directory that cannot be searched cannot be left by .. either.
+		os.Chmod(filepath.Join(root, "blocked"), 0)
+		t.Cleanup(func() { os.Chmod(filepath.Join(root, "blocked"), 0o755) })
+	}
 	for p, want := range map[string]string{
+		"blocked/../target": map[bool]string{true: filepath.Join(root, "target")}[os.Geteuid() == 0],
 		"dir/../target":     filepath.Join(root, "target"),
 		"dlink/../target":   filepath.Join(root, "dir", "target"),
 		"file/../target":    "",
