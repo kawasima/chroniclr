@@ -1,0 +1,131 @@
+id: D-Z76TAX98YFJH
+question: Q-3YCSX58H63TK
+statement: 'Shape every string of a record once, where each form of output starts, from a copy of what it shows (render.readable), with package plain: a field the record type tags render:"text" by plain.Text, as lines with control characters other than tab escaped and a backslash before the ASCII punctuation character, or the "." or ")" after up to nine digits, that a line starts with after its spaces and tabs, so that no line of a record opens a block of CommonMark; any other field by plain.Line, on one line with line breaks and control characters escaped. Every step after shaping keeps where lines start: a line that paging splits goes on at the start of the next page after "…", which opens nothing whatever follows it. Text from outside a record that reaches the agent, such as what an error says, is shown by plain too. The tags follow the schemas, held by a test. Every bound on how much is shown is measured on what plain returns, and corpus uses plain to measure it. Nothing is refused on reading.'
+rationale: 'CommonMark decides whether a line opens a block by the first character after its indentation, so a line that starts with none of them opens nothing, and the block Chroniclr put the text in ends where Chroniclr ends it. A backslash before any ASCII punctuation is one rule that CommonMark defines for every such character. Shaping holds only for the line starts it saw, so a step that makes new line starts afterwards, as paging does when it splits a line, must keep them: a marker Chroniclr writes before the rest of the line makes the new line start with something that opens nothing, whatever the rest is, whitespace included, which no escape of the rest could do. The test reads each line for what it can open, by the characters CommonMark names, which are fewer than the writer escapes, compares every form with text of the same shape, and checks paging on its own, so that a string that reaches the output another way, or a step that moves line starts, is found. Bounds are measured on the text as shown, by the same function that shows it. An error can carry Git''s stderr or a file''s name into a hook''s output, which is read like any notice.'
+force: precedent
+scope:
+  include:
+  - internal/plain/**
+  - internal/render/text.go
+  - internal/render/markdown.go
+  - internal/render/challenge.go
+  - internal/render/page.go
+  - internal/decision/*.go
+  - internal/corpus/projection.go
+  - internal/corpus/create.go
+  - internal/claudecode/hooks.go
+  exclude:
+  - '**/*_test.go'
+context: 'D-TK1D7AS8NPJS shaped record text so that no line opens a block. A further review of PR #19, pasted into the session without an author, showed that paginate, run after shaping, split a long line so that a fence inside it started the next page and took in the continuation command, and parsed the page with markdown-it-py. Looking for other steps after shaping found tell putting what an error says into the hook''s output raw. The person asked again for no new dependency, which the review''s suggestion of a CommonMark parser in the tests would add.'
+criteria:
+- id: K1
+  text: No string of a record or from outside opens a block, adds a line or a control character to the output, on any page
+  priority: must
+- id: K2
+  text: A field, a place of output or a step added later is covered without anyone remembering to
+  priority: must
+- id: K3
+  text: Published records stay readable
+  priority: must
+- id: K4
+  text: Every bound on what is shown holds for what is shown
+  priority: must
+- id: K5
+  text: No dependency is added
+  priority: must
+- id: K6
+  text: Records written as people write them are shown as before
+  priority: medium
+options:
+- id: O1
+  text: Escape what a line starts with in record text; start a line continued from the page before with "…"; shape errors told by hooks with plain.Line; check every form and paging line by line
+  chosen: true
+- id: O2
+  text: Escape only lines Markdown reads as headings
+  chosen: false
+  rejectedBecause: Fences, HTML blocks, lists and quotes in a record take in the lines after them. Chosen in D-M9SJ6A8DFM6Y.
+- id: O3
+  text: Shape record text and leave later steps as they were
+  chosen: false
+  rejectedBecause: Paging split a long line, so what was inside it started a line of the next page and opened a block. Chosen in D-TK1D7AS8NPJS.
+- id: O4
+  text: Escape the start of the part of a line that goes on in the next page with plain's rule
+  chosen: false
+  rejectedBecause: A part starting with four spaces or a tab cannot be escaped with a backslash and reads as code, and paging would depend on plain's rule for text that may not be a record's.
+- id: O5
+  text: Parse every page with a CommonMark parser in the tests
+  chosen: false
+  rejectedBecause: It adds a dependency, which the person declined.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Pages of shaped record text with fences, HTML, lists and long runs, split at budgets from 8 to 71 bytes, give back every line, each opening what it opened whole, and every continued part opens nothing; without the marker a part starts with * and opens a list.
+  claims:
+  - C1
+- option: O1
+  criterion: K1
+  stance: pro
+  text: An error with a line break, a heading and terminal escapes is told on one line within maxTold.
+  claims:
+  - C2
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Every form of an explanation and the challenge page open on each line what text of the same shape opens.
+  claims:
+  - C3
+- option: O1
+  criterion: K6
+  stance: con
+  text: A record line that itself starts with … at the start of a page reads like a continued one.
+claims:
+- id: C1
+  text: TestPagingKeepsWhatEachLineOpens passes, and fails with continued set to the empty string, a continued part opening *.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/boundary_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6fcf446
+- id: C2
+  text: TestAnErrorIsToldOnOneLine passes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/release_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6fcf446
+- id: C3
+  text: TestRecordTextIsOnlyText passes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/boundary_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6fcf446
+consequences:
+  expected:
+  - Markdown a person wrote in a record is shown as plain text, with a backslash before each line that starts with punctuation.
+  - A line longer than a page is read across pages with … where it goes on.
+  acceptedTradeoffs:
+  - Inline Markdown in a record may join with Chroniclr's text on the same line or paragraph; it opens no block.
+  - Lookalike characters, such as bidirectional controls, are not escaped.
+  - The rule was checked against a full CommonMark parser once, not in CI.
+  - A record line starting with … at the start of a page cannot be told from a continued one.
+reconsiderWhen:
+- text: Readers of Chroniclr's output read a structure other than CommonMark's, where a line can open a block with a character that is not ASCII punctuation.
+- text: A dependency for a CommonMark parser in the tests becomes acceptable.
+supersedes:
+- D-TK1D7AS8NPJS
+recorded:
+  at: '2026-12-07T00:47:07Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 3e3dd606f615dc688ad1163a7c75f15ef9c60b9c

@@ -1,0 +1,109 @@
+id: D-ZHFESKVENW4J
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. What a path holds is decided for each moment Git records apart, never from one of them: a moment (HEAD, the index, the working tree, a commit compared) holds a file at a path when its mode there is a file''s, and a repository is nested at a path while its directory holds .git, looked for wherever any moment has a submodule or Git lists a repository it does not track. Git''s status settles a file only where Git looks: a file the index marks as assumed unchanged or to be skipped, and every file in a submodule''s directory that is not a repository, are examined by Chroniclr itself, whatever Git says of them. Every nested repository, clean or not, is recorded and compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, and one that is gone changed every file under its directory, kept as the directory with a trailing slash, which concerns every scope that could hold a file under it. A file replaced by a repository, or the reverse, is both changes. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation.'
+rationale: 'Whether a directory is in a working tree, or is a repository, is a fact of the file system, and Git finds the tree the same way by default. A path can hold a file at one moment and a repository at another, and Git records each moment with a mode of its own, so each moment is decided by its own mode. Git''s silence about a file means it is unchanged only where Git looked: Git takes a file marked assumed unchanged or skip-worktree to hold what the index does, and does not look into a submodule''s directory without .git, so a change there is missed by the status alone; listing the index once per observation finds both, and examining those files is what Chroniclr already does for every dirty file. The index''s own submodules replace the list of HEAD''s, since a submodule only HEAD holds shows in the status as removed from the index. Failing the observation instead would repeat at every hook for a state a person may keep on purpose, such as a local file marked skip-worktree. A snapshot keeps HEAD and the dirty files because a clean file holds what HEAD holds; a submodule''s entry holds a commit of another repository, not its files, so each nested repository is compared with itself. The files of a repository that is gone cannot be listed afterwards, so its directory stands for them.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'D-HHAS4YR4B3YB took a submodule not checked out to hold no files. A further review of PR #19, pasted into the session without an author, showed with Git 2.47.3 that after git submodule deinit a file put in the submodule''s directory is not in git status, and suggested failing the observation there. Looking for other paths Git does not look at found, with Git 2.54.0, that a file marked with git update-index --assume-unchanged or --skip-worktree and then changed is not in git status either.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, in nested repositories too, whatever state Git shows them in
+  priority: must
+- id: K2
+  text: What cannot be observed is a failure, and what cannot be listed is not shown as a complete list
+  priority: must
+- id: K3
+  text: No setting of how Git shows its output changes what is found
+  priority: high
+- id: K4
+  text: An ordinary observation costs little next to git status
+  priority: high
+options:
+- id: O1
+  text: Decide a file at each moment by its mode and a repository by the file system; list the index once to find its submodules and the files Git does not look at, and examine those, and the files of a submodule's directory without .git, directly
+  chosen: true
+- id: O2
+  text: Take a submodule not checked out to hold no files, and trust the status for every other file
+  chosen: false
+  rejectedBecause: Git does not look into a submodule's directory without .git, nor at a file marked assumed unchanged or skip-worktree, so changes there went unseen. Chosen in D-HHAS4YR4B3YB.
+- id: O3
+  text: Fail the observation where Git does not look and files are there
+  chosen: false
+  rejectedBecause: It would fail at every hook while a person keeps such a file on purpose, as a local file marked skip-worktree, when examining the files costs a stat each.
+- id: O4
+  text: Keep the list of files of every nested repository, so that a removed one can be listed
+  chosen: false
+  rejectedBecause: The session state would grow with every file of every submodule and be written at every hook.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: A file marked assumed unchanged or skip-worktree and then changed or removed, one marked as it is changed, a skipped file put back changed, a file put in, changed in and removed from a deinitialized submodule's directory, and the files of a submodule whose .git was taken away, are each reported.
+  claims:
+  - C1
+- option: O2
+  criterion: K1
+  stance: con
+  text: With the earlier code, eight of those cases report nothing.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: con
+  text: Every observation runs ls-files besides status, which on a repository of 18,686 files took 13 ms against status's 196 ms.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: TestSinceReportsWhatFilesHoldNotWhatGitSays and TestSubmodulesAreSeenWhenClean pass with the cases of files marked in the index and of a submodule's directory without .git.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3eca568
+- id: C2
+  text: With internal/worktree/worktree.go as at git:3c133c6, seven cases of TestSinceReportsWhatFilesHoldNotWhatGitSays report nothing, and TestSubmodulesAreSeenWhenClean fails at a file put in the deinitialized submodule's directory.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3eca568
+- id: C3
+  text: On a local repository of 18,686 files on an Apple silicon Mac, ten runs of git ls-files -v -z took 13.3 ms each and of the status Chroniclr runs 196 ms each.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - A session state from an earlier release keeps the list of HEAD's submodules it held, which is no longer read.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A removed nested repository concerns every decision whose scope could hold a file under it, including some that held none of its files.
+  - A pattern with a brace is taken to reach into any directory.
+  - A nested repository inside an ignored directory is not seen.
+  - Every file in a submodule's directory without .git is examined at every observation, ignored or not.
+  - Every observation costs one more Git process.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Git gains another way to take a file as unchanged without looking at it.
+supersedes:
+- D-HHAS4YR4B3YB
+recorded:
+  at: '2026-12-07T00:46:43Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 3e3dd606f615dc688ad1163a7c75f15ef9c60b9c

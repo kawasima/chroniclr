@@ -1,0 +1,107 @@
+id: D-4G9V5X16NS2K
+question: Q-BF1KD3V76WNJ
+statement: 'Checking a record, loading the corpus and building any output from it cost time and memory in proportion to what the records hold: a check that a property holds stops at its first counterexample and fails once for each rule and place, as uniqueItems, which keys the items once; and whatever joins one list of a decision to another goes through an index built once, never through a scan of one list for each item of the other.'
+rationale: A rule such as uniqueItems is one statement about a whole list, which one counterexample refutes; listing every equal pair made the failures, and the time, grow with the square of the list. Every hook loads and checks the whole corpus, so one hostile or broken record would cost that at every tool call. Timing records whose every list was long found the same shape in challenge, which went through the arguments and reconsider conditions for each claim and option, and in loading, which went through a decision's annotations for each of its claims. Equality defined by one key also replaces the pairwise comparison, so there is one definition of it.
+force: precedent
+scope:
+  include:
+  - internal/corpus/**
+  - internal/query/**
+  - internal/render/**
+  exclude:
+  - '**/*_test.go'
+context: 'A further review of PR #19, pasted into the session without an author, pointed out that the validator''s uniqueItems reported every equal pair, n(n-1)/2 failures for n equal IDs in supersedes. It also noted that the speed of the validator had been measured on chroniclr version, which checks no record.'
+criteria:
+- id: K1
+  text: A record costs in proportion to what it holds, at every hook that reads it
+  priority: must
+- id: K2
+  text: The validator finds failing what JSON Schema finds failing, at the same places
+  priority: must
+- id: K3
+  text: One definition of equality
+  priority: medium
+options:
+- id: O1
+  text: Stop a check at its first counterexample, key list items once, and index one list of a decision by another once
+  chosen: true
+- id: O2
+  text: Stop uniqueItems at its first equal pair, still comparing pairs
+  chosen: false
+  rejectedBecause: The failures are bounded but a list of distinct items still costs the square of its length.
+- id: O3
+  text: Cap the length of a list in the schema
+  chosen: false
+  rejectedBecause: A cap refused on reading would make published records unreadable, and the cost of the other lookups was not in the schema.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: 20,000 equal IDs in supersedes fail once and 20,000 distinct ones not at all, in milliseconds; comparing pairs took 83 seconds and failed the test.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: The comparison with a complete JSON Schema implementation over records changed at random still agrees.
+  claims:
+  - C2
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Commands that read records take less than before the validator of Chroniclr's own.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: TestAListOfItemsThatMustDifferFailsOnce passes, and with uniqueItems comparing every pair it ran for 83 seconds and failed.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/schema_oracle_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3e3dd60
+- id: C2
+  text: TestRecordsAreCheckedAsJSONSchemaSays passes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/schema_oracle_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3e3dd60
+- id: C3
+  text: On this repository on an Apple silicon Mac, the median of 30 runs of chroniclr validate and of chroniclr explain was 11.6 and 11.9 ms built from git:5d1394a, with a JSON Schema library, and 8.6 ms each built from git:3e3dd60; chroniclr version took 5.3 and 3.5 ms.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: For a decision whose every list holds 4,000, 8,000 and 16,000 items, written as one flow-style line, most of the time of validate goes to parsing YAML, which grows faster than the file; the same record written in block style, as the CLI writes, parses in 100, 203 and 414 ms.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: profiles in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  acceptedTradeoffs:
+  - A list with several repeats names only the first.
+  - A record written by hand in flow style costs more than its size to parse, in the YAML library.
+reconsiderWhen:
+- text: A rule is added whose check relates items to one another in a way no key captures.
+relations:
+- type: refines
+  target: D-0BEQXDADK19W
+recorded:
+  at: '2026-12-07T00:47:28Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 3e3dd606f615dc688ad1163a7c75f15ef9c60b9c
