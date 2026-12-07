@@ -1,0 +1,271 @@
+id: D-F56KQEB3C4FP
+question: Q-HD694AQHYKP1
+statement: 'Keep no progress of checks, and check one way: after each shell command and at the end of a turn, check every change not settled and tell what has not reached the agent told: first what is told once, unreadable record files it was not shown and the notices for files a command names, then in one list every binding decision covering a changed file that it has not read and was not told of for that file''s latest change. Whether a change was told is kept per decision version and per file change: each observation that finds changes numbers them within its tree and each changed file keeps the number of its latest change. The order is kept apart from it: the session numbers its deliveries, each decision version keeps the number of the last delivery that told it, which outlasts the settling of its tree, and a list goes from the decision told longest ago, one never told first, then the required reading, force and ID; the corpus whose list starts with the decision told longest ago goes first. The two differ only in whom they tell, whose reading counts and where what they told is kept: a shell command tells the agent that ran it and counts its context; the end of a turn tells the main agent, counts anyone working on the changes, and keeps what it told apart.'
+rationale: 'A change found after one agent''s command may have been made by another and cannot be traced, so each agent is checked against every change. Deriving the notice from what has not reached the agent leaves one record of delivery, so a check that failed or a notice that did not fit is made good by the next check without any rule of its own. A check asks the agent to judge whether a decision bears on what changed, so whether something was told is about changes, keyed by the change of each file: keyed by decision alone, telling it for an unrelated change kept it from the agent when a related change came, and keyed by when it was told, an older change found only later to fall under the decision would count as told. What comes first when not all fits is another question: which decision has waited longest since it reached the agent. The change numbers cannot answer it, since each tree numbers its own changes and a decision told late of an old change, or of a new file at every check, was still told; a number of the session''s deliveries answers it across trees, and settling a tree does not undo a delivery. It is a fact of what was delivered, set only by a delivery, not a record of progress of the checks. Every check then delivers at least the decision told longest ago of all, which goes to the end of the order, so while the decisions covering the changes stay the same each reaches the agent within as many checks as there are, if each check has room for its first. What is told once leaves room once told; placed after the decisions, which come back with every change, it could be left out at every check. Reading does not depend on the change, so a decision read is not told again. Decisions an edit would require and those beyond the eight are asked the same after a change, so one list and one record keep a decision''s files together. One check with what differs as its argument leaves no rule to copy; the end of a turn keeps what it told apart because it names what nobody read even after a command told the agent.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/changes.go
+  - internal/claudecode/hooks.go
+  - internal/session/state.go
+  - spec/semantics.md
+context: 'D-7HHJ974JTKHH kept what was told per decision. Reviews of PR #22, pasted into the session without an author, found that a decision told for an unrelated change was never told for a related one; that decisions told again for each change took the room of those never told; and, in a third round, that the order chosen then, by the oldest change told, compared change numbers of different trees and kept a decision with a new file at every check first. Each round was answered by fixing the order it found and testing that order. The person working on issue #6 asked to go beyond the instance each time and find the cause before the reviews did. The cause was that the order was tested and the property it is for was not: under a notice that has room for little, every decision reaches the agent while changes go on. Tested over sequences of checks, two more instances of the cause came out that no review had named: settling a tree dropped when its decisions were told, and what is told once came after the decisions that come back with every change.'
+criteria:
+- id: K1
+  text: Every agent is told what bears on changes it may have made, whoever observed them
+  priority: must
+- id: K2
+  text: Nothing is recorded as told that did not reach the agent
+  priority: must
+- id: K3
+  text: What was told is not told again for the same change
+  priority: high
+- id: K4
+  text: Adds little time to each shell command
+  priority: high
+- id: K5
+  text: While changes go on, every decision covering them reaches the agent within a bound, however the files change
+  priority: must
+options:
+- id: O1
+  text: Check all changes not settled each time; keep what was told per decision version and file change, and order by a number of the session's deliveries kept per decision version, with what is told once first
+  chosen: true
+- id: O2
+  text: A cursor per agent and corpus over the observations, moved once a check was complete and told
+  chosen: false
+  rejectedBecause: It is a second record of delivery that must agree with the first; each kind of notice added a condition for moving it, and paths that missed one recorded checks the agent never got.
+- id: O3
+  text: Check the changes since the last observation against the agent whose command observed them
+  chosen: false
+  rejectedBecause: Another agent's command could observe a change first and consume it with its own knowledge, so the agent that made it was never checked.
+- id: O4
+  text: A window per tool call, from its PreToolUse to its PostToolUse, matched by tool_use_id
+  chosen: false
+  rejectedBecause: It needs an observation before every command and the tool_use_id on both events, and still cannot tell concurrent commands apart.
+- id: O5
+  text: Keep two checks, one after shell commands and one at the end of a turn
+  chosen: false
+  rejectedBecause: Each review found a rule one had and the other lacked; a third kind of notice would have to be added twice.
+- id: O6
+  text: Keep what was told per decision version, as before
+  chosen: false
+  rejectedBecause: A decision told for one change was never told for a later one it bore on.
+- id: O7
+  text: Drop everything told about a tree whenever an observation finds a change
+  chosen: false
+  rejectedBecause: It tells again decisions none of whose files changed.
+- id: O8
+  text: Decide whether a change was told by the number of the observation a decision was last told at
+  chosen: false
+  rejectedBecause: An older change whose decisions were found only after a newer change was told would count as told. The delivery number of O1 decides only the order.
+- id: O9
+  text: Keep the decisions beyond the required reading in a list of their own, told once per context
+  chosen: false
+  rejectedBecause: They are asked the same after a change, and a decision required for one file and beyond for another lost the second file.
+- id: O10
+  text: Order by force and ID, with or without decisions never told first
+  chosen: false
+  rejectedBecause: The order does not move when a decision is told, so the same decisions take the room of a list cut short at every check while changes go on.
+- id: O11
+  text: Order by the oldest change a decision was told of
+  chosen: false
+  rejectedBecause: 'Change numbers are counted per tree and name a change, not when it was told: corpora were compared by unrelated counts, a decision told late of an old change came first, and one with a new file at every check stayed first.'
+- id: O12
+  text: Drop when a decision was told when its tree is settled
+  chosen: false
+  rejectedBecause: A tree settled at every end of a turn then put its decisions first again, before those of a tree never told.
+- id: O13
+  text: Tell the decisions before what is told once
+  chosen: false
+  rejectedBecause: The decisions come back with every change, so what follows them could be left out at every check.
+arguments:
+- option: O1
+  criterion: K4
+  stance: con
+  text: Every command loads the corpus and resolves every changed file not settled, not only new ones.
+  claims:
+  - C3
+- option: O1
+  criterion: K3
+  stance: pro
+  text: Tests show a decision is told again only for a file changed since, and once read not at all.
+  claims:
+  - C7
+- option: O1
+  criterion: K5
+  stance: pro
+  text: With room for one decision a check, every decision is told within as many checks as there are, for one file changing, a new file at every check, and trees numbered far apart, at the end of a turn with trees settled too.
+  claims:
+  - C10
+- option: O1
+  criterion: K5
+  stance: con
+  text: The bound holds only while the decisions covering the changes stay the same, each check has room for its first, and nothing forgets the deliveries.
+  claims:
+  - C11
+- option: O6
+  criterion: K1
+  stance: con
+  text: A decision told for an unrelated change was not told for a related one.
+  claims:
+  - C5
+- option: O8
+  criterion: K2
+  stance: con
+  text: An older change resolved later would count as told though it never reached the agent.
+  claims:
+  - C6
+- option: O10
+  criterion: K5
+  stance: con
+  text: Decisions told again for each change kept a list cut short from going on.
+  claims:
+  - C9
+- option: O11
+  criterion: K5
+  stance: con
+  text: A decision with a new file at every check, or in a tree with smaller numbers, kept another from being told.
+  claims:
+  - C12
+- option: O12
+  criterion: K5
+  stance: con
+  text: With trees settled at the end of a turn, the property test fails when settling drops when decisions were told.
+  claims:
+  - C10
+- option: O13
+  criterion: K1
+  stance: con
+  text: With the decisions first, unreadable record files of a corpus listed after another's decisions, and notices for files a command names, came after a list that can fill the notice.
+  claims:
+  - C13
+claims:
+- id: C1
+  text: With one cursor shared by all agents, an agent that read a decision could observe another agent's unread change first, and the agent that made it was not told.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_test.go TestAChangeObservedByAnotherAgentIsStillCheckedForEach
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e4714b6
+- id: C3
+  text: On this repository's corpus of 20 decisions, loading the corpus took about 4 ms, resolving one file about 5 µs and explaining and hashing one decision about 11 µs; hashes are computed once per decision in a check.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: manual benchmark of corpus.Load, query.Resolve and query.Explain
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:38cfc55
+- id: C5
+  text: 'A review of PR #22 pasted into the session without an author found that ToldOf was keyed by decision and hash only, so a decision told after an unrelated change was not told after a related change to the same file.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #22 pasted into a Claude Code session; code:internal/session/state.go'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:2ce497c
+- id: C6
+  text: A check whose resolution of a file was incomplete leaves that file's decisions untold while a newer change can be told, so a number per decision would cover the older change.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/claudecode/changes.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+    revision: git:3104396
+- id: C7
+  text: TestACheckTellsADecisionAgainForEachChangeItCovers and TestWhatWasToldConcernsOneChangeOfOneFile pass, and fail when ToldOf ignores the change number or a decision is recorded as told for only one of its files.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_told_test.go and internal/session/told_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e0cec4d
+- id: C9
+  text: 'A review of PR #22 (second round) pasted into the session without an author found that the decisions told again for each change could keep a list cut short from going on while a file kept changing.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #22 (second round) pasted into a Claude Code session; code:internal/claudecode/changes.go'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:83fcde7
+- id: C10
+  text: TestEveryDecisionIsToldWhileChangesGoOn passes, and fails when the order ignores when a decision was told, when corpora keep their order, when every decision is taken as never told, or when settling a tree drops when its decisions were told.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_told_test.go, mutation runs
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d90ca60
+- id: C11
+  text: Every check has room for the first decision it lists once the unobserved trees and what is told once are told.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    source: code:internal/claudecode/hooks.go unobserved
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+    revision: git:d90ca60
+  verifyBy: Dogfooding notices after shell commands where the list of unobserved trees or what is told once leaves no room for any decision at several checks in a row.
+- id: C12
+  text: 'A review of PR #22 (third round) pasted into the session without an author found that ordering by the oldest change told compared numbers counted per working tree, and let a decision with a new file at every check, or told late of an old change, come first.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #22 (third round) pasted into a Claude Code session; code:internal/claudecode/changes.go'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a57c2ab
+- id: C13
+  text: TestWhatIsToldOnceGoesBeforeWhatComesBack passes, and it and five other hook tests, four of them about files named in a command, fail when the decisions are told before what is told once.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_told_test.go, mutation run
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d90ca60
+consequences:
+  expected:
+  - A check that could not be done in full, or a notice cut short, is made good by later checks, which go on from the decision told longest ago, while changes go on too.
+  - A decision unread comes up again after a change of a file it covers.
+  acceptedTradeoffs:
+  - An agent can be told about changes another agent made.
+  - Each shell command resolves every change not settled, so its cost grows with the changes of the work.
+  - A decision told before an edit as beyond the required ones is told again when the edit's change is observed.
+  - A state of the former form is started over, losing the changes not settled and when decisions were told.
+  - While changes go on, a decision is told within as many checks as there are decisions, not for every change, and only while each check has room for one.
+  - When each decision was told is kept for a tree after it is settled, a few bytes per decision version told.
+reconsiderWhen:
+- text: Hook input tells which tool call or agent changed a file.
+- text: Resolving every change not settled makes shell commands noticeably slower in a large working tree.
+  claims:
+  - C3
+- text: Telling decisions again for each change of a file makes notices after shell commands too long to be read.
+- text: Checks in a row leave no room for any decision.
+  claims:
+  - C11
+supersedes:
+- D-WW1WPQ24AV8M
+recorded:
+  at: '2026-12-07T23:01:59Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: d90ca601c0949e5d514c1d05b63011f9adf60939

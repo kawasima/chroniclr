@@ -1,0 +1,15 @@
+id: A-PTTS35X3NFB4
+target:
+  decision: D-VJ8JYKR4R5H9
+text: 'Its condition for reconsidering was met on PR #22: three reviews in a row found that a list cut short could leave a decision untold while changes went on, each in a sequence of checks that the tables of single orderings passed. The ordering was a rule tested by tables; what it is for, every decision reaching the agent within a bound under a small notice, is a property of sequences of checks and had no test. It now has one: TestEveryDecisionIsToldWhileChangesGoOn, a table of fixed change sequences (one file changing, a new file at every check, trees numbered far apart, each at the end of a turn with settling too) run with room for one decision a check, which found two more instances the reviews had not named. No random sequence or model was added: each case is a sequence written out, and its oracle is that every decision was told.'
+provenance:
+  source: 'code:internal/claudecode/changes_told_test.go; reviews of PR #22 pasted into a Claude Code session'
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d90ca60
+recorded:
+  at: '2026-12-07T23:02:07Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: d90ca601c0949e5d514c1d05b63011f9adf60939
