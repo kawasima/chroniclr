@@ -1,0 +1,50 @@
+id: D-12NA0XVEQANW
+question: Q-F1F6NX1JZBNH
+statement: 'Key everything the hooks keep per repository by its path with symbolic links resolved (corpus.Resolve), and take any other path to that key when the file system says it is the same directory (session.State.Root, by os.SameFile) while the key still resolves to itself, so that no name above a repository has to be read and no link on the way decides later which directory the key leads to. Every key is checked each time the session''s state is read: while it does not resolve to itself or no directory is there, nothing is recorded, observed or checked through it, the tree is told as unobserved, and its changes are kept until it leads there again; a tree that was in Git and no longer is leaves a gap. The working directory, of a hook and of the CLI, is taken in with its links resolved, and on Windows cleaned (corpus.Workdir); every path worked out from it is worked out from there, and one that cannot be resolved is a failure told. The CLI keeps --root as given, taken in through corpus.Path.'
+rationale: A key that leads elsewhere was checked only when trees were compared, so the record at a turn's start, the corpus loaded to check changes and the changes themselves went through it to another directory, and a tree that left Git dropped its record without a word. Checking every key once, where the state is read, covers every use of it.
+force: precedent
+scope:
+  include:
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/session/state.go
+  - internal/cli/cli.go
+context: 'A review of c449baa on PR #21 found that the record at a turn''s start did not check the key and that a tree that left Git lost its record silently. Looking for the same cause found that the changes were checked against the corpus loaded at the key, another repository''s after a link was put in place.'
+options:
+- id: O1
+  text: Check every key when the state is read, and do nothing through one that leads elsewhere
+  chosen: true
+- id: O2
+  text: Check the key in each function that uses it
+  chosen: false
+  rejectedBecause: A use added later can miss it, as the record at a turn's start and the corpus loaded for changes did.
+claims:
+- id: C1
+  text: TestATreeWhoseDirectoryIsGoneIsTold fails on git:3a6653c in its three cases, a link in place of the directory, the directory removed and the tree outside Git, and passes with this design.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/incomplete_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3a6653c
+- id: C2
+  text: TestHooksKeepTheirPromisesOverRandomWork, 200x60, fails 116 runs without the check of keys when the state is read.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: A file system gives one directory two identities, or two directories one, so that os.SameFile errs.
+- text: The CLI keeps state per repository.
+supersedes:
+- D-WH2HTN0GBA24
+recorded:
+  at: '2026-12-07T11:45:54Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 3a6653c7a42fd82e9322815f6eaa5b2b5feb4cdb

@@ -1,0 +1,39 @@
+id: D-JNGY9P1H09PK
+question: Q-E78E1ADY1DKG
+statement: 'Find changes from the Git working tree between observations held by the session''s work, not by a turn or a command: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, else by a hash of its content; a file that cannot be examined is not known: it is compared with nothing, reported as changed when it could be examined at one of two observations only, and the rest of the tree is observed. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
+rationale: A file that cannot be examined says nothing about the other files. Failing the observation for it discarded the changes found elsewhere in the same command, and a file dirty before and unreadable now kept the whole tree unobserved for as long as it stayed so. Keeping it as unknown, compared with nothing, loses only what it holds, and the session tells the tree as partly unobserved.
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+context: 'A review of c449baa on PR #21 found that a file dirty at one observation and unreadable at the next failed the whole observation, so a valid change to another file of the same command was not kept; take, look and nested repositories did the same.'
+options:
+- id: O1
+  text: Keep a file that cannot be examined as unknown, compare it with nothing, and observe the rest
+  chosen: true
+- id: O2
+  text: Fail the observation when a file cannot be examined
+  chosen: false
+  rejectedBecause: It discards every change found elsewhere in the tree for one file it cannot read.
+claims:
+- id: C1
+  text: A review of c449baa reports that a file dirty before and unreadable now makes the observation fail and lose a valid change to another file.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of c449baa (PR #21, "包括的再レビュー") pasted into Claude Code session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
+- text: A supported file system turns out to move no change time on some ordinary writes.
+- text: git status makes each Bash command noticeably slower on a large repository.
+supersedes:
+- D-XHNM45AAP9Q1
+recorded:
+  at: '2026-12-07T11:45:54Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 3a6653c7a42fd82e9322815f6eaa5b2b5feb4cdb
