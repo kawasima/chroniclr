@@ -141,45 +141,6 @@ func unique(names []string) []string {
 	return out
 }
 
-// Where the directory watched is gone, which files Git names are in it is
-// not known, and where a link is put in its place, or in place of the
-// tree's top above it, its path leads into another directory, whose files
-// are not changes of the one watched: either way the observation fails
-// rather than find nothing changed, or another directory's changes. This
-// holds for a directory below the top and for the top itself.
-func TestSinceFailsWhereTheDirectoryIsGone(t *testing.T) {
-	t.Parallel()
-	for _, at := range []string{"sub", ""} {
-		for _, then := range []string{"removed", "linked"} {
-			t.Run(fmt.Sprintf("%q %s", at, then), func(t *testing.T) {
-				t.Parallel()
-				parent, _ := filepath.EvalSymlinks(t.TempDir())
-				top := filepath.Join(parent, "top")
-				if err := os.CopyFS(top, os.DirFS(repo(t))); err != nil {
-					t.Fatal(err)
-				}
-				dir := filepath.Join(top, at)
-				before, err := Take(dir, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// The top is replaced when it is the directory watched,
-				// and the directory below it otherwise.
-				moved := filepath.Join(parent, "moved")
-				os.Rename(dir, moved)
-				if then == "linked" {
-					if err := os.Symlink(moved, dir); err != nil {
-						t.Skip(err)
-					}
-				}
-				if changed, _, err := Since(dir, before); err == nil {
-					t.Errorf("got %q and no error", changed)
-				}
-			})
-		}
-	}
-}
-
 // Two snapshots are compared only when they are of one tree: where the
 // tree's top is found elsewhere, as when a nested repository's .git is
 // removed and the tree above holds the directory, the paths of the two
@@ -312,12 +273,14 @@ func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
 	}
 }
 
-// A file Git cannot read in the directory watched is a gap only where the
-// status asked about the directory could not see it: where the index names
-// it in a form Git does not match with the directory's path, as on macOS,
-// where Git turns the path to NFC and an index name in NFD is left out,
-// whatever form the directory has.
-func TestAFileGitCannotReadIsAGapOnlyWhereGitWasNotAsked(t *testing.T) {
+// A file Git cannot read in the directory watched is no gap, whatever
+// else in the tree Git could not read and in whichever form the index
+// names it: Git takes it for one that differs and says nothing, and its
+// metadata tells whether it changed, as for a file the status asked about
+// the directory leaves out, where the index names it in a form Git does
+// not match with the directory's path, as on macOS, where Git turns the
+// path to NFC and an index name in NFD is left out.
+func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permissions do not keep a file from being read")
@@ -333,10 +296,6 @@ func TestAFileGitCannotReadIsAGapOnlyWhereGitWasNotAsked(t *testing.T) {
 				put(t, filepath.Join(dir, "a"), "a\n")
 				run(t, top, "-c", fmt.Sprintf("core.precomposeunicode=%v", precompose), "add", ".")
 				run(t, top, "commit", "-qm", "dir")
-				indexed := stored
-				if runtime.GOOS == "darwin" && precompose {
-					indexed = nfc
-				}
 				before, err := Take(dir, nil)
 				if err != nil {
 					t.Fatal(err)
@@ -349,13 +308,9 @@ func TestAFileGitCannotReadIsAGapOnlyWhereGitWasNotAsked(t *testing.T) {
 				os.Chmod(locked, 0)
 				t.Cleanup(func() { os.Chmod(locked, 0o644) })
 				put(t, filepath.Join(dir, "a"), "changed\n")
-				_, _, err = Since(dir, before)
-				_, incomplete := errors.AsType[*Incomplete](err)
-				if err != nil && !incomplete {
-					t.Fatal(err)
-				}
-				if want := runtime.GOOS == "darwin" && indexed == nfd; incomplete != want {
-					t.Errorf("incomplete %v, want %v: %v", incomplete, want, err)
+				changed, _, err := Since(dir, before)
+				if err != nil || !slices.Equal(changed, []string{"a", "locked"}) {
+					t.Errorf("got %q, %v, want a and locked, whose mode changed, and no gap", changed, err)
 				}
 			})
 		}

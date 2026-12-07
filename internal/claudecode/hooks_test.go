@@ -106,6 +106,9 @@ func sessionID(t *testing.T) string {
 	return id
 }
 
+// expected holds, per test, which failures of a hook it expects.
+var expected sync.Map // *testing.T → func(error) bool
+
 func fire(t *testing.T, root string, fields map[string]any) (hookOut, string) {
 	t.Helper()
 	in := map[string]any{"session_id": sessionID(t), "cwd": root}
@@ -115,7 +118,9 @@ func fire(t *testing.T, root string, fields map[string]any) (hookOut, string) {
 	raw, _ := json.Marshal(in)
 	var out bytes.Buffer
 	if err := Handle(bytes.NewReader(raw), &out); err != nil {
-		t.Fatal(err)
+		if expects, ok := expected.Load(t); !ok || !expects.(func(error) bool)(err) {
+			t.Fatal(err)
+		}
 	}
 	var o hookOut
 	if out.Len() > 0 {

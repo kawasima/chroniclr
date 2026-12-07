@@ -145,6 +145,37 @@ type Tree struct {
 	// Told holds, per agent ID or EndOfTurn, the decisions it was told
 	// that changes of this tree fall under.
 	Told map[string]map[string]Hashes `json:"told,omitempty"`
+	// lost is whether the tree's key no longer leads to the directory it
+	// was made for (Work.verify), found each time the state is read.
+	lost bool
+}
+
+// stale reports whether key, a path with its links resolved, no longer
+// leads to the directory it was made for: it does not resolve to itself,
+// as when a link is now in place of the directory or of one on the way,
+// or no directory is there.
+func stale(key string) bool {
+	if r, err := corpus.Resolve(key); err != nil || r != key {
+		return true
+	}
+	fi, err := os.Stat(key)
+	return err != nil || !fi.IsDir()
+}
+
+// verify finds, each time the state is read, the trees whose key no longer
+// leads to the directory it was made for. Nothing is recorded, observed or
+// checked at such a key, since what is there is another directory, or
+// none: that is told, an attempt to record or observe the tree there
+// fails, and its changes stay until the key leads to its directory again.
+func (w *Work) verify() {
+	for root, tree := range w.Trees {
+		tree.lost = stale(root)
+	}
+}
+
+// gone says that the tree at root is not where its key leads (verify).
+func gone(root string) string {
+	return fmt.Sprintf("the directory observed, %s, cannot be reached at its path: the path leads elsewhere, nowhere, or through a directory that cannot be read", render.Word(root))
 }
 
 // gap adds why to the reasons part of the work went unobserved: each is a
@@ -188,10 +219,15 @@ func (w *Work) Settle(root string) {
 // recorded in this turn. A directory outside Git is recorded as such, so it
 // is not tried again; any other failure is kept in Failed and tried again
 // the next time. A record taken after a failure leaves a Gap: the work
-// until then was not observed.
+// until then was not observed, as does a tree that was in Git and no
+// longer is.
 func (w *Work) Meet(root string) {
 	tree := w.Trees[root]
-	if tree != nil && tree.Met {
+	switch {
+	case tree != nil && tree.Met:
+		return
+	case tree != nil && tree.lost:
+		tree.Failed = gone(root)
 		return
 	}
 	if tree == nil {
@@ -209,6 +245,9 @@ func (w *Work) Meet(root string) {
 	}
 	if tree.Failed != "" {
 		tree.gap(tree.Failed)
+	}
+	if errors.Is(err, worktree.ErrNotGit) && tree.Last != nil {
+		tree.gap(fmt.Sprintf("%s was in a Git working tree and no longer is", render.Word(root)))
 	}
 	// A record that may not hold all of the tree is a record still: what
 	// changes from what it holds is found, and what it may not hold is a
@@ -236,7 +275,11 @@ func (w *Work) Observe(root string) error {
 	case !tree.Met:
 		w.Meet(root)
 		return ErrNotMet
+	case tree.lost:
+		tree.Failed = gone(root)
+		return errors.New(tree.Failed)
 	case tree.Last == nil:
+		tree.Failed = ""
 		return nil
 	}
 	changed, now, err := worktree.Since(root, tree.Last)
@@ -269,12 +312,16 @@ func (w *Work) ObserveAll() map[string]bool {
 }
 
 // Unobserved returns, per root, why work in its tree went or goes
-// unobserved: the last attempt to record or observe it failed, or a record
-// taken after a failure left a gap not yet settled.
+// unobserved: its key leads elsewhere, the last attempt to record or
+// observe it failed, or a gap was left that is not yet settled.
 func (w *Work) Unobserved() map[string]string {
 	out := map[string]string{}
 	for root, tree := range w.Trees {
-		if why := cmp.Or(tree.Failed, tree.Gap); why != "" {
+		why := cmp.Or(tree.Failed, tree.Gap)
+		if tree.lost {
+			why = gone(root)
+		}
+		if why != "" {
 			out[root] = why
 		}
 	}
@@ -291,11 +338,12 @@ func (w *Work) Roots() []string {
 	return roots
 }
 
-// Changed returns the changes of the tree at root, relative to the corpus
-// root, sorted.
+// Changed returns the changes of the tree at root to check, relative to
+// the corpus root, sorted: none while its key leads to another directory,
+// whose corpus is not the one they fall under (verify).
 func (w *Work) Changed(root string) []string {
 	var out []string
-	if tree := w.Trees[root]; tree != nil {
+	if tree := w.Trees[root]; tree != nil && !tree.lost {
 		for rel := range tree.Changed {
 			out = append(out, rel)
 		}
@@ -388,7 +436,7 @@ func (s *State) Root(dir string) string {
 		// A key whose path now goes through a link, put in place of the
 		// directory or of one on the way, no longer leads to the directory
 		// it was made for, and is not where any path leads.
-		if r, err := corpus.Resolve(k); err == nil && r == k && corpus.SameDir(k, dir) {
+		if !stale(k) && corpus.SameDir(k, dir) {
 			return k
 		}
 	}
@@ -652,6 +700,7 @@ func Update(sessionID string, create bool, fn func(*State) error) error {
 	if err != nil && !lost {
 		return err
 	}
+	s.Work.verify()
 	if err := fn(s); err != nil {
 		return err
 	}

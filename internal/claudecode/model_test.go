@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"fmt"
+	"maps"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -126,6 +127,15 @@ type model struct {
 	// recorded.
 	gitBroken, met bool
 	index          []byte
+	// What happens to the tree between hooks: a directory of it made
+	// unreadable (locked), now and at the last observation (baseLocked); a
+	// link to another directory put in place of the repository (lost); its
+	// .git moved away (noGit), and the tree met outside Git since
+	// (untracked).
+	locked, baseLocked     bool
+	lost, noGit, untracked bool
+	// failed whether the last hook could not do its work, as it says.
+	hookFailed bool
 	// Whether the last attempt to observe failed, and whether work went
 	// unobserved since the tree was last settled.
 	failed, gap bool
@@ -150,8 +160,18 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 	if m.index, err = os.ReadFile(filepath.Join(root, ".git", "index")); err != nil {
 		t.Fatal(err)
 	}
-	m.rebase()
+	m.meet()
+	// A hook cannot find how the directory stores a name in it while it
+	// cannot be listed, which it says it could not do.
+	expected.Store(t, func(err error) bool {
+		m.hookFailed = m.locked && strings.Contains(err.Error(), lockedDir)
+		return m.hookFailed
+	})
 	m.ways = waysTo(t, root, &m.alias)
+	t.Cleanup(func() {
+		os.Chmod(filepath.Join(root, lockedDir), 0o755)
+		os.Chmod(filepath.Join(root+"-away", lockedDir), 0o755)
+	})
 	// The agents work from outside the repository, which they reach with
 	// --root, as a background subagent may in another repository, or in it
 	// by any path that leads there.
@@ -174,7 +194,13 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 	}()
 	for range steps {
 		agent := agents[r.Intn(len(agents))]
+		if r.Intn(10) == 0 {
+			log = append(log, m.between(t, r))
+		}
 		switch k := r.Intn(10); {
+		case k < 3 && m.lost:
+			// The repository's path leads elsewhere: nothing written there
+			// is the repository's.
 		case k < 3:
 			f := files[r.Intn(len(files))]
 			text := []string{"", "class X {}\n", "a", "b"}[r.Intn(4)]
@@ -186,6 +212,8 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			}
 			log = append(log, fmt.Sprintf("write %s %q", f, text))
 			m.write(f, text)
+		case k < 6 && k >= 5 && m.lost:
+			// Its decisions are not where its path leads.
 		case k < 5:
 			// A command naming a file by a path that leads to it.
 			command := "cat " + m.spell(r, modelFiles[r.Intn(len(modelFiles))])
@@ -229,14 +257,10 @@ func runModel(t *testing.T, r *rand.Rand, steps int) {
 			log = append(log, "prompt")
 			_, raw := fire(t, m.cwd, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"})
 			m.heard("", raw, false)
-			m.met = !m.gitBroken
-			if m.met {
-				m.rebase()
-			} else {
-				m.failed = true
-			}
+			m.met = false
+			m.meet()
 			m.prompted = false
-		case k < 10 && r.Intn(3) == 0:
+		case k < 10 && r.Intn(3) == 0 && !m.lost && !m.noGit:
 			m.gitBroken = !m.gitBroken
 			index := m.index
 			if m.gitBroken {
@@ -292,34 +316,106 @@ func (m *model) write(rel, text string) {
 // head is what HEAD holds; "" is absent.
 var head = map[string]string{"src/ast/Node.java": "class X {}\n", "src/util/Strings.java": "class X {}\n"}
 
-// rebase is a prompt recording the trees again. After a failure, what
-// changed until then is not known.
-func (m *model) rebase() {
-	m.gap = m.gap || m.failed
-	m.failed = false
-	m.observed = map[string]string{}
-	for f, c := range m.content {
-		m.observed[f] = c
+// lockedDir is the directory of the tree work may make unreadable.
+const lockedDir = "src/ast"
+
+// between changes the tree between hooks, as the person or another
+// program may: makes a directory of it unreadable or readable again, puts
+// a link to another directory in place of the repository or moves it back,
+// or moves its .git away or back.
+func (m *model) between(t *testing.T, r *rand.Rand) string {
+	switch k := r.Intn(3); {
+	case k == 0 && !m.lost && runtime.GOOS != "windows" && os.Geteuid() != 0:
+		// Git cannot list the directory; its files can still be written.
+		m.locked = !m.locked
+		mode := os.FileMode(0o755)
+		if m.locked {
+			mode = 0o311
+		}
+		os.Chmod(filepath.Join(m.root, lockedDir), mode)
+		return fmt.Sprintf("%s locked: %v", lockedDir, m.locked)
+	case k == 1 && runtime.GOOS != "windows":
+		m.lost = !m.lost
+		if m.lost {
+			os.Rename(m.root, m.root+"-away")
+			// It has the directory a way to the repository goes through.
+			other := t.TempDir()
+			os.Mkdir(filepath.Join(other, "src"), 0o755)
+			if r.Intn(2) == 0 {
+				other = gitFixture(t)
+			}
+			os.Symlink(other, m.root)
+			return "the repository moved away, and a link to another directory put in its place"
+		}
+		os.Remove(m.root)
+		os.Rename(m.root+"-away", m.root)
+		return "the repository moved back"
+	case k == 2 && !m.lost:
+		m.noGit = !m.noGit
+		from, to := ".git", ".git-away"
+		if !m.noGit {
+			from, to = to, from
+		}
+		os.Rename(filepath.Join(m.root, from), filepath.Join(m.root, to))
+		return fmt.Sprintf(".git moved away: %v", m.noGit)
+	}
+	return "nothing between hooks"
+}
+
+// meet records the tree, as a prompt does and the first hook after one
+// that could not. After a failure, what changed until then is not known,
+// nor what is in a directory that cannot be read; a tree that was in Git
+// and no longer is goes unobserved from then on, until it is recorded
+// again.
+func (m *model) meet() {
+	// Without .git, Git's index is not read.
+	switch {
+	case m.lost:
+		m.failed = true
+	case m.noGit:
+		m.gap = m.gap || m.failed || !m.untracked
+		m.met, m.untracked, m.failed = true, true, false
+	case m.gitBroken:
+		m.failed = true
+	default:
+		m.gap = m.gap || m.failed || m.locked
+		m.met, m.untracked, m.failed = true, false, false
+		m.observed = maps.Clone(m.content)
+		m.baseLocked = m.locked
 	}
 }
 
 // observe is an observation of the tree, and reports whether it compared.
+// A file in a directory that could not be read, now or at the last
+// observation, is not compared; the directory is a change when it could
+// be read at one of them only, since what it held at the other is not
+// known.
 func (m *model) observe() bool {
 	switch {
-	case m.gitBroken:
+	case !m.met:
+		m.meet()
+		return false
+	case m.lost:
 		m.failed = true
 		return false
-	case !m.met:
-		m.met = true
-		m.rebase()
+	case m.untracked:
+		m.failed = false
+		return true
+	case m.gitBroken || m.noGit:
+		m.failed = true
 		return false
 	}
 	for f, c := range m.content {
-		if c != m.observed[f] {
+		hidden := strings.HasPrefix(f, lockedDir+"/") && (m.locked || m.baseLocked)
+		if !hidden && c != m.observed[f] {
 			m.changed[f] = true
 		}
-		m.observed[f] = c
 	}
+	if m.locked != m.baseLocked {
+		m.changed[lockedDir+"/"] = true
+	}
+	m.observed, m.baseLocked = maps.Clone(m.content), m.locked
+	m.gap = m.gap || m.locked
 	m.failed = false
 	return true
 }
@@ -327,7 +423,7 @@ func (m *model) observe() bool {
 // unobserved checks that out says work goes or went unobserved exactly
 // when it does.
 func (m *model) unobserved(out string) {
-	if told, want := strings.Contains(out, UnobservedHeading), m.failed || m.gap; told != want {
+	if told, want := strings.Contains(out, UnobservedHeading), m.failed || m.gap || m.lost; told != want {
 		m.t.Errorf("unobserved: told %v, want %v (failed %v, gap %v):\n%s", told, want, m.failed, m.gap, out)
 	}
 }
@@ -348,9 +444,10 @@ func (m *model) incomplete() bool {
 }
 
 // problems checks what an agent was told of a broken record. A hook that
-// checks changes reads the records, and so sees them fixed.
+// checks changes reads the records, and so sees them fixed; changes of a
+// repository whose path leads elsewhere are not checked.
 func (m *model) problems(agent, out string) {
-	if len(m.changed) > 0 && m.content[brokenRecord] == "" {
+	if len(m.changed) > 0 && m.content[brokenRecord] == "" && !m.lost {
 		m.fixSeen = true
 	}
 	// The promise is checked for the broken file; the directory of
@@ -359,7 +456,7 @@ func (m *model) problems(agent, out string) {
 	switch {
 	case told && m.toldBroken[agent] == m.breaking+1:
 		m.t.Errorf("problems: %s was told again of a breaking it knows:\n%s", agentName(agent), out)
-	case !told && m.content[brokenRecord] != "" && m.codeChanged() && m.toldBroken[agent] != m.breaking+1 && len(out)+600 < newNotice().limit:
+	case !told && m.content[brokenRecord] != "" && m.codeChanged() && !m.lost && m.toldBroken[agent] != m.breaking+1 && len(out)+600 < newNotice().limit:
 		m.t.Errorf("problems: %s was not told the record broke:\n%s", agentName(agent), out)
 	}
 	if told {
@@ -385,10 +482,11 @@ func (m *model) heard(agent, out string, loads bool) {
 // every file, and the binding ones beyond them.
 func (m *model) coverage(every bool) (required, beyond map[string]bool) {
 	required, beyond = map[string]bool{}, map[string]bool{}
-	for _, f := range modelFiles {
-		if !every && !m.changed[f] {
-			continue
-		}
+	files := modelFiles
+	if !every {
+		files = slices.Collect(maps.Keys(m.changed))
+	}
+	for _, f := range files {
 		ds, _ := pending(fileTarget{corpus: m.corpus, rels: []string{f}}, map[string]string{})
 		req, more := requiredReading(ds, render.MaxRequired)
 		for _, d := range req {
@@ -500,8 +598,8 @@ func (m *model) shellCommand(agent, explain, command string) {
 		}
 		add(m.toldShell, agent, id)
 	}
-	if m.incomplete() {
-		return // what was found may be incomplete
+	if m.incomplete() || m.lost {
+		return // what was found may be incomplete, or cannot be checked
 	}
 	required, _ := m.coverage(false)
 	var left []string
@@ -516,6 +614,7 @@ func (m *model) shellCommand(agent, explain, command string) {
 }
 
 func (m *model) stop() {
+	m.hookFailed = false
 	o := stop(m.t, m.cwd)
 	observed := m.observe()
 	m.unobserved(o.Reason + o.SystemMessage)
@@ -525,20 +624,32 @@ func (m *model) stop() {
 		}
 		return
 	}
-	if m.codeChanged() && o.Decision != "block" {
-		m.t.Errorf("ask: code changes are kept, but the end of the turn did not ask")
+	if m.lost {
+		// Its changes cannot be checked against decisions that are not at
+		// its path, nor settled.
+		m.prompted = o.Decision == "block"
+		return
 	}
-	m.prompted = o.Decision == "block"
+	// A hook that cannot do its work does not keep the turn from ending,
+	// but says what it would have asked instead, which counts as asking.
+	asked := o.Reason
+	if m.hookFailed {
+		_, asked, _ = strings.Cut(o.SystemMessage, "would have asked before the turn ended: ")
+	}
+	if m.codeChanged() && asked == "" {
+		m.t.Errorf("ask: code changes %v are kept, but the end of the turn did not ask: %+v", sortedKeys(m.changed), o)
+	}
+	m.prompted = asked != ""
 	if m.prompted {
-		m.problems("", o.Reason)
+		m.problems("", asked)
 	}
-	for _, id := range decisionIDs.FindAllString(o.Reason, -1) {
+	for _, id := range decisionIDs.FindAllString(asked, -1) {
 		m.knownMain[id] = true
 	}
-	named := section(o.Reason, StopChangeHeading)
+	named := section(asked, StopChangeHeading)
 	for _, id := range named {
 		if m.namedAtStop[id] {
-			m.t.Errorf("once: the end of a turn named %s again:\n%s", id, o.Reason)
+			m.t.Errorf("once: the end of a turn named %s again:\n%s", id, asked)
 		}
 		m.namedAtStop[id] = true
 	}
@@ -550,8 +661,8 @@ func (m *model) stop() {
 				left = append(left, id)
 			}
 		}
-		if len(left) > 0 && (len(named) == 0 || !cut(o.Reason, StopChangeHeading)) {
-			m.t.Errorf("reach: the end of a turn did not name %v:\n%s", left, o.Reason)
+		if len(left) > 0 && (len(named) == 0 || !cut(asked, StopChangeHeading)) {
+			m.t.Errorf("reach: the end of a turn did not name %v:\n%s", left, asked)
 		}
 	}
 	if len(m.changed) == 0 && observed {
@@ -591,7 +702,11 @@ func (m *model) stateChanged() []string {
 }
 
 func (m *model) checkChanges() {
-	if got, want := m.stateChanged(), sortedKeys(m.changed); strings.Join(got, ",") != strings.Join(want, ",") {
+	want := sortedKeys(m.changed)
+	if m.lost {
+		want = nil // kept, but not to check where the path leads
+	}
+	if got := m.stateChanged(); strings.Join(got, ",") != strings.Join(want, ",") {
 		m.t.Errorf("changes: kept %v, observed %v", got, want)
 	}
 }

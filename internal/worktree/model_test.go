@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -358,10 +359,10 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 	// in any spelling the file system takes for it; and work may rename
 	// that directory in case or normalization, add with Git's rewriting of
 	// names turned off, make what is in the tree unreadable, or put a link
-	// in place of the top. Since must fail exactly when its key leads
-	// through a link or to no directory, may fail or be incomplete only
-	// when something it needs cannot be read, and otherwise reports what
-	// changed in its directory, neither more nor less.
+	// in place of the top, which ends the run. Since fails only where Git
+	// does, takes for unreadable only what work made so, and reports what
+	// changed in its directory, neither more nor less, of all it and the
+	// observation it compares with could read.
 	for run := range runs {
 		t.Run(strconv.Itoa(run), func(t *testing.T) {
 			t.Parallel()
@@ -389,10 +390,21 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				}
 				key = at(same[r.IntN(len(same))])
 			}
-			before, err := Take(key, nil)
-			if err != nil {
-				t.Fatal(err)
+			// What Since gives to compare with next goes through JSON, as the
+			// session keeps it between hooks.
+			again := func(s *Snapshot) *Snapshot {
+				data, err := json.Marshal(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out Snapshot
+				if err := json.Unmarshal(data, &out); err != nil {
+					t.Fatal(err)
+				}
+				return &out
 			}
+			var before *Snapshot
+			var did []string
 			// locked holds what work made unreadable; chmodded what changed
 			// mode since the last observation, which counts as a change.
 			locked, chmodded := map[string]bool{}, map[string]bool{}
@@ -442,17 +454,30 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 			}
 			t.Cleanup(func() { unlock(filepath.Dir(top)) })
 			fold := folding(filepath.Dir(top))
-			// bears reports whether what is locked may keep Since from
-			// reading what it needs: anything, for the whole tree; the
-			// directory, what is in it, or the rules of what to ignore,
-			// for a directory.
-			bears := func() bool {
-				for p := range locked {
-					if obs == "" || p == ".gitignore" || p == d || strings.HasPrefix(p, d+"/") {
-						return true
+			// unreadable reports whether Since may take rel, a path of the
+			// tree or a directory with a trailing slash, for a place it
+			// cannot read: what work locked is at it or above it, as the
+			// file system says, another entry of a locked file included;
+			// the rules of what to ignore, in the tree or outside it, are
+			// locked, which concern every place; or Git fails in the
+			// repository there.
+			unreadable := func(rel string) bool {
+				if locked[".gitignore"] || locked[".git/info/exclude"] {
+					return true
+				}
+				for q := strings.TrimSuffix(rel, "/"); ; q = path.Dir(q) {
+					if fi, err := os.Lstat(at(q)); err == nil {
+						for p := range locked {
+							if li, err := os.Lstat(at(p)); err == nil && os.SameFile(fi, li) {
+								return true
+							}
+						}
+					}
+					if q == "." || q == "" {
+						break
 					}
 				}
-				return false
+				return exec.Command("git", "-C", at(rel), "status").Run() != nil
 			}
 			n := 0
 			write := func(rel string) {
@@ -529,8 +554,10 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 							ps = append(ps, p)
 						}
 					}
-					os.WriteFile(at(".gitignore"), []byte(strings.Join(ps, "\n")+"\n"), 0o644)
-					return fmt.Sprintf("ignore %q", ps)
+					// Git reads rules from outside the tree too.
+					rules := []string{".gitignore", ".git/info/exclude"}[r.IntN(2)]
+					os.WriteFile(at(rules), []byte(strings.Join(ps, "\n")+"\n"), 0o644)
+					return fmt.Sprintf("ignore %q in %s", ps, rules)
 				},
 				func() string { os.Remove(at(".gitignore")); return "remove .gitignore" },
 				// The commit an observation was taken at may go: with the
@@ -598,7 +625,7 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				})
 			}
 			if runtime.GOOS != "windows" && os.Geteuid() != 0 {
-				lockable := append(slices.Clone(paths), ".gitignore")
+				lockable := append(slices.Clone(paths), ".gitignore", ".git/info/exclude")
 				ops = append(ops, func() string {
 					p := lockable[r.IntN(len(lockable))]
 					locked[p] = true
@@ -613,7 +640,6 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 					return "unlock all"
 				})
 			}
-			var did []string
 			// look reads the tree as it is, everything unlocked, and the
 			// directory of the key in it.
 			look := func() (view, string, bool) {
@@ -626,10 +652,40 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				dir, ok := stored(top, key)
 				return viewOf(t, top, fold), fold(dir), ok
 			}
-			// a is what the tree held at the last observation; holed
-			// whether that observation was incomplete.
-			a, adir, _ := look()
-			holed := false
+			// The first observation, at the start of a turn, comes after
+			// work too, and may not read all either.
+			var work []string
+			for range r.IntN(6) {
+				work = append(work, ops[r.IntN(len(ops))]())
+			}
+			if lockable := append(slices.Clone(paths), ".gitignore", ".git/info/exclude"); runtime.GOOS != "windows" && os.Geteuid() != 0 && r.IntN(2) == 0 {
+				p := lockable[r.IntN(len(lockable))]
+				locked[p] = true
+				relock()
+				work = append(work, "lock "+p)
+			}
+			did = append(did, "before the first: "+strings.Join(work, "; "))
+			// base is what the tree held at the observation Since compares
+			// with, and basedir its directory.
+			base, basedir, there := look()
+			if !there {
+				return
+			}
+			first, err := Take(key, nil)
+			if _, incomplete := errors.AsType[*Incomplete](err); err != nil && !incomplete {
+				// The directory observed cannot be looked into.
+				unlockAll()
+				clear(locked)
+				base, basedir, _ = look()
+				if first, err = Take(key, nil); err != nil {
+					// Git refuses the tree, and there is nothing to compare.
+					if exec.Command("git", "-C", top, "status", "--porcelain").Run() != nil {
+						return
+					}
+					t.Fatal(err)
+				}
+			}
+			before = again(first)
 			for range steps {
 				var step []string
 				for range 1 + r.IntN(3) {
@@ -637,40 +693,85 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				}
 				did = append(did, strings.Join(step, "; "))
 				b, bdir, there := look()
-				got, now, err := Since(key, before)
 				if !there {
 					// The key leads through a link or to no directory: no
-					// tree there is the one observed, and the run ends.
-					if err == nil {
-						t.Fatalf("after %q: %s leads elsewhere, and Since reported %v", did, key, got)
-					}
+					// tree there is the one observed, which the session
+					// tells and does not observe, and the run ends.
 					return
 				}
-				_, incomplete := errors.AsType[*Incomplete](err)
+				got, next, err := Since(key, before)
+				inc, incomplete := errors.AsType[*Incomplete](err)
 				t.Logf("%q: got %v, %v", step, got, err)
 				if err != nil && !incomplete {
 					// Git refuses some trees, such as one with a link where
-					// a submodule is, or cannot read what it needs; that
-					// fails the observation, and the next is compared with
-					// the last that succeeded.
-					if bears() || exec.Command("git", "-C", top, "status", "--porcelain").Run() != nil {
+					// a submodule is, and which tree the directory is in is
+					// not known where it cannot be looked into; that fails
+					// the observation, and the next is compared with the
+					// last that succeeded.
+					_, inside := os.Lstat(filepath.Join(key, ".git"))
+					if exec.Command("git", "-C", top, "status", "--porcelain").Run() != nil || inside != nil && !errors.Is(inside, fs.ErrNotExist) {
 						continue
 					}
 					t.Fatalf("after %q: %v", did, err)
 				}
-				if incomplete && !bears() {
-					t.Fatalf("after %q: incomplete with nothing it needs locked: %v", did, err)
+				// What Since could not read is what work made unreadable;
+				// all else it compares, and it compares the next
+				// observation with this one.
+				var holes map[string]string
+				if incomplete {
+					holes = inc.Unknown
 				}
+				for h := range holes {
+					if !unreadable(h) {
+						t.Fatalf("after %q: %s is taken for a place that cannot be read: %v\n%s", did, h, err, treeState(top))
+					}
+				}
+				if next == before {
+					t.Fatalf("after %q: compares the next observation with this one's predecessor", did)
+				}
+				then := before.holes()
+				// top gives rel, a path relative to the directory observed,
+				// relative to the top of the tree.
+				toTop := func(rel string) string {
+					if obs == "" || rel == "./" && bdir == "" {
+						return rel
+					}
+					return strings.TrimPrefix(path.Join(bdir, rel)+strings.Repeat("/", strings.Count(rel[len(rel)-1:], "/")), "./")
+				}
+				in := func(set map[string]string, rel string) bool {
+					for h := range set {
+						if h == "" || fold(rel) == fold(h) || strings.HasSuffix(h, "/") && strings.HasPrefix(fold(rel), fold(h)) {
+							return true
+						}
+					}
+					return false
+				}
+				// What was not read at both observations is compared with
+				// nothing; a place read at one of them only is reported as
+				// it is, for what it holds at the other is not known.
+				hidden := func(rel string) bool { return in(holes, toTop(rel)) && in(then, toTop(rel)) }
+				unsure := func(rel string) bool {
+					r := toTop(rel)
+					for _, set := range []map[string]string{holes, then} {
+						for h := range set {
+							if fold(h) == fold(r) || h == "" && rel == "./" || h+"/" == bdir+"/" && rel == "./" || h == bdir+"/" && rel == "./" {
+								return true
+							}
+						}
+					}
+					return false
+				}
+				now := next
 				for i := range got {
 					got[i] = fold(got[i])
 				}
-				full := b
+				full, a := b, base
 				if obs != "" {
-					a, b = restrict(a, adir), restrict(b, bdir)
+					a, b = restrict(base, basedir), restrict(b, bdir)
 				}
 				want := changed(a, b)
 				for _, rel := range want {
-					if !incomplete && !covers(got, rel) {
+					if !hidden(rel) && !covers(got, rel) {
 						t.Fatalf("after %q: %s changed and is not reported (got %v, want %v)\n%s", did, rel, got, want, treeState(top))
 					}
 				}
@@ -693,16 +794,13 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 					for d := path.Dir(rel); d != "." && there; d = path.Dir(d) {
 						moved = moved || was[d] != is[d]
 					}
-					// Incomplete, Git may have taken for files of the tree
-					// what it could not read the rules about; after an
-					// incomplete observation, what it did not see is seen
-					// afresh.
-					if !incomplete && !holed && !slices.Contains(want, rel) && !modeChanged(chmodded, path.Join(bdir, rel)) && !(isDir && (a.repos[dir] && !b.repos[dir] || was[dir] && !is[dir] || lost(dir, b))) && !moved && !(there && (a.members[rel] || b.members[rel]) && (touched(rel, a, b) || a.members[rel] != b.members[rel])) {
+					if !slices.Contains(want, rel) && !unsure(rel) && !modeChanged(chmodded, path.Join(bdir, rel)) && !(isDir && (a.repos[dir] && !b.repos[dir] || was[dir] && !is[dir] || lost(dir, b))) && !moved && !(there && (a.members[rel] || b.members[rel]) && (touched(rel, a, b) || a.members[rel] != b.members[rel])) {
 						t.Fatalf("after %q: %s is reported and did not change (got %v, want %v)\nrepositories then %v, now %v; held then %v, now %v; of the tree then %v, now %v\n%s", did, rel, got, want, a.repos, b.repos, was, is, a.members[rel], b.members[rel], treeState(top))
 					}
 				}
-				before, a, adir, holed = now, full, bdir, incomplete
+				base, basedir = full, bdir
 				clear(chmodded)
+				before = again(next)
 			}
 		})
 	}
