@@ -409,7 +409,9 @@ func TestWhatGitCouldNotReadIsSortedByTheDirectoryObserved(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permissions do not keep a directory from being read")
 	}
-	_, err := os.Lstat(filepath.Join(t.TempDir(), "..", strings.ToUpper(filepath.Base(t.TempDir()))))
+	probe := t.TempDir()
+	put(t, filepath.Join(probe, "case"), "c\n")
+	_, err := os.Lstat(filepath.Join(probe, "CASE"))
 	folds := err == nil
 	for _, c := range []struct {
 		name, observed string
