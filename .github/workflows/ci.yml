@@ -59,7 +59,7 @@ jobs:
         run: |
           img="$RUNNER_TEMP/casefold.img"
           mnt="$RUNNER_TEMP/casefold"
-          truncate -s 256M "$img"
+          truncate -s 1G "$img"
           mkfs.ext4 -q -F -O casefold -E encoding=utf8 "$img"
           mkdir -p "$mnt"
           sudo mount -o loop "$img" "$mnt"
@@ -67,7 +67,6 @@ jobs:
           sudo chattr +F "$mnt/tmp"
           sudo chown "$(id -u):$(id -g)" "$mnt/tmp"
           echo "TMPDIR=$mnt/tmp" >> "$GITHUB_ENV"
-          echo "GOTMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Test there
         env:
           CHRONICLR_CASEFOLD: 1
