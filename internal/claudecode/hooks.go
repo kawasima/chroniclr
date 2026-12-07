@@ -553,8 +553,8 @@ const StopChecklist = `Before you finish, check whether this turn produced desig
 - Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.
 If none applies, say so in one line and stop. Do not invent a decision to satisfy this check.`
 
-// StopChangeHeading heads the changes not settled that fall under required
-// reading nobody working on them has read.
+// StopChangeHeading heads the changes not settled that fall under binding
+// decisions nobody working on them has read.
 const StopChangeHeading = "Chroniclr: files observed to change fall under decisions that nobody working on them has read"
 
 // beforeStop asks once per turn, and only after code was edited, whether
@@ -829,10 +829,15 @@ func requiredReading(ds []pendingDecision, limit int) (required, beyond []pendin
 	return required, beyond
 }
 
-// tellBeyond lists the binding decisions beyond the required ones that
-// cover what, which the agent did not know of, and returns how many reached
-// it. They never stop an edit. all lists them; without it, as when they
-// cover several files, those not shown are named.
+// tellBeyond lists, before an edit, the binding decisions beyond the
+// required ones that cover what, which the agent did not know of, and
+// returns how many reached it. They never stop an edit. all lists them.
+//
+// It asks for the ones that bear on the edit, yet what the agent knows is
+// kept per context, not per edit: a decision told before one edit is not
+// told again before a later edit it may bear on. That is a known limit
+// (issue #6); checks after a change keep what they told per change
+// (checkChanges).
 func tellBeyond(n *notice, c *session.Context, ds []pendingDecision, what string, inv render.Invocation, all string) int {
 	heading := fmt.Sprintf("Chroniclr: %d binding decision(s) beyond the %d you must read before editing also cover %s. They are not required before an edit:", len(ds), render.MaxRequired, what)
 	shown, reached := n.list(heading, lines(ds), ids(ds), all, "Run "+explainCommand(inv, "for the ones that bear on it")+" and read them.")
@@ -852,7 +857,7 @@ func ids(ds []pendingDecision) []string {
 var shellTools = map[string]bool{"Bash": true, "PowerShell": true}
 
 // ShellChangeHeading opens the notice after a shell command, when files
-// observed to change fall under required reading the agent has not read.
+// observed to change fall under binding decisions the agent has not read.
 // The hooks observe the working tree, not the command, so the notice does
 // not say who made the change.
 const ShellChangeHeading = "Chroniclr: files observed to change in the working tree fall under decisions you have not read in the current context"

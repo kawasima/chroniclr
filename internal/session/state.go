@@ -135,17 +135,24 @@ type Tree struct {
 	// can be observed again, until the changes are settled.
 	Gap string `json:"gap,omitempty"`
 	// Changed holds the files observed to change and not settled, relative
-	// to the corpus root. A file changed and restored between two
-	// observations is not in it.
-	Changed map[string]bool `json:"changed,omitempty"`
+	// to the corpus root, each with the number of the last observation that
+	// found it changed (Seq), which identifies its latest change: a second
+	// change to the same file has a higher number. A file changed and
+	// restored between two observations is not in it.
+	Changed map[string]uint64 `json:"changed,omitempty"`
+	// Seq numbers the observations of the tree that found changes. It never
+	// goes down, settling included, so a number names one change.
+	Seq uint64 `json:"seq,omitempty"`
 	// Ended holds the summaries that agents which ended since the tree was
 	// last settled held when they ended. Their changes of the tree were
 	// made before then, so what they held counts for the tree's changes
 	// whenever they read it and whenever the tree was met.
 	Ended map[string]Hashes `json:"ended,omitempty"`
-	// Told holds, per agent ID or EndOfTurn, the decisions it was told
-	// that changes of this tree fall under.
-	Told map[string]map[string]Hashes `json:"told,omitempty"`
+	// Told holds, per agent ID or EndOfTurn and per decision, which changes
+	// of this tree it was told the decision covers: what a check asks of a
+	// decision, to judge whether it bears on what changed, concerns those
+	// changes, so telling it for one change does not tell it for another.
+	Told map[string]map[string][]Told `json:"told,omitempty"`
 	// lost is whether the tree's key no longer leads to the directory it
 	// was made for (Work.verify), found each time the state is read.
 	lost bool
@@ -293,11 +300,14 @@ func (w *Work) Observe(root string) error {
 		return err
 	}
 	tree.Failed = ""
+	if len(changed) > 0 {
+		tree.Seq++
+	}
 	for _, rel := range changed {
 		if tree.Changed == nil {
-			tree.Changed = map[string]bool{}
+			tree.Changed = map[string]uint64{}
 		}
-		tree.Changed[rel] = true
+		tree.Changed[rel] = tree.Seq
 	}
 	tree.Last = now
 	return nil
@@ -353,29 +363,67 @@ func (w *Work) Changed(root string) []string {
 	return out
 }
 
-// TellOf records that agent was told that changes of the tree at root fall
-// under the decision with this hash.
-func (w *Work) TellOf(root, agent, id, hash string) {
-	if tree := w.Trees[root]; tree != nil {
-		tree.Told = addTo(tree.Told, agent, id, hash)
-	}
+// Told is what an agent was told of one version of a decision: the changes,
+// each a file with the number of its change (Tree.Changed), that it was
+// told the decision covers.
+type Told struct {
+	Hash    string            `json:"hash"`
+	Changes map[string]uint64 `json:"changes"`
 }
 
-// ToldOf reports whether agent was told so.
-func (w *Work) ToldOf(root, agent, id, hash string) bool {
+// TellOf records that agent was told that the latest changes of the files
+// rels of the tree at root fall under the decision with this hash. Each
+// context keeps the last maxHashes versions of a decision.
+func (w *Work) TellOf(root, agent, id, hash string, rels []string) {
 	tree := w.Trees[root]
-	return tree != nil && tree.Told[agent][id].Has(hash)
+	if tree == nil || len(rels) == 0 {
+		return
+	}
+	if tree.Told == nil {
+		tree.Told = map[string]map[string][]Told{}
+	}
+	if tree.Told[agent] == nil {
+		tree.Told[agent] = map[string][]Told{}
+	}
+	versions := tree.Told[agent][id]
+	i := slices.IndexFunc(versions, func(t Told) bool { return t.Hash == hash })
+	t := Told{Hash: hash, Changes: map[string]uint64{}}
+	if i >= 0 {
+		t = versions[i]
+		versions = slices.Delete(slices.Clone(versions), i, i+1)
+	}
+	for _, rel := range rels {
+		if seq, ok := tree.Changed[rel]; ok {
+			t.Changes[rel] = seq
+		}
+	}
+	versions = append(versions, t)
+	if len(versions) > maxHashes {
+		versions = versions[len(versions)-maxHashes:]
+	}
+	tree.Told[agent][id] = versions
 }
 
-func addTo(m map[string]map[string]Hashes, agent, id, hash string) map[string]map[string]Hashes {
-	if m == nil {
-		m = map[string]map[string]Hashes{}
+// ToldOf reports whether agent was told that the latest change of the file
+// rel of the tree at root falls under the decision with this hash. Being
+// told of another file's change, or of an earlier change of rel, does not
+// count: what was told concerned that change.
+func (w *Work) ToldOf(root, agent, id, hash, rel string) bool {
+	tree := w.Trees[root]
+	if tree == nil {
+		return false
 	}
-	if m[agent] == nil {
-		m[agent] = map[string]Hashes{}
+	seq, ok := tree.Changed[rel]
+	if !ok {
+		return false
 	}
-	m[agent][id] = m[agent][id].With(hash)
-	return m
+	for _, t := range tree.Told[agent][id] {
+		if t.Hash == hash {
+			told, ok := t.Changes[rel]
+			return ok && told == seq
+		}
+	}
+	return false
 }
 
 // forget drops what agent was told in every tree. The end of a turn tells

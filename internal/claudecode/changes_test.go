@@ -272,9 +272,9 @@ func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
 }
 
 // Issue #6: a check after a change asks for the reading of the decisions
-// that bear on it or whose bearing the agent cannot tell, and a decision
-// left unread is still unread at the end of the turn; an edit with the
-// edit tools still requires every summary it lists.
+// that bear on it or that the agent cannot rule out, and a decision left
+// unread is still unread: the next turn's edit still requires it until its
+// summary is read. An edit with the edit tools asks nothing of the kind.
 func TestOnlyChecksAfterAChangeAskTheAgentToJudgeWhatBearsOnIt(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)
@@ -294,9 +294,19 @@ func TestOnlyChecksAfterAChangeAskTheAgentToJudgeWhatBearsOnIt(t *testing.T) {
 		if !strings.Contains(c.out, preferredID) {
 			t.Fatalf("%s does not name %s:\n%s", c.name, preferredID, c.out)
 		}
-		if got := strings.Contains(c.out, ChangeReadingWhich) && strings.Contains(c.out, ChangeReadingLeft); got != c.judged {
-			t.Errorf("%s asks the agent to judge what bears on the change: %v, want %v:\n%s", c.name, got, c.judged, c.out)
+		for _, text := range []string{ChangeReadingWhich, ChangeReadingLeft} {
+			if got := strings.Contains(c.out, text); got != c.judged {
+				t.Errorf("%s holds %q: %v, want %v:\n%s", c.name, text, got, c.judged, c.out)
+			}
 		}
+	}
+	prompt(t, root)
+	if o := edit(t, root, "src/ast/Node.java"); !denied(o) {
+		t.Fatal("a decision told after a change counted as read")
+	}
+	explainAll(t, root, preferredID)
+	if o := edit(t, root, "src/ast/Node.java"); denied(o) {
+		t.Fatalf("the edit is still refused once the summary was read: %s", o.HookSpecificOutput.PermissionDecisionReason)
 	}
 }
 
@@ -530,10 +540,10 @@ func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
 	}
 }
 
-// After a shell change, the agent is told what an edit with the edit tools
-// would tell: binding decisions beyond the required ones, and record files
-// that could not be read.
-func TestAShellChangeTellsWhatAnEditWould(t *testing.T) {
+// After a shell change, the agent is told every binding decision that
+// covers the changed file, those an edit would not require included, and
+// record files that could not be read.
+func TestAShellChangeTellsEveryBindingDecisionCoveringIt(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)
 	ids := binding(t, root, render.MaxRequired+2)
@@ -542,7 +552,7 @@ func TestAShellChangeTellsWhatAnEditWould(t *testing.T) {
 	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
 	write(t, root, "src/hot/A.java", "x")
 	ctx := shell(t, root, nil, "gen", "")
-	for _, want := range []string{ids[render.MaxRequired], "beyond the 8", "could not read 1 decision or withdrawal file"} {
+	for _, want := range []string{"- " + ids[0], "- " + ids[render.MaxRequired+1], "could not read 1 decision or withdrawal file"} {
 		if !strings.Contains(ctx, want) {
 			t.Fatalf("missing %q:\n%s", want, ctx)
 		}
@@ -700,19 +710,19 @@ func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
 	}
 }
 
-// Review of PR #10, third round: decisions beyond the required ones that
-// cover changes in another corpus are told with that corpus and the command
-// that reads them, once.
-func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
+// Review of PR #10, third round: decisions, beyond the required ones too,
+// that cover changes in another corpus are told with that corpus and the
+// command that reads them, once.
+func TestDecisionsCoveringChangesInAnotherCorpusAreToldWithIt(t *testing.T) {
 	t.Parallel()
 	here := canonicalTemp(t)
 	there := gitFixture(t)
-	binding(t, there, render.MaxRequired+2)
+	ids := binding(t, there, render.MaxRequired+2)
 	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
 	write(t, there, "src/hot/A.java", "x")
 	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+render.PathWord(there)+")") ||
-		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), "for the ones that bear on it")+" and read them.") {
+	if !strings.Contains(ctx, ShellChangeHeading+" (decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(ctx, "- "+ids[render.MaxRequired+1]) ||
+		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), ChangeReadingWhich)) {
 		t.Fatalf("not told with its corpus:\n%s", ctx)
 	}
 	if ctx := shell(t, here, nil, "ls", ""); ctx != "" {
@@ -739,14 +749,15 @@ func TestASubagentStartTellsOnlyItsOwnContext(t *testing.T) {
 
 // Review of PR #10, fourth round: a check settles a tree only when all it
 // found reached the agent, binding decisions beyond the required ones
-// included, and a check done again goes on from what has not reached it.
+// included, and a check done again goes on from what has not reached it,
+// telling nothing twice.
 // Shell commands and the end of a turn check alike (checkChanges).
 func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	t.Parallel()
 	root := fixture(t)
 	ids := binding(t, root, render.MaxRequired+2)
 	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
-		root: {Met: true, Changed: map[string]bool{"src/hot/A.java": true}},
+		root: {Met: true, Changed: map[string]uint64{"src/hot/A.java": 1}},
 	}}}
 	s.Context.Decisions = map[string]session.Seen{}
 	h := &handler{input: &Input{Cwd: root}}
@@ -760,24 +771,23 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	// With little room, each check tells what fits of what has not reached
 	// the agent, and settles only once all of it has.
 	told := map[string]int{}
-	for checks := 0; len(told) < render.MaxRequired; checks++ {
+	for checks := 0; len(told) < len(ids); checks++ {
 		out, done := check(250 + len(ChangeReadingWhich+ChangeReadingLeft))
-		ids := section(out, "Heading")
-		if checks == render.MaxRequired || len(ids) == 0 || len(done) != 0 {
+		listed := section(out, "Heading")
+		if checks == len(ids) || len(listed) == 0 || len(done) != 0 && len(told)+len(listed) < len(ids) {
 			t.Fatalf("no progress, or settled with decisions untold (%v):\n%s", done, out)
 		}
-		for _, id := range ids {
+		for _, id := range listed {
 			told[id]++
 		}
 	}
-	for _, id := range ids[:render.MaxRequired] {
+	for _, id := range ids {
 		if told[id] != 1 {
 			t.Fatalf("%s told %d times: %v", id, told[id], told)
 		}
 	}
-	last, done := check(HookBudget)
-	if !strings.Contains(last, "2 binding decision(s) beyond") || len(done) != 1 {
-		t.Fatalf("did not go on to what lies beyond (%v):\n%s", done, last)
+	if last, done := check(HookBudget); last != "" || len(done) != 1 {
+		t.Fatalf("told again, or not settled once all was told (%v):\n%s", done, last)
 	}
 }
 

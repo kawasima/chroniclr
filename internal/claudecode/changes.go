@@ -26,22 +26,23 @@ import (
 // own way to reach them (render.Invocation), so the files, decisions and
 // commands of one corpus are listed together.
 
-// unreadChange is a decision whose required reading was not done, with the
-// changed files it covers, relative to its repository.
+// unreadChange is a binding decision that covers changed files and has
+// not reached the agent for their latest changes, with those files: their
+// names as shown, and as the tree keeps them (session.Tree.Changed).
 type unreadChange struct {
 	pendingDecision
-	files []string
+	files, rels []string
+	// required is whether an edit of one of the files would require its
+	// reading (requiredReading); those come first.
+	required bool
 }
 
-// corpusChanges is the unread required reading of changed files in one
-// corpus.
+// corpusChanges is what has not reached the agent of the changed files of
+// one corpus.
 type corpusChanges struct {
 	root   string
 	inv    render.Invocation
 	unread []unreadChange
-	// beyond are the binding decisions beyond the required reading of some
-	// changed file that the agent did not know of.
-	beyond []pendingDecision
 	// unreadable are the record files that could not be read, so that a
 	// decision may cover a changed file without being listed.
 	unreadable []corpus.Diagnostic
@@ -53,17 +54,19 @@ type corpusChanges struct {
 // maxFilesNamed is the most changed files one line names.
 const maxFilesNamed = 3
 
-// unreadChanges returns the decisions of the corpus at root whose reading
-// an edit of one of the files rels (relative to the corpus root) would
-// require, except those skip holds, strongest force first, then by ID,
-// and the binding decisions beyond the required reading that known does
-// not hold. Files under .chroniclr/ are not code.
-func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) corpusChanges {
+// unreadChanges returns the binding decisions of the corpus at root that
+// cover the files rels (relative to the corpus root), each with the files
+// for which skip does not hold: those whose reading an edit of one of the
+// files would require first, then the others, each strongest force first,
+// then by ID. A decision required for one file and beyond the required
+// ones for another is one entry with both files: what is asked after a
+// change is the same of both, and what reached the agent is recorded per
+// file. Files under .chroniclr/ are not code.
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip func(rel, id, hash string) bool) corpusChanges {
 	g := corpusChanges{root: root, inv: h.invocationFor(root), complete: true}
 	c := h.corpus(root)
 	s.Loaded(c)
 	byID := map[string]*unreadChange{}
-	beyond := map[string]pendingDecision{}
 	hashes := map[string]string{} // many files share decisions
 	for _, rel := range rels {
 		spelled, ok := h.spellings(root, rel)
@@ -74,15 +77,10 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
 		ds, res := pending(t, hashes)
 		g.complete = g.complete && ok && res.Complete
-		required, more := requiredReading(ds, render.MaxRequired)
-		for _, d := range more {
-			if !known(d.Decision.ID, d.hash) {
-				beyond[d.Decision.ID] = d
-			}
-		}
-		for _, d := range required {
-			if skip(d.Decision.ID, d.hash) {
-				continue
+		required, beyond := requiredReading(ds, render.MaxRequired)
+		add := func(d pendingDecision, req bool) {
+			if skip(rel, d.Decision.ID, d.hash) {
+				return
 			}
 			u := byID[d.Decision.ID]
 			if u == nil {
@@ -90,18 +88,23 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 				byID[d.Decision.ID] = u
 			}
 			u.files = append(u.files, t.display())
+			u.rels = append(u.rels, rel)
+			u.required = u.required || req
+		}
+		for _, d := range required {
+			add(d, true)
+		}
+		for _, d := range beyond {
+			add(d, false)
 		}
 	}
 	for _, u := range byID {
 		g.unread = append(g.unread, *u)
 	}
-	for _, d := range beyond {
-		if _, ok := byID[d.Decision.ID]; !ok {
-			g.beyond = append(g.beyond, d)
-		}
-	}
-	sort.Slice(g.beyond, func(i, j int) bool { return g.beyond[i].Decision.ID < g.beyond[j].Decision.ID })
 	sort.Slice(g.unread, func(i, j int) bool {
+		if g.unread[i].required != g.unread[j].required {
+			return g.unread[i].required
+		}
 		a, b := g.unread[i].Decision, g.unread[j].Decision
 		if a.Force != b.Force {
 			return a.Force.Stronger(b.Force)
@@ -117,7 +120,8 @@ type audience struct {
 	told string
 	ctx  *session.Context
 	// read reports whether the reading of a decision covering changes in
-	// the tree at root was done.
+	// the tree at root was done. Reading does not depend on the change, so
+	// a decision read is not told again for any change.
 	read    func(root, id, hash string) bool
 	heading string
 	// howToRead follows the request to run explain for each decision
@@ -126,10 +130,11 @@ type audience struct {
 }
 
 // checkChanges checks every change not settled against what a has read
-// and been told, and tells it what has not reached it: the required
-// reading not done and not told, the binding decisions beyond it that it
-// does not know of, and record files it was not shown that could not be
-// read, as an edit with the edit tools would tell. What a check could not
+// and been told, and tells it what has not reached it: the binding
+// decisions covering a changed file that it has not read and was not told
+// of for that file's latest change, whether or not an edit of the file
+// would require them, and record files it was not shown that could not be
+// read. What a check could not
 // find, or the notice could not fit, has not reached it, so a later check
 // tells it. Shell commands and the end of a turn both check this way; they
 // differ only in a.
@@ -147,19 +152,20 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 			}
 			continue
 		}
-		skip := func(id, hash string) bool { return a.read(root, id, hash) || w.ToldOf(root, a.told, id, hash) }
-		groups = append(groups, h.unreadChanges(s, root, rels, skip, a.ctx.Known))
+		skip := func(rel, id, hash string) bool {
+			return a.read(root, id, hash) || w.ToldOf(root, a.told, id, hash, rel)
+		}
+		groups = append(groups, h.unreadChanges(s, root, rels, skip))
 	}
 	several := len(groups) > 1
 	for _, g := range groups {
 		told := tellChanges(n, a.ctx, a.heading, a.howToRead, g, several)
 		for _, u := range g.unread[:told] {
-			w.TellOf(g.root, a.told, u.Decision.ID, u.hash)
+			w.TellOf(g.root, a.told, u.Decision.ID, u.hash, u.rels)
 		}
-		beyond := tellBeyond(n, a.ctx, g.beyond, "the files observed to change"+inCorpus(g.root, g.inv, several), g.inv, "")
 		tellUnreadable(n, a.ctx, g.root, a.ctx.Unshown(g.root, g.unreadable), g.inv, several)
 		// A record file that cannot be read leaves the check incomplete.
-		if observed[g.root] && g.complete && told == len(g.unread) && beyond == len(g.beyond) {
+		if observed[g.root] && g.complete && told == len(g.unread) {
 			done = append(done, g.root)
 		}
 	}
@@ -167,14 +173,17 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 }
 
 // A check after a change asks for the explanations of the decisions that
-// bear on what changed and of those whose bearing the agent cannot tell,
-// not of every decision listed: each line shows a decision's statement,
-// which is enough to judge most of them. An edit with the edit tools still
-// requires its reading before it runs (beforeEdit). Nothing records a
-// decision judged not to bear on a change: it stays unread.
+// bear on what changed and of those the agent cannot rule out, not of
+// every decision listed: each line shows a decision's statement, which is
+// enough to judge most of them. Bearing is between a decision and a
+// change, so the agent cannot rule one out when it knows either side only
+// in part: a decision named only by its ID, or changes left out of a line
+// or named by a directory. Nothing records a decision judged not to bear
+// on a change: it stays unread, and the reading an edit with the edit tools
+// requires is decided as before (beforeEdit).
 const (
-	ChangeReadingWhich = "for each one that bears on what changed, or that you cannot tell does not,"
-	ChangeReadingLeft  = "A decision named only by its ID cannot be judged from this notice. Leaving one unread because it does not bear on the change does not count as reading it."
+	ChangeReadingWhich = "for each one that bears on what changed, or that you cannot rule out,"
+	ChangeReadingLeft  = "You cannot rule one out when it is named only by its ID, or when you do not know all of the changes it covers, as when a line leaves files out or names a directory. Leaving one unread because it does not bear on the change does not count as reading it."
 )
 
 // tellChanges lists the decisions of g under heading, followed by how to
