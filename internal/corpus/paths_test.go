@@ -410,3 +410,49 @@ func TestGitNamesAreNotSpelledThroughALink(t *testing.T) {
 		t.Errorf("got %q, %v; want src/OLD.java", got, err)
 	}
 }
+
+// A path is in the corpus holding each link it goes through, however many
+// repositories they lead through, and in the corpus of the directory it
+// reached when it cannot be resolved further: what was found before a
+// failure holds. A directory that cannot be searched may hold a corpus,
+// which IsRoot takes it to, so that loading reports its records as
+// unreadable rather than taking the one above for the nearest.
+func TestPlacesAreEveryRepositoryOnTheWay(t *testing.T) {
+	t.Parallel()
+	var roots [3]string
+	for i := range roots {
+		r, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.MkdirAll(filepath.Join(r, DirName), 0o755)
+		os.MkdirAll(filepath.Join(r, "src", "blocked"), 0o755)
+		roots[i] = r
+	}
+	a, b, c := roots[0], roots[1], roots[2]
+	if err := os.Symlink(b, filepath.Join(a, "vendor")); err != nil {
+		t.Skip(err)
+	}
+	os.Symlink(c, filepath.Join(b, "shared"))
+	got, err := new(Names).Places(filepath.Join(a, "vendor", "shared", "src", "x.go"))
+	want := []Place{{a, []string{"vendor/shared/src/x.go"}}, {b, []string{"shared/src/x.go"}}, {c, []string{"src/x.go"}}}
+	if err != nil || !slices.EqualFunc(got, want, func(p, q Place) bool { return p.Root == q.Root && slices.Equal(p.Rels, q.Rels) }) {
+		t.Errorf("through two links: got %v %v, want %v", got, err, want)
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // permissions do not keep a directory from being searched
+	}
+	blocked := filepath.Join(b, "src", "blocked")
+	os.Chmod(blocked, 0)
+	t.Cleanup(func() { os.Chmod(blocked, 0o755) })
+	got, err = new(Names).Places(filepath.Join(a, "vendor", "src", "blocked", "x.go"))
+	roots2 := func(ps []Place) (out []string) {
+		for _, p := range ps {
+			out = append(out, p.Root)
+		}
+		return out
+	}
+	if err == nil || !slices.Equal(roots2(got), []string{a, blocked}) {
+		t.Errorf("past a link, unresolved: got %v %v, want places in %s and %s, with an error", got, err, a, blocked)
+	}
+}

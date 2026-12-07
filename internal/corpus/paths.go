@@ -211,7 +211,8 @@ func meet(roots []string, p string) (string, string, error) {
 // the path goes through, as it stands at that link: from the directory
 // holding the link, through the link's name and on as written. The
 // directories are, for each link, the one holding it, which a corpus there
-// names it by, and the one holding the file: a corpus is found from a
+// names it by, and the one holding the file, or when the path cannot be
+// resolved, the one it reached: a corpus is found from a
 // directory reached, never by going up a path through a link, which
 // leads into the link's directory instead.
 //
@@ -221,7 +222,7 @@ func meet(roots []string, p string) (string, string, error) {
 // .., or once cleaned resolves where abs does. When abs cannot be
 // resolved, the forms that have no .., and why.
 func linked(abs string) (forms, homes []string, err error) {
-	resolved, crossed, err := walk(abs)
+	resolved, crossed, reached, err := walk(abs)
 	add := func(form string) {
 		plain := !slices.Contains(strings.Split(form, string(filepath.Separator)), "..")
 		form = filepath.Clean(form)
@@ -242,12 +243,10 @@ func linked(abs string) (forms, homes []string, err error) {
 		add(c.form)
 		homes = append(homes, c.dir)
 	}
-	switch {
-	case err == nil:
+	if err == nil {
 		homes = append(homes, filepath.Dir(resolved))
-	case len(crossed) == 0 && len(forms) > 0:
-		// Up to where it failed the path went through no link.
-		homes = append(homes, filepath.Dir(forms[0]))
+	} else {
+		homes = append(homes, reached)
 	}
 	return forms, homes, bare(err)
 }
@@ -335,7 +334,7 @@ const maxLinks = 40
 // Windows too, where the system takes it by name, and fails on a path
 // not there yet.
 func resolve(p string) (string, error) {
-	r, _, err := walk(p)
+	r, _, _, err := walk(p)
 	return r, err
 }
 
@@ -344,15 +343,17 @@ func resolve(p string) (string, error) {
 // link's name and on as it then stood, unresolved.
 type crossing struct{ dir, form string }
 
-// walk is resolve, which also returns where the path went through links.
-func walk(p string) (string, []crossing, error) {
+// walk is resolve, which also returns where the path went through links
+// and, when it fails, the directory it had reached: what was found before
+// a failure holds all the same.
+func walk(p string) (resolved string, crossed []crossing, reached string, err error) {
 	if dotDotByName {
 		p = filepath.Clean(p)
 	}
 	sep := string(filepath.Separator)
 	vol := filepath.VolumeName(p)
 	done, rest := vol+sep, strings.Split(p[len(vol):], sep)
-	var crossed []crossing
+	fail := func(err error) (string, []crossing, string, error) { return "", crossed, done, err }
 	for links := 0; len(rest) > 0; {
 		name := rest[0]
 		rest = rest[1:]
@@ -363,7 +364,7 @@ func walk(p string) (string, []crossing, error) {
 			// .. is looked up in the directory reached, which takes leave
 			// to search it, as any other name does.
 			if _, err := os.Stat(done + sep + ".."); err != nil {
-				return "", crossed, err
+				return fail(err)
 			}
 			done = filepath.Dir(done)
 			continue
@@ -372,27 +373,27 @@ func walk(p string) (string, []crossing, error) {
 		fi, err := os.Lstat(at)
 		switch {
 		case absent(err) && slices.Contains(rest, ".."):
-			return "", crossed, errPastMissing
+			return fail(errPastMissing)
 		case absent(err):
-			return filepath.Join(append([]string{at}, rest...)...), crossed, nil
+			return filepath.Join(append([]string{at}, rest...)...), crossed, "", nil
 		case err != nil:
-			return "", crossed, err
+			return fail(err)
 		case fi.Mode()&fs.ModeSymlink != 0:
 		case len(rest) > 0 && !fi.IsDir():
 			// Only a directory is gone through: the system refuses the
 			// path, whatever follows, .. included.
-			return "", crossed, &fs.PathError{Op: "resolve", Path: at, Err: syscall.ENOTDIR}
+			return fail(&fs.PathError{Op: "resolve", Path: at, Err: syscall.ENOTDIR})
 		default:
 			done = at
 			continue
 		}
 		if links++; links > maxLinks {
-			return "", crossed, errTooManyLinks
+			return fail(errTooManyLinks)
 		}
 		crossed = append(crossed, crossing{done, strings.Join(append([]string{at}, rest...), sep)})
 		target, err := os.Readlink(at)
 		if err != nil {
-			return "", crossed, err
+			return fail(err)
 		}
 		if filepath.IsAbs(target) {
 			v := filepath.VolumeName(target)
@@ -406,7 +407,7 @@ func walk(p string) (string, []crossing, error) {
 			done, rest = v+sep, strings.Split(q[len(v):], sep)
 		}
 	}
-	return done, crossed, nil
+	return done, crossed, "", nil
 }
 
 var errPastMissing = errors.New("a .. follows a directory that is not there, so the path names nothing that could be created")

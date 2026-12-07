@@ -14,7 +14,6 @@
 package gitcmd
 
 import (
-	"cmp"
 	"os"
 	"os/exec"
 	"strings"
@@ -38,18 +37,6 @@ var installed = []string{
 // could not do, with no trace a user's settings ask for, which these
 // variables override.
 var set = []string{"GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_TRACE2=0", "GIT_TRACE2_PERF=0", "GIT_TRACE2_EVENT=0"}
-
-// Folded returns the pathspec of the path rel, a directory with a trailing
-// slash or "" for the top, read as a path, never a pattern, but without
-// regard to case, and the variable a command given it must run with.
-// Where the file system ignores case, Git's index can name a directory in
-// another case than the directory has, and the name Chroniclr has for it
-// may be either: a pathspec in one case leaves the files Git names in the
-// other out. Magic is read only with GIT_LITERAL_PATHSPECS=0, so every
-// pathspec of such a command spells out that it is literal.
-func Folded(rel string) (spec, env string) {
-	return ":(literal,icase)" + cmp.Or(rel, "."), "GIT_LITERAL_PATHSPECS=0"
-}
 
 // Command returns a command running git with args in dir, or the current
 // directory when dir is "", in the environment described above.
