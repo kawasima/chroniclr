@@ -36,7 +36,7 @@ func runInit(env Env, args []string) error {
 	}
 	dir := filepath.Join(base, corpus.DirName)
 	if _, err := os.Lstat(dir); err == nil {
-		return fmt.Errorf("%s already exists", dir)
+		return fmt.Errorf("%s already exists", render.PathWord(dir))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -132,7 +132,7 @@ func runResolve(env Env, args []string) error {
 		if spellErr != nil {
 			return fmt.Errorf("could not tell how %s is spelled in the repository: %w", render.Word(*path), spellErr)
 		}
-		return fmt.Errorf("%s is outside the repository", *path)
+		return fmt.Errorf("%s is outside the repository", render.Word(*path))
 	}
 	unspelled := ""
 	if spellErr != nil {

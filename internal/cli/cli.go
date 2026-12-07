@@ -115,7 +115,7 @@ func corpusRoot(env Env) (string, error) {
 		root = filepath.Join(env.Dir, root)
 	}
 	if !corpus.IsRoot(root) {
-		return "", fmt.Errorf("--root %s: no %s there", env.Root, corpus.DirName)
+		return "", fmt.Errorf("--root %s: no %s there", render.Word(env.Root), corpus.DirName)
 	}
 	return filepath.Clean(root), nil
 }
