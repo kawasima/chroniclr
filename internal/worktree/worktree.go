@@ -32,6 +32,13 @@
 // gone changed every file under its directory, which can no longer be
 // listed and is named as the directory, with a trailing slash.
 //
+// A path can hold a file at one moment and a repository at another, and
+// Git records each moment (HEAD, the index, the working tree) with a mode
+// of its own. So what a path is, is never read from one of them: a moment
+// holds a file there when its mode is a file's, and a repository is there
+// while the directory holds .git. A file replaced by a repository is a
+// file gone and a repository that appeared, and the reverse is both too.
+//
 // Two snapshots show the difference between two moments, not the history
 // between them: a file changed and restored between them is not seen.
 package worktree
@@ -279,7 +286,7 @@ func (s *Snapshot) links(prefix string, prev *Snapshot) ([]string, error) {
 	var links []string
 	for _, e := range strings.Split(string(out), "\x00") {
 		// mode SP type SP object TAB path
-		if meta, rel, ok := strings.Cut(e, "\t"); ok && strings.Contains(meta, " commit ") {
+		if meta, rel, ok := strings.Cut(e, "\t"); ok && strings.Fields(meta)[0] == gitlink {
 			links = append(links, rel)
 		}
 	}
@@ -306,13 +313,15 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	}
 	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}}
 	removed := map[string]bool{}
-	// Where repositories may be nested: the submodules in the index, which
-	// are HEAD's but for those the status shows, and the repositories Git
-	// does not track.
-	linked := map[string]bool{}
-	var nested []string
+	// A path may hold a file and a repository at different moments, so an
+	// entry is not of one kind: it is about a file where one of its modes
+	// is a file's, and may be about a repository where one is a
+	// submodule's. Where repositories may be nested: such paths, the
+	// submodules HEAD holds and the repositories Git does not track.
+	maybeRepo := map[string]bool{}
 	for _, e := range strings.Split(string(out), "\x00") {
 		var rel string
+		var modes []string
 		switch {
 		case strings.HasPrefix(e, "# branch.oid "):
 			if oid := strings.TrimPrefix(e, "# branch.oid "); oid != "(initial)" {
@@ -320,11 +329,9 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 			}
 			continue
 		case strings.HasPrefix(e, "1 "): // 1 XY sub mH mI mW hH hI path
-			rel = field(e, 8)
-			if e[5] == 'S' { // the sub field
-				// A submodule, in the index while its mode there is one.
-				linked[rel] = strings.HasPrefix(field(e, 4), "160000 ")
-				continue
+			rel, modes = field(e, 8), strings.Fields(e)[3:6]
+			if !slices.ContainsFunc(modes, isFile) {
+				break
 			}
 			// Exactly one of the index and the working tree differs from
 			// what is before it, so the file differs from HEAD; a file
@@ -337,12 +344,12 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 				s.differs[rel] = true
 			}
 		case strings.HasPrefix(e, "u "): // u XY sub m1 m2 m3 mW h1 h2 h3 path
-			rel = field(e, 10)
+			rel, modes = field(e, 10), strings.Fields(e)[3:7]
 		case strings.HasPrefix(e, "? "):
-			rel = e[2:]
+			rel, modes = e[2:], []string{"100644"}
 			if dir, ok := strings.CutSuffix(rel, "/"); ok {
 				// Git lists a repository it does not track as one entry.
-				nested = append(nested, dir)
+				maybeRepo[dir] = true
 				continue
 			}
 			s.differs[rel] = true
@@ -350,9 +357,14 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		if rel == "" {
 			continue
 		}
-		var err error
-		if s.Dirty[rel], err = s.file(rel); err != nil {
-			return nil, err
+		if slices.Contains(modes, gitlink) {
+			maybeRepo[rel] = true
+		}
+		if slices.ContainsFunc(modes, isFile) {
+			var err error
+			if s.Dirty[rel], err = s.file(rel); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// An untracked file removed from the index may be what HEAD holds.
@@ -365,25 +377,25 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	}
 	s.Links, s.LinksOf = links, s.Head
 	for _, rel := range links {
-		if _, ok := linked[rel]; !ok {
-			linked[rel] = true
-		}
+		maybeRepo[rel] = true
 	}
-	// A submodule is a repository while it is checked out: its directory
-	// holds .git. One that is not has no files.
-	for rel, in := range linked {
-		if !in {
+	for rel := range maybeRepo {
+		// A repository is there while its directory holds .git, as for
+		// the tree itself (locate); a submodule not checked out has no
+		// files.
+		dir := filepath.Join(top, filepath.FromSlash(rel))
+		fi, err := os.Lstat(dir)
+		if err == nil && fi.IsDir() {
+			_, err = os.Lstat(filepath.Join(dir, ".git"))
+		} else if err == nil {
 			continue
 		}
-		_, err := os.Lstat(filepath.Join(top, filepath.FromSlash(rel), ".git"))
 		switch {
-		case err == nil:
-			nested = append(nested, rel)
-		case !errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
 			return nil, err
 		}
-	}
-	for _, rel := range nested {
 		var p *Snapshot
 		if prev != nil {
 			p = prev.Nested[rel+"/"]
@@ -400,6 +412,14 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	return s, nil
 }
 
+// gitlink is the mode of a submodule's entry, which holds a commit of
+// another repository rather than a file.
+const gitlink = "160000"
+
+// isFile reports whether an entry of mode holds a file: anything but a
+// submodule or nothing (000000).
+func isFile(mode string) bool { return mode != gitlink && strings.Trim(mode, "0") != "" }
+
 // field returns what follows the first n space-separated fields of e.
 func field(e string, n int) string {
 	parts := strings.SplitN(e, " ", n+1)
@@ -409,8 +429,8 @@ func field(e string, n int) string {
 	return parts[n]
 }
 
-// file identifies what rel holds now. A file that is not there is
-// "absent"; a file that could not be examined was not observed, so it is an
+// file identifies what rel holds now. A file that is not there, or a
+// directory, such as a repository nested there, is "absent"; a file that could not be examined was not observed, so it is an
 // error, not a state of the file: a snapshot that held it would make two
 // different contents look the same.
 func (s *Snapshot) file(rel string) (File, error) {
@@ -421,6 +441,9 @@ func (s *Snapshot) file(rel string) (File, error) {
 	}
 	if err != nil {
 		return File{}, err
+	}
+	if fi.IsDir() {
+		return File{Sum: "absent"}, nil
 	}
 	meta, err := metadata(path, fi)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -492,7 +515,8 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	for _, rel := range rels {
 		want[rel] = true
 	}
-	var entries strings.Builder
+	// The files from holds, by path, as ls-tree lists them.
+	held := map[string]string{}
 	if from != "" {
 		// Only the files compared are listed, unless naming them would make
 		// the command line too long for some systems.
@@ -505,23 +529,29 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 			return nil, err
 		}
 		for _, e := range strings.Split(string(out), "\x00") {
-			// mode SP type SP object TAB path; a submodule is not looked at.
-			meta, rel, ok := strings.Cut(e, "\t")
-			if !ok || !want[rel] || strings.Contains(meta, " commit ") {
-				continue
+			// mode SP type SP object TAB path
+			if meta, rel, ok := strings.Cut(e, "\t"); ok && want[rel] && isFile(strings.Fields(meta)[0]) {
+				held[rel] = e
 			}
-			delete(want, rel)
-			entries.WriteString(e + "\x00")
 		}
 	}
+	// A file that is on one side only differs; Git compares the files on
+	// both.
 	var out []string
-	// What from does not hold differs if it is there now.
-	for rel := range want {
-		f, err := s.file(rel)
-		if err != nil {
-			return nil, err
+	var entries strings.Builder
+	for _, rel := range rels {
+		f, ok := s.Dirty[rel]
+		if !ok {
+			var err error
+			if f, err = s.file(rel); err != nil {
+				return nil, err
+			}
 		}
-		if f.Sum != "absent" {
+		e, inFrom := held[rel]
+		switch there := f.Sum != "absent"; {
+		case there && inFrom:
+			entries.WriteString(e + "\x00")
+		case there || inFrom:
 			out = append(out, rel)
 		}
 	}
@@ -582,7 +612,8 @@ func (s *Snapshot) between(from, prefix string) ([]string, error) {
 	if spec == "" {
 		spec = "."
 	}
-	// A submodule's entry is not a file: its files are its repository's.
+	// A path differs as a file where either commit holds a file there: a
+	// submodule's entry is not one, its files are its repository's.
 	var rels []string
 	switch to := s.Head; {
 	case from == "" && to == "":
@@ -594,18 +625,20 @@ func (s *Snapshot) between(from, prefix string) ([]string, error) {
 		}
 		for _, e := range strings.Split(string(out), "\x00") {
 			// mode SP type SP object TAB path
-			if meta, rel, ok := strings.Cut(e, "\t"); ok && !strings.Contains(meta, " commit ") {
+			if meta, rel, ok := strings.Cut(e, "\t"); ok && isFile(strings.Fields(meta)[0]) {
 				rels = append(rels, rel)
 			}
 		}
 	default:
-		out, err := git(s.Top, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all", from, to, "--", spec)
+		out, err := git(s.Top, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", from, to, "--", spec)
 		if err != nil {
 			return nil, err
 		}
-		for _, rel := range strings.Split(string(out), "\x00") {
-			if rel != "" {
-				rels = append(rels, rel)
+		// :mode mode object object status NUL path NUL, for each path
+		parts := strings.Split(string(out), "\x00")
+		for i := 0; i+1 < len(parts); i += 2 {
+			if modes := strings.Fields(strings.TrimPrefix(parts[i], ":")); len(modes) > 1 && (isFile(modes[0]) || isFile(modes[1])) {
+				rels = append(rels, parts[i+1])
 			}
 		}
 	}
