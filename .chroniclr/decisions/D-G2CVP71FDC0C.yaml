@@ -1,0 +1,136 @@
+id: D-G2CVP71FDC0C
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. What a path holds, a file, nothing, a repository (a directory holding .git) or a directory whose entries hold what they do, is decided in one place (worktree look) from the file system alone, resolving the path as Git does (Snapshot.stat): nothing is there under a path that is not a directory of the tree, a symbolic link to a directory included, since Git follows no link inside the tree. Git only names paths: the status vouches for a file it compared, and every other path Git names, a submodule in any moment, a repository it does not track, or a file the index marks as assumed unchanged or to be skipped, is looked at, and a file or nothing there is listed whatever Git said, its going and coming back, a sparse checkout''s included, being changes. Every nested repository, clean or not, is recorded and compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, and one that is gone changed every file under its directory, kept as the directory with a trailing slash, which concerns every scope that could hold a file under it. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation. A random test holds what is reported to what the file system, read following no link, shows changed, in both directions.'
+rationale: 'A further review showed that the rule that nothing is under a path that is not a directory was applied through the operating system''s path resolution, which follows a link on the way to a path, while Git follows none in the working tree: a directory moved out and linked back hid the removal of the files under it, whose metadata stayed the same. Resolving every path of the tree the way Git does, in the one function through which look and file reach the file system, makes the snapshot''s tree Git''s tree. The random test had no links among its moves and accepted any file reported whose content stayed, so neither a link nor over-reporting could be found; reading the tree as Git does, adding links and holding each reported file to having been written, another file, or in a repository that appeared or went, lets it find both.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'D-NCCBBGW7BBWR decided what a path holds in one place from the file system. An eighth review of PR #19, pasted into the session without an author, showed with Git 2.47.3 on Linux that moving a directory holding a changed file out of the tree and linking it back left the file''s lstat unchanged while Git took it as removed, so the removal was not reported, and that the model test could not tell a file reported but untouched. Tightening the test also showed that a repository initialised over files the outer tree tracks is not named by Git; Git goes on comparing those files, so nothing is missed.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, whatever Git records of its path and whatever is there
+  priority: must
+- id: K2
+  text: The snapshot's tree is the tree Git sees
+  priority: must
+- id: K3
+  text: A combination nobody thought of, missed or over-reported, is found by a test before a review
+  priority: must
+- id: K4
+  text: An ordinary observation costs little next to git status
+  priority: high
+options:
+- id: O1
+  text: Resolve every path of the tree as Git does in one function, caching which paths are directories; test with links and hold reports in both directions
+  chosen: true
+- id: O2
+  text: Resolve paths with os.Lstat, which follows links on the way
+  chosen: false
+  rejectedBecause: A file reached through a link is not a file of Git's tree; a directory moved out and linked back hid a removal. Chosen in D-NCCBBGW7BBWR.
+- id: O3
+  text: Check the parents for links only in since, where the missed removal showed
+  chosen: false
+  rejectedBecause: look reads the tree too, and a second place resolving paths is the shape that produced earlier findings.
+- id: O4
+  text: Treat the files of a repository that appeared as changes the test requires
+  chosen: false
+  rejectedBecause: A repository initialised over files the outer tree tracks is not named by Git, which goes on comparing those files, so nothing is missed; the spec's rule only allows reporting more.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Over 300 runs of 10 steps with links and directories moved out and linked back, every change is reported and nothing is reported of a file left alone.
+  claims:
+  - C1
+- option: O2
+  criterion: K2
+  stance: con
+  text: The same test fails the previous code on a changed file whose directory was linked back, and the table cases fail it for every mark.
+  claims:
+  - C2
+  - C3
+- option: O1
+  criterion: K3
+  stance: pro
+  text: A Since that reports every dirty file fails the test in every run.
+  claims:
+  - C4
+claims:
+- id: C1
+  text: TestSinceSeesWhatTheFileSystemShows passes with CHRONICLR_WORKTREE_RUNS=300x10.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:b276a43
+- id: C2
+  text: With internal/worktree/worktree.go as at git:c2c1292, TestSinceSeesWhatTheFileSystemShows at 300x10 fails reporting [sub sub/b] for sub/a changed and sub moved out and linked back.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:b276a43
+- id: C3
+  text: The six TestSinceReportsWhatFilesHoldNotWhatGitSays cases of a changed file whose directory is moved out and linked back fail with the code as at git:c2c1292 and pass at git:b276a43.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:b276a43
+- id: C4
+  text: With since reporting every file dirty before, TestSinceSeesWhatTheFileSystemShows at 20x10 fails all 20 runs on a file reported that did not change.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:b276a43
+- id: C5
+  text: With Git 2.47.3, after git init in a directory whose file r/f the outer repository tracks, the outer status still reports r/f modified when it changes and lists a new file r/g as untracked.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git status --porcelain=v2 in a scratch repository
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - A directory replaced by a link to one reports the files it held as gone and the link as new.
+  - CI runs the random test on every platform, longer on Linux; links are left out on Windows.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A removed nested repository concerns every decision whose scope could hold a file under it, including some that held none of its files.
+  - A pattern with a brace is taken to reach into any directory.
+  - A nested repository inside an ignored directory, or initialised over files the outer tree tracks, is not seen as a repository.
+  - Every file in a submodule's directory without .git is examined at every observation, ignored or not.
+  - Every observation costs one more Git process.
+  - In a sparse checkout the session state holds every file outside it as absent.
+  - A link where a submodule is makes Git, and so the observation, fail.
+  - The random test allows a file reported whose content is as it was when it was written to or its repository appeared or went.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Sparse checkouts large enough that the session state's size slows hooks.
+- text: A platform says a path under a file is not there with an error that is neither ErrNotExist nor ENOTDIR.
+- text: Git starts following links inside the working tree, or Windows junctions turn out to be read by Git as directories.
+supersedes:
+- D-NCCBBGW7BBWR
+recorded:
+  at: '2026-12-07T01:25:28Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: b276a435e1742dc6e2ef3758f098d5f5880b9508
