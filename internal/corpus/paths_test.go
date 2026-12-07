@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -213,8 +214,9 @@ func TestNamesAFileSystemTellsApartStayApart(t *testing.T) {
 
 // A path is in every repository it reaches: through a link from one into
 // another it is in both, under its spellings in each. A file not created
-// yet, under directories not created yet, and a path through a file, which
-// names nothing, are in the repository above them.
+// yet, under directories not created yet, is in the repository above it; a
+// path through a file, which the system refuses, is in it as written, with
+// an error.
 func TestPlacesAreEveryRepositoryAPathReaches(t *testing.T) {
 	t.Parallel()
 	var roots [2]string
@@ -233,31 +235,35 @@ func TestPlacesAreEveryRepositoryAPathReaches(t *testing.T) {
 		t.Skip(err)
 	}
 	cases := []struct {
-		path string
-		want []Place
+		path    string
+		want    []Place
+		refused bool
 	}{
-		{filepath.Join(a, "vendor", "x.go"), []Place{{a, []string{"vendor/x.go"}}, {b, []string{"src/x.go"}}}},
-		{filepath.Join(a, "new", "dir", "x.go"), []Place{{a, []string{"new/dir/x.go"}}}},
-		{filepath.Join(a, "file", "x.go"), []Place{{a, []string{"file/x.go"}}}},
-		{filepath.Join(t.TempDir(), "x.go"), nil},
+		{filepath.Join(a, "vendor", "x.go"), []Place{{a, []string{"vendor/x.go"}}, {b, []string{"src/x.go"}}}, false},
+		{filepath.Join(a, "new", "dir", "x.go"), []Place{{a, []string{"new/dir/x.go"}}}, false},
+		{filepath.Join(a, "file", "x.go"), []Place{{a, []string{"file/x.go"}}}, runtime.GOOS != "windows"},
+		{filepath.Join(t.TempDir(), "x.go"), nil, false},
 	}
 	for _, c := range cases {
 		got, err := new(Names).Places(c.path)
-		if err != nil || !slices.EqualFunc(got, c.want, func(p, q Place) bool { return p.Root == q.Root && slices.Equal(p.Rels, q.Rels) }) {
+		if (err != nil) != c.refused || !slices.EqualFunc(got, c.want, func(p, q Place) bool { return p.Root == q.Root && slices.Equal(p.Rels, q.Rels) }) {
 			t.Errorf("%s: got %v %v, want %v", c.path, got, err, c.want)
 		}
 	}
 }
 
-// Every spelling found for a file not yet created reaches the file that
-// writing through the path creates, whatever links and .. it goes through:
-// the file system, not the string, says where a path leads. The paths are
-// the reviewed cases and random ones over links whose targets climb with
-// .. from where they lead.
+// The spellings found for a file not yet created are those of the file
+// that writing through the path creates, whatever links and .. it goes
+// through: each reaches that file, and the name the file system lists it
+// under is one of them. A path the system refuses, as one through a file,
+// is an error. The file system, not the string, says where a path leads.
+// The paths are the reviewed cases and random ones over links whose
+// targets climb with .. from where they lead, and over files.
 func TestSpellingsReachTheFileWritingCreates(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	os.MkdirAll(filepath.Join(root, "src", "deep"), 0o755)
+	os.WriteFile(filepath.Join(root, "plain.txt"), nil, 0o644)
 	links := map[string]string{
 		"jump":        "src/deep",
 		"alias.java":  "jump/../New.java",
@@ -265,49 +271,61 @@ func TestSpellingsReachTheFileWritingCreates(t *testing.T) {
 		"chain.java":  "alias2.java",
 		"alias2.java": "jump/../../Chain.java",
 		"up":          "src/deep/..",
+		"flink":       "plain.txt",
 	}
 	for name, target := range links {
 		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
 			t.Skip(err)
 		}
 	}
-	paths := []string{"alias.java", "abs.java", "chain.java", "jump/../Written.java", "up/deep/../W2.java", "jump/./../../W3.java"}
-	words := []string{"jump", "up", "src", "deep", "..", ".", "jump/..", "up/.."}
+	paths := []string{"alias.java", "abs.java", "chain.java", "jump/../Written.java", "up/deep/../W2.java", "jump/./../../W3.java",
+		"plain.txt/../F1.java", "flink/../F2.java", "plain.txt/F3.java"}
+	words := []string{"jump", "up", "src", "deep", "..", ".", "jump/..", "up/..", "plain.txt", "flink"}
 	rnd := rand.New(rand.NewPCG(1, 2))
-	for i := range 200 {
+	for i := range 300 {
 		var p []string
 		for range 1 + rnd.IntN(4) {
 			p = append(p, words[rnd.IntN(len(words))])
 		}
 		paths = append(paths, strings.Join(append(p, fmt.Sprintf("R%d.java", i)), "/"))
 	}
-	created := 0
+	created, refused := 0, 0
 	for _, rel := range paths {
 		path := root + string(filepath.Separator) + filepath.FromSlash(rel)
 		rels, err := new(Names).RelPaths(root, path)
 		before := files(root)
-		if os.WriteFile(path, nil, 0o644) != nil {
+		if werr := os.WriteFile(path, nil, 0o644); werr != nil {
+			if errors.Is(werr, syscall.ENOTDIR) {
+				refused++
+				if err == nil {
+					t.Errorf("%s: the system refuses it (%v), but it was spelled %q", rel, werr, rels)
+				}
+			}
 			continue // nothing can be created there
 		}
 		created++
-		file, _ := os.Stat(path)
-		// Where the file was created is what the file system lists.
-		appeared := len(files(root)) > len(before)
 		if err != nil {
 			t.Errorf("%s: %v", rel, err)
 		}
+		file, _ := os.Stat(path)
 		for _, r := range rels {
 			fi, serr := os.Stat(filepath.Join(root, filepath.FromSlash(r)))
 			if serr != nil || !os.SameFile(fi, file) {
 				t.Errorf("%s: spelling %s does not reach the file created", rel, r)
 			}
 		}
-		if appeared && len(rels) == 0 {
-			t.Errorf("%s: the file created is in the repository, with no spelling", rel)
+		for _, f := range files(root) {
+			if slices.Contains(before, f) {
+				continue
+			}
+			listed, _ := filepath.Rel(root, f)
+			if !slices.Contains(rels, filepath.ToSlash(listed)) {
+				t.Errorf("%s: created as %s, not among its spellings %q", rel, listed, rels)
+			}
 		}
 	}
-	if created < len(paths)/4 {
-		t.Errorf("only %d of %d paths could be written", created, len(paths))
+	if created < len(paths)/4 || runtime.GOOS != "windows" && refused == 0 {
+		t.Errorf("of %d paths, %d could be written and %d were refused", len(paths), created, refused)
 	}
 }
 
@@ -321,4 +339,54 @@ func files(root string) []string {
 		return nil
 	})
 	return out
+}
+
+// A path goes only through directories, as the system takes it: a .. after
+// a directory, or a link to one, leaves the directory reached; after a
+// file, a link to one, or a name that is not there, the path names
+// nothing. Windows takes .. by the name before it, and is left out.
+func TestAPathGoesOnlyThroughDirectories(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes .. by the name before it")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(root, "dir", "sub"), 0o755)
+	os.WriteFile(filepath.Join(root, "file"), nil, 0o644)
+	os.Symlink(filepath.Join(root, "dir", "sub"), filepath.Join(root, "dlink"))
+	os.Symlink(filepath.Join(root, "file"), filepath.Join(root, "flink"))
+	for p, want := range map[string]string{
+		"dir/../target":     filepath.Join(root, "target"),
+		"dlink/../target":   filepath.Join(root, "dir", "target"),
+		"file/../target":    "",
+		"flink/../target":   "",
+		"missing/../target": "",
+	} {
+		got, err := resolve(root + "/" + p)
+		if (err == nil) != (want != "") || err == nil && got != want {
+			t.Errorf("%s: got %q, %v; want %q", p, got, err, want)
+		}
+	}
+}
+
+// A name Git reports is spelled following no link: a directory of the
+// tree that a link replaced is not looked into, since the file behind the
+// link is not the one Git names, even where the file system folds case.
+func TestGitNamesAreNotSpelledThroughALink(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	ext := t.TempDir()
+	os.WriteFile(filepath.Join(ext, "old.java"), nil, 0o644)
+	if err := os.Symlink(ext, filepath.Join(root, "src")); err != nil {
+		t.Skip(err)
+	}
+	if _, err := os.Lstat(filepath.Join(ext, "OLD.java")); err != nil && os.Getenv("CHRONICLR_CASEFOLD") != "" {
+		t.Fatal(err)
+	}
+	if got, err := new(Names).Stored(root, "src/OLD.java"); err != nil || got != "src/OLD.java" {
+		t.Errorf("got %q, %v; want src/OLD.java", got, err)
+	}
 }

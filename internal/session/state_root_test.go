@@ -12,7 +12,10 @@ import (
 // that cannot be looked at keeps the path given.
 func TestRootIsTheDirectoryNotItsSpelling(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	repo := filepath.Join(dir, "Repo")
 	other := filepath.Join(dir, "Other")
 	os.Mkdir(repo, 0o755)
@@ -37,5 +40,40 @@ func TestRootIsTheDirectoryNotItsSpelling(t *testing.T) {
 		if got := s.Root(p); got != p {
 			t.Errorf("Root(%s) = %s", p, got)
 		}
+	}
+}
+
+// A key leads to the directory it was made for as long as it is kept: a
+// repository first met through a link is kept under where the link led,
+// so pointing the link at another repository, or removing it, neither
+// moves the key nor merges the two.
+func TestRootOutlivesTheLinkItWasMetThrough(t *testing.T) {
+	t.Parallel()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, link := filepath.Join(dir, "repo-a"), filepath.Join(dir, "repo-b"), filepath.Join(dir, "current")
+	os.Mkdir(a, 0o755)
+	os.Mkdir(b, 0o755)
+	if err := os.Symlink(a, link); err != nil {
+		t.Skip(err)
+	}
+	var s State
+	key := s.Root(link)
+	s.Work.Meet(key)
+	if key != a {
+		t.Fatalf("met through the link, kept under %s, want %s", key, a)
+	}
+	os.Remove(link)
+	if got := s.Root(a); got != a {
+		t.Errorf("after the link was removed, Root(%s) = %s", a, got)
+	}
+	os.Symlink(b, link)
+	if got := s.Root(link); got != b {
+		t.Errorf("after the link was pointed at %s, Root(link) = %s", b, got)
+	}
+	if got := s.Root(a); got != a {
+		t.Errorf("Root(%s) = %s", a, got)
 	}
 }

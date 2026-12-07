@@ -242,3 +242,26 @@ func TestARepositoryUnderADirectoryThatCannotBeListedIsChecked(t *testing.T) {
 		t.Errorf("not checked: %v %s", err, raw)
 	}
 }
+
+// Each file a command names is checked on its own, under its own
+// spellings: two files of one repository are each told their decisions,
+// and an exclusion that holds one of them does not take the other out.
+func TestEveryFileACommandNamesIsChecked(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	const parserID, notParserID = "D-0000000000PA", "D-0000000000PB"
+	mustCreate(t, root, parserID, newDecision(parserID, decision.ForcePrecedent, "src/parser/**"))
+	d := newDecision(notParserID, decision.ForcePrecedent, "src/**")
+	d.Scope.Exclude = []string{"src/parser/**"}
+	mustCreate(t, root, notParserID, d)
+	write(t, root, "src/ast/Node.java", "class Node {}\n")
+	write(t, root, "src/parser/Parser.java", "class Parser {}\n")
+	ctx := shell(t, root, nil, "cat src/ast/Node.java src/parser/Parser.java", "")
+	node, parser, _ := strings.Cut(ctx, "cover src/parser/Parser.java")
+	if !strings.Contains(node, preferredID) || !strings.Contains(node, notParserID) {
+		t.Errorf("Node.java was not told its decisions: %s", ctx)
+	}
+	if !strings.Contains(parser, parserID) || strings.Contains(parser, notParserID) {
+		t.Errorf("Parser.java was not told its decisions: %s", ctx)
+	}
+}

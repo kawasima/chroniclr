@@ -341,11 +341,18 @@ type State struct {
 
 // Root returns the path under which s keeps what concerns the repository at
 // dir: the one it already keeps that is the same directory, whichever path
-// reached it, through a symbolic link or in another case, or else dir.
+// reached it, through a symbolic link or in another case, or else dir with
+// its symbolic links resolved. A key is kept for the session and its tree
+// is observed through it, so it must lead to the same directory as long as
+// it is kept: a link on the way could be pointed elsewhere, or removed,
+// and the key would then observe another repository's tree, or none.
 // Sameness is the file system's (os.SameFile), not a spelling, so it needs
-// no name to be read, and a directory that cannot be looked at is kept
-// under the path given, which is at worst a second key for it.
+// no name to be read; a directory that cannot be looked at is kept under
+// the path given, which is at worst a second key for it.
 func (s *State) Root(dir string) string {
+	if r, err := corpus.Resolve(dir); err == nil {
+		dir = r
+	}
 	known := slices.Collect(maps.Keys(s.Work.Trees))
 	known = append(known, s.Turn.Roots...)
 	for _, c := range append([]*Context{&s.Context}, slices.Collect(maps.Values(s.Agents))...) {
@@ -354,13 +361,9 @@ func (s *State) Root(dir string) string {
 	if slices.Contains(known, dir) {
 		return dir
 	}
-	fi, err := os.Stat(dir)
-	if err != nil {
-		return dir
-	}
 	slices.Sort(known)
 	for _, k := range slices.Compact(known) {
-		if ki, err := os.Stat(k); err == nil && os.SameFile(fi, ki) {
+		if corpus.SameDir(k, dir) {
 			return k
 		}
 	}

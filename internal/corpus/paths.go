@@ -25,11 +25,14 @@ type Names struct {
 
 type storedName struct {
 	name string
+	mode fs.FileMode // of the entry, its link not followed
 	err  error
 }
 
-// Place is a corpus a file is in: the corpus's root and the file's
-// spellings below it (RelPaths).
+// Place is a corpus one file is in: the corpus's root and the file's
+// spellings below it (RelPaths). The spellings are of one file, since a
+// scope matches a file when it holds any of them and excludes it when it
+// excludes any: places of several files are kept apart, never merged.
 type Place struct {
 	Root string
 	Rels []string
@@ -37,7 +40,8 @@ type Place struct {
 
 // Places returns every corpus the file at path is in: the one above the
 // path as written and the one above it with symbolic links resolved, each
-// once, with the file's spellings in it. A link from one repository into
+// once, however its root is spelled (SameDir), with all the file's
+// spellings in it. A link from one repository into
 // another puts the file in both, since the scopes of each hold it. What
 // was found is returned with an error for what could not be; an error
 // names no path.
@@ -57,14 +61,35 @@ func (n *Names) Places(path string) ([]Place, error) {
 		case err != nil:
 			errs = append(errs, bare(err))
 			continue
-		case slices.ContainsFunc(out, func(p Place) bool { return p.Root == root }):
-			continue
 		}
 		rels, err := n.below(root, forms)
 		errs = append(errs, err)
-		out = append(out, Place{root, rels})
+		i := slices.IndexFunc(out, func(p Place) bool { return SameDir(p.Root, root) })
+		if i < 0 {
+			out = append(out, Place{Root: root})
+			i = len(out) - 1
+		}
+		for _, r := range rels {
+			if !slices.Contains(out[i].Rels, r) {
+				out[i].Rels = append(out[i].Rels, r)
+			}
+		}
 	}
 	return out, errors.Join(errs...)
+}
+
+// SameDir reports whether a and b are the same directory, by the file
+// system, whatever spells them.
+func SameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // RelPaths returns the slash-separated paths of path relative to root, each
@@ -118,7 +143,7 @@ func (n *Names) below(root string, forms []string) ([]string, error) {
 			continue
 		}
 		add(below)
-		stored, err := n.storedBelow(r, below)
+		stored, err := n.storedBelow(r, below, true)
 		if err != nil {
 			errs = append(errs, bare(err))
 			continue
@@ -131,9 +156,12 @@ func (n *Names) below(root string, forms []string) ([]string, error) {
 // Stored returns rel, a slash-separated path below the directory dir, with
 // each name as its directory stores it, following no link: it is how a
 // name in a working tree, such as one Git reports, is spelled, since Git
-// follows no link inside the tree. An error names no path.
+// follows no link inside the tree. From a name that is not a directory of
+// the tree, such as a link that replaced a directory Git still names, the
+// rest is kept as given, since what is behind it is not the file Git
+// names. An error names no path.
 func (n *Names) Stored(dir, rel string) (string, error) {
-	stored, err := n.storedBelow(dir, filepath.FromSlash(rel))
+	stored, err := n.storedBelow(dir, filepath.FromSlash(rel), false)
 	return filepath.ToSlash(stored), bare(err)
 }
 
@@ -233,6 +261,10 @@ func Path(dir, p string) (string, error) {
 	return forms[0], nil
 }
 
+// Resolve returns the absolute path p with its symbolic links resolved,
+// as the system resolves it when p is opened (resolve).
+func Resolve(p string) (string, error) { return resolve(p) }
+
 // dotDotByName is whether the system takes .. by the name before it, as
 // Windows does, rather than by the directory reached.
 const dotDotByName = runtime.GOOS == "windows"
@@ -275,8 +307,9 @@ const maxLinks = 40
 // is not there yet, such as alias.java -> src/New.java, is followed to
 // its target, where writing through it creates the file. A .. after a name
 // that is not there names nothing the system could create, and is an
-// error, as is any failure other than a name not being there, such as a
-// loop of links or a directory that cannot be searched. It is not
+// error, as is a name before others that is not a directory, and any
+// failure other than a name not being there, such as a loop of links or a
+// directory that cannot be searched. It is not
 // filepath.EvalSymlinks, which takes .. by the directory reached on
 // Windows too, where the system takes it by name, and fails on a path
 // not there yet.
@@ -306,7 +339,12 @@ func resolve(p string) (string, error) {
 			return filepath.Join(append([]string{at}, rest...)...), nil
 		case err != nil:
 			return "", err
-		case fi.Mode()&fs.ModeSymlink == 0:
+		case fi.Mode()&fs.ModeSymlink != 0:
+		case len(rest) > 0 && !fi.IsDir():
+			// Only a directory is gone through: the system refuses the
+			// path, whatever follows, .. included.
+			return "", &fs.PathError{Op: "resolve", Path: at, Err: syscall.ENOTDIR}
+		default:
 			done = at
 			continue
 		}
@@ -361,19 +399,21 @@ func (n *Names) names(dir string) ([]string, error) {
 // holds it under; from the first component that is not there, the rest is
 // kept as written, so a file about to be created is placed where it will
 // be. Symbolic links are not resolved: a link is named as its directory
-// stores it.
+// stores it. With follow, the names after a link are looked up where it
+// leads, as for a path an agent wrote through it; without, the rest after
+// any name that is not a directory, a link included, is kept as written.
 //
 // The names come from the directories themselves, not from what the
 // platform or Go takes for equal names, so it holds on any file system,
 // whichever case and normalization it ignores.
-func (n *Names) storedBelow(dir, rel string) (string, error) {
+func (n *Names) storedBelow(dir, rel string, follow bool) (string, error) {
 	if rel == "" {
 		return "", nil
 	}
 	names := strings.Split(rel, string(filepath.Separator))
 	at := dir
 	for i, name := range names {
-		got, err := n.storedName(at, name)
+		got, mode, err := n.storedName(at, name)
 		if absent(err) {
 			break
 		}
@@ -382,6 +422,9 @@ func (n *Names) storedBelow(dir, rel string) (string, error) {
 		}
 		names[i] = got
 		at = filepath.Join(at, got)
+		if !follow && !mode.IsDir() {
+			break
+		}
 	}
 	return filepath.Join(names...), nil
 }
@@ -399,24 +442,30 @@ var (
 // Two entries can be the same file, hard links, so sameness alone names an
 // entry only when one entry has it; when more do, which of them name
 // reached is not known, and that is an error.
-func (n *Names) storedName(dir, name string) (string, error) {
+func (n *Names) storedName(dir, name string) (string, fs.FileMode, error) {
 	p := filepath.Join(dir, name)
 	s, ok := n.stored[p]
 	if !ok {
-		s.name, s.err = n.findStored(dir, name)
+		s = n.findStored(dir, name)
 		if n.stored == nil {
 			n.stored = map[string]storedName{}
 		}
 		n.stored[p] = s
 	}
-	return s.name, s.err
+	return s.name, s.mode, s.err
 }
 
-func (n *Names) findStored(dir, name string) (string, error) {
+func (n *Names) findStored(dir, name string) storedName {
 	target, err := os.Lstat(filepath.Join(dir, name))
 	if err != nil {
-		return "", err
+		return storedName{err: err}
 	}
+	got, err := n.entryOf(dir, name, target)
+	return storedName{got, target.Mode(), err}
+}
+
+// entryOf returns the entry of dir that name reaches, target.
+func (n *Names) entryOf(dir, name string, target fs.FileInfo) (string, error) {
 	entries, err := n.names(dir)
 	if err != nil {
 		return "", err

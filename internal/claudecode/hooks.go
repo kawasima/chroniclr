@@ -316,15 +316,12 @@ func unspelled(path string, err error) error {
 	return fmt.Errorf("could not tell every repository and spelling of %s, so the decisions told for it are those its spellings found reach, which a spelling not found could add to or exclude it from: %w", render.PathWord(path), err)
 }
 
-// keyed returns places under the roots the session keeps them by
-// (session.State.Root), each repository once.
+// keyed returns the places of one file (corpus.Names.Places) under the
+// roots the session keeps them by (session.State.Root).
 func keyed(s *session.State, places []corpus.Place) []corpus.Place {
-	var out []corpus.Place
-	for _, p := range places {
-		p.Root = s.Root(p.Root)
-		if !slices.ContainsFunc(out, func(q corpus.Place) bool { return q.Root == p.Root || sameDir(q.Root, p.Root) }) {
-			out = append(out, p)
-		}
+	out := slices.Clone(places)
+	for i := range out {
+		out[i].Root = s.Root(out[i].Root)
 	}
 	return out
 }
@@ -354,7 +351,7 @@ func (h *handler) newInvocation(root string) render.Invocation {
 	// Paths are shown relative to the working directory when it is in the
 	// repository, from the root as the working directory spells it.
 	cwd := h.input.Cwd
-	if r, err := corpus.FindRoot(cwd); err == nil && sameDir(r, root) {
+	if r, err := corpus.FindRoot(cwd); err == nil && corpus.SameDir(r, root) {
 		return render.NewInvocation(cwd, r, false)
 	}
 	return render.NewInvocation(cwd, root, true)
@@ -367,12 +364,6 @@ func (h *handler) findRoot(start string) (string, bool) {
 		h.fail(err)
 	}
 	return root, err == nil
-}
-
-func sameDir(a, b string) bool {
-	fa, err1 := os.Stat(a)
-	fb, err2 := os.Stat(b)
-	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }
 
 func (h *handler) sessionStart() *output {
@@ -907,7 +898,7 @@ func (h *handler) afterBash(succeeded bool) *output {
 			howToRead: "and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
 		})
 		hinted := map[string]bool{}
-		for _, p := range keyed(s, places) {
+		for _, p := range keyed(s, slices.Concat(places...)) {
 			target := h.target(p)
 			if len(target.rels) == 0 || target.inCorpusDir() {
 				continue

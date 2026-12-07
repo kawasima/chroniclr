@@ -239,7 +239,7 @@ const maxNamedFiles = 10
 // watched: a command can reach files it does not name, and what it changed
 // is found from the working tree. A command that cannot be read names no
 // file, which is a failure.
-func (h *handler) namedPlaces() []corpus.Place {
+func (h *handler) namedPlaces() [][]corpus.Place {
 	command, err := h.input.bashCommand()
 	h.fail(err)
 	words := strings.FieldsFunc(command, func(r rune) bool {
@@ -259,9 +259,9 @@ func (h *handler) namedPlaces() []corpus.Place {
 		}
 		named = append(named, path)
 	}
-	var out []corpus.Place
+	var out [][]corpus.Place
 	for _, path := range named {
-		out = append(out, h.places(path)...)
+		out = append(out, h.places(path))
 	}
 	return out
 }
@@ -269,14 +269,16 @@ func (h *handler) namedPlaces() []corpus.Place {
 // watchedRoots returns the corpus roots a Bash command may touch, as far as
 // can be told before it runs: the working directory's and those holding
 // the files it names.
-func (h *handler) watchedRoots(named []corpus.Place) []string {
+func (h *handler) watchedRoots(named [][]corpus.Place) []string {
 	var roots []string
 	if root, ok := h.findRoot(h.input.Cwd); ok {
 		roots = append(roots, root)
 	}
-	for _, p := range named {
-		if !slices.Contains(roots, p.Root) {
-			roots = append(roots, p.Root)
+	for _, places := range named {
+		for _, p := range places {
+			if !slices.Contains(roots, p.Root) {
+				roots = append(roots, p.Root)
+			}
 		}
 	}
 	return roots
