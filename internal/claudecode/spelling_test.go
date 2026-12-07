@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/session"
 )
 
@@ -93,6 +94,11 @@ func TestAResetForgetsReadingWhenTheRootCannotBeResolved(t *testing.T) {
 			loop := filepath.Join(root, "loop")
 			if err := os.Symlink("loop", loop); err != nil {
 				t.Skip(err)
+			}
+			if r, err := corpus.FindRoot(filepath.Join(loop, "x")); err == nil {
+				if _, err := corpus.Canonical(r); err == nil {
+					t.Skip("a loop of links does not keep the root from being spelled here")
+				}
 			}
 			explainAll(t, root, preferredID)
 			if denied(edit(t, root, "src/ast/Node.java")) {

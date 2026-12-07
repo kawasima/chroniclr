@@ -163,9 +163,18 @@ func TestRelPathsComposeCaseAndLinks(t *testing.T) {
 	}
 	p := insensitive(t, root, filepath.Join("COMPAT", "AST", "Node.java"))
 	got := relPaths(t, root, p)
-	slices.Sort(got)
-	if want := []string{"COMPAT/AST/Node.java", "compat/ast/Node.java", "src/AST/Node.java", "src/ast/Node.java"}; !slices.Equal(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+	// Windows resolves links to the stored names, so there the path
+	// resolved as written is the one stored.
+	all := []string{"COMPAT/AST/Node.java", "compat/ast/Node.java", "src/AST/Node.java", "src/ast/Node.java"}
+	for _, r := range got {
+		if !slices.Contains(all, r) {
+			t.Errorf("%s is no spelling of the file", r)
+		}
+	}
+	for _, r := range []string{"COMPAT/AST/Node.java", "compat/ast/Node.java", "src/ast/Node.java"} {
+		if !slices.Contains(got, r) {
+			t.Errorf("got %v, want %s among them", got, r)
+		}
 	}
 }
 
