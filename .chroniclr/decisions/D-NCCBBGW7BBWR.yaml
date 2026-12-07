@@ -1,0 +1,114 @@
+id: D-NCCBBGW7BBWR
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. What a path holds, a file, nothing, a repository (a directory holding .git) or a directory whose entries hold what they do, is decided in one place (worktree look) from the file system alone; nothing is there, too, under a path that is not a directory. Git only names paths: the status vouches for a file it compared, and every other path Git names, a submodule in any moment, a repository it does not track, or a file the index marks as assumed unchanged or to be skipped, is looked at, and a file or nothing there is listed whatever Git said, its going and coming back, a sparse checkout''s included, being changes. Every nested repository, clean or not, is recorded and compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, and one that is gone changed every file under its directory, kept as the directory with a trailing slash, which concerns every scope that could hold a file under it. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation. A random test holds what is reported to what the file system shows changed.'
+rationale: 'Reviews of PR #19 found, four times running, a combination of what Git records about a path and what is there that was not observed, each fixed where it was found. The cause was that what a path holds was decided in five places, each reading another of Git''s outputs and handling the combinations its author thought of: a submodule marked and replaced by a file was a gitlink to one and a mark to another, so neither looked at the file. Deciding it once, from the file system, makes what Git records only a reason to look, so a new combination of Git''s records cannot change what is found. Absence is what the file system says it is, and a path under a file is not there, which ENOTDIR says on Unix. Since what a change is, a file holding something else, can be read from the file system directly, a random test of mixed work can hold the observation to it, so that the next combination is found by the test rather than by a review.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'D-27SGN26YZKR9 examined the paths Git does not look at in place of the status. A further review of PR #19, pasted into the session without an author, showed with Git 2.47.3 that a submodule marked assume-unchanged or skip-worktree and replaced by a file was not reported, and that a directory replaced by a file failed the observation on ENOTDIR. The person asked to look past the instance for why such findings kept coming. The ENOTDIR failure turned out to concern files not marked too.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, whatever Git records of its path and whatever is there
+  priority: must
+- id: K2
+  text: What cannot be observed is a failure, and nothing being there is not
+  priority: must
+- id: K3
+  text: A combination nobody thought of is found by a test before a review
+  priority: must
+- id: K4
+  text: An ordinary observation costs little next to git status
+  priority: high
+options:
+- id: O1
+  text: Git names paths; one function decides from the file system what each holds; a random test with the file system as its oracle
+  chosen: true
+- id: O2
+  text: Examine the paths Git does not look at, and search for repositories, each where Git's output names them
+  chosen: false
+  rejectedBecause: A path named by two of Git's outputs, a submodule with a mark, was handled by one that did not look at the file there; each combination needed its own fix. Chosen in D-27SGN26YZKR9.
+- id: O3
+  text: Add a case for a marked submodule replaced by a file, and treat ENOTDIR as absent in file
+  chosen: false
+  rejectedBecause: It fixes the two combinations found and leaves the shape that produced them.
+- id: O4
+  text: Walk the whole working tree and compare it without Git
+  chosen: false
+  rejectedBecause: It would read every file at every hook and lose what Git says of ignored files and of what a file holds through its filters.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Over 300 runs of 10 steps of random work on paths that are files, directories, repositories and submodules, marked or not, staged, committed and reset, every change the file system shows is reported.
+  claims:
+  - C1
+- option: O2
+  criterion: K3
+  stance: con
+  text: The same test fails the previous code on ENOTDIR and, with that fixed, on the marked submodule replaced by a file.
+  claims:
+  - C2
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A directory replaced by a file, its files marked or not, reports the files gone and the file new.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: TestSinceSeesWhatTheFileSystemShows passes with CHRONICLR_WORKTREE_RUNS=300x10.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ad4f63e
+- id: C2
+  text: 'With internal/worktree/worktree.go as at git:305968e, TestSinceSeesWhatTheFileSystemShows at 300x10 fails 51 runs with lstat: not a directory, and with ENOTDIR taken as absent fails reporting [m/] for a marked submodule replaced by a file.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ad4f63e
+- id: C3
+  text: TestSinceReportsWhatFilesHoldNotWhatGitSays and TestSubmodulesAreSeenWhenClean pass with a directory replaced by a file for each mark and a marked submodule replaced by a file, which fail with the code as at git:305968e.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ad4f63e
+consequences:
+  expected:
+  - Widening a sparse checkout reports the files it brings in, and narrowing it the files it takes away.
+  - CI runs the random test on every platform, longer on Linux.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A removed nested repository concerns every decision whose scope could hold a file under it, including some that held none of its files.
+  - A pattern with a brace is taken to reach into any directory.
+  - A nested repository inside an ignored directory is not seen.
+  - Every file in a submodule's directory without .git is examined at every observation, ignored or not.
+  - Every observation costs one more Git process.
+  - In a sparse checkout the session state holds every file outside it as absent.
+  - The random test allows a file reported whose content is as it was, since where a change time is kept a file rewritten is a change.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Sparse checkouts large enough that the session state's size slows hooks.
+- text: A platform says a path under a file is not there with an error that is neither ErrNotExist nor ENOTDIR.
+supersedes:
+- D-27SGN26YZKR9
+recorded:
+  at: '2026-12-07T01:11:26Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: c800ada7f434782533873098894b9816fc371157
