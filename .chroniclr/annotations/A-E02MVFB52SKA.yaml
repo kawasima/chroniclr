@@ -1,0 +1,15 @@
+id: A-E02MVFB52SKA
+target:
+  decision: D-V5MG3DD4JZ31
+text: 'The fingerprint joined a diagnostic''s fields with \x00 and \x01, which a field can hold, so two different diagnostics could share one: subjects ["a\x00"] and ["a", ""] did. It now hashes its code, subjects, violations and message with digest.Fields, each field after its length and each list after its count (TestFingerprintKeepsFieldsApart). Fingerprints in a session state written before change once, so a problem already told is told once more.'
+provenance:
+  source: code:internal/session/state.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:c93be75
+recorded:
+  at: '2026-12-06T23:00:30Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: c93be7546942319f15e73a275eff67755dac460f

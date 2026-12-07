@@ -28,6 +28,7 @@ func TestCheck(t *testing.T) {
 		{"not MAJOR.MINOR.PATCH", nil, "0.2.0", "banana", false},
 		{"compared as numbers", []string{"spec/a.json"}, "0.9.0", "0.10.0", true},
 		{"the earlier state had none", []string{"spec/a.json"}, "", "0.2.0", true},
+		{"the earlier version cannot be read", []string{"spec/a.json"}, "2.0", "0.2.0", false},
 	} {
 		if err := check(tc.changed, scope, m(tc.was), m(tc.is)); (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok = %v", tc.name, err, tc.ok)
@@ -72,9 +73,16 @@ func TestTheEarlierRuleIsReadAsCommitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The rule and its question are enough to be read.
 	dir := t.TempDir()
-	if err := os.CopyFS(filepath.Join(dir, corpus.DirName), os.DirFS(records)); err != nil {
-		t.Fatal(err)
+	for _, f := range []string{"questions/Q-G9H7DRNCCGTX.yaml", "decisions/D-6QGZ1V538ZYT.yaml"} {
+		data, err := os.ReadFile(filepath.Join(records, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		put := filepath.Join(dir, corpus.DirName, f)
+		os.MkdirAll(filepath.Dir(put), 0o755)
+		os.WriteFile(put, data, 0o644)
 	}
 	os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte(corpus.DirName+"/** export-ignore\n"), 0o644)
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "c"}} {

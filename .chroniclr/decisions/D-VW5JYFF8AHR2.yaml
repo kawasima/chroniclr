@@ -1,0 +1,73 @@
+id: D-VW5JYFF8AHR2
+question: Q-Z2K3MY95HQWW
+statement: 'Build every suggested command with render.Invocation, where the invocation is known: --root when the working directory is outside the repository, paths relative to the working directory or absolute, written with forward slashes, and every argument written as one POSIX shell word by render.Word; a value the agent fills in, such as <ID>, is not an argument and follows the command. Every file or directory name shown to an agent, in a command or not, is written by render.Word, which uses ANSI-C quotes with escapes for a name holding a line break, another unprintable character or a backtick. The record layer suggests no command; the CLI and the hooks add one to what they report.'
+rationale: 'An agent runs the command as printed from wherever it is. Commands written by hand in hook messages and in errors of the record layer, which does not know whether --root was given, pointed at the wrong corpus. Placeholders were told from arguments by their shape, so a file named like one was left unquoted; a placeholder written after the command needs no rule to tell it apart. A name from the file system can hold anything: written raw into a notice, a line break started a line that read as Chroniclr''s own and a backtick ended the code span of a command. Writing every name as the shell word that names it keeps it one name wherever it is shown, with one function rather than a rule per place.'
+force: preferred
+scope:
+  include:
+  - internal/**
+  - cmd/**
+  exclude:
+  - '**/*_test.go'
+context: 'An audit of PR #11 found commands written by hand outside the files D-9YP2G9A99BAE covered, and D-VRGC7B959M79 extended the rule to all code. An audit after the review of PR #19 found that a file whose path looked like <file> was printed unquoted in a command, and that a line break or backtick in a file or directory name could add a line to a notice or end the code span of a command.'
+options:
+- id: O1
+  text: Build commands only where the invocation is known, with render.Invocation; write placeholders after the command and every name with render.Word
+  chosen: true
+- id: O2
+  text: Keep the scope to the files that build commands
+  chosen: false
+  rejectedBecause: A command written by hand anywhere else is not covered, which is how they were missed.
+- id: O3
+  text: Keep telling placeholders by their shape, and quote a file whose name has that shape another way
+  chosen: false
+  rejectedBecause: Which names look like placeholders is a rule to keep in step with every placeholder written.
+- id: O4
+  text: Replace line breaks and backticks in names shown outside commands
+  chosen: false
+  rejectedBecause: The name shown would no longer name the file, and every place a name is shown would need it.
+claims:
+- id: C1
+  text: Claude Code runs Bash commands in Git Bash on Windows.
+  kind: fact
+  status: unverified
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Run an acceptance scenario on Windows.
+- id: C2
+  text: 'TestAWordIsReadBackAsTheName passes: bash reads every Word back as the name, including names with a line break, a backslash, a backtick, U+2028 and bytes that are not UTF-8, and no Word holds a line break or a backtick.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C3
+  text: The bash 3.2 that macOS ships does not read \U escapes in ANSI-C quotes, so Word writes each byte of such a character as \x.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: TestAWordIsReadBackAsTheName on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - A name shown to an agent is one name, wherever it is shown.
+  acceptedTradeoffs:
+  - A name with a line break, an unprintable character or a backtick is shown escaped, which is harder for a person to read.
+reconsiderWhen:
+- text: Claude Code on some platform runs commands in a shell that is not POSIX or does not read ANSI-C quotes.
+  claims:
+  - C1
+supersedes:
+- D-VRGC7B959M79
+recorded:
+  at: '2026-12-06T22:51:21Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

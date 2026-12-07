@@ -1,0 +1,8 @@
+id: Q-AFPFPR94D37T
+text: What does the session keep and tell when work in a working tree could not be observed?
+background: Recording or comparing a tree can fail, as when Git cannot read the repository. A later record that succeeds compares only from then on.
+recorded:
+  at: '2026-12-06T23:36:35Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 5fc87c8b68f1aa111265e557af6f3baee9bc02ad

@@ -159,6 +159,18 @@ func TestEncodeYAMLIsDeterministicAndRoundTrips(t *testing.T) {
 	if back.Statement != d.Statement {
 		t.Fatal("round trip changed the statement")
 	}
+	// A string the encoder would leave plain reads back as that string,
+	// even where the encoder's rules and the reader's differ.
+	for _, text := range []string{"1e400", "-1e999", "0x1F", "~", ".NaN"} {
+		d.Rationale = text
+		out, err := EncodeYAML(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err := decodeDecision(string(out)); err != nil || back.Rationale != text {
+			t.Errorf("%q did not read back: %v\n%s", text, err, out)
+		}
+	}
 }
 
 func TestSchemaErrorsSayWhatIsWrong(t *testing.T) {
@@ -231,8 +243,8 @@ func TestSchemaErrorsSayWhatToChange(t *testing.T) {
 func TestScopePatternsMustBeAbleToMatch(t *testing.T) {
 	t.Parallel()
 	for p, ok := range map[string]bool{
-		"src/**": true, "**": true, "src/ast/Node.java": true, "src/*.{java,kt}": true,
-		"./src/**": false, "../src/**": false, "src/ast/": false, "/src/**": false, "src//a": false, "src/./a": false, "src/[a": false,
+		"src/**": true, "**": true, "src/ast/Node.java": true, "src/*.{java,kt}": true, `app/\[id\]/page.tsx`: true, `a\*b\\c`: true,
+		`src\ast\Node.java`: false, "./src/**": false, "../src/**": false, "src/ast/": false, "/src/**": false, "src//a": false, "src/./a": false, "src/[a": false,
 	} {
 		_, err := decodeDecision(strings.Replace(validYAML, "- src/**", "- '"+p+"'", 1))
 		if (err == nil) != ok {

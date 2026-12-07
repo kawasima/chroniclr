@@ -45,11 +45,8 @@ func Resolve(c *corpus.Corpus, rels ...string) Resolution {
 		if c.Status(d.ID).Lifecycle != corpus.Current {
 			continue
 		}
-		for _, rel := range rels {
-			if p, ok := corpus.MatchScope(d.Scope, rel); ok {
-				res.Matches = append(res.Matches, Match{Decision: d, MatchedBy: p, Diagnostics: c.DiagnosticsFor(d.ID, d.Question)})
-				break
-			}
+		if p, ok := corpus.MatchScope(d.Scope, rels...); ok {
+			res.Matches = append(res.Matches, Match{Decision: d, MatchedBy: p, Diagnostics: c.DiagnosticsFor(d.ID, d.Question)})
 		}
 	}
 	sort.Slice(res.Matches, func(i, j int) bool {

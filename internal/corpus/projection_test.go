@@ -259,4 +259,12 @@ func TestAStatementTooLongForASummaryIsAnError(t *testing.T) {
 	if hasDiagnostic(Load(root).Errors(), "statement-too-long", "") {
 		t.Error("a statement at the bound, or a replaced one, is reported")
 	}
+	// The bound is on the statement as shown, which is what has to fit:
+	// a control character takes four bytes there.
+	grown := sampleDecision("D-0000000000A3", "src/**")
+	grown.Statement = strings.Repeat("\x01", decision.MaxStatement/4+1)
+	mustCreate(t, root, grown)
+	if !hasDiagnostic(Load(root).Errors(), "statement-too-long", "D-0000000000A3") {
+		t.Error("a statement over the bound as shown is not reported")
+	}
 }

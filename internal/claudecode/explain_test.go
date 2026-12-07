@@ -29,7 +29,7 @@ func TestExplainIsAskedForOnlyThroughExplainCommand(t *testing.T) {
 		if strings.Contains(string(b), "func explainCommand(") {
 			want = 1
 		}
-		if got := strings.Count(string(b), `Cmd("explain", "<ID>")`); got != want {
+		if got := strings.Count(string(b), `Cmd("explain")+" <ID>"`); got != want {
 			t.Errorf("%s builds the explain command %d time(s), want %d: ask for explain with explainCommand", f, got, want)
 		}
 	}

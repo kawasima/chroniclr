@@ -10,6 +10,7 @@ import (
 // ChallengePage renders page n of what a decision rests on, for questioning
 // it, as Markdown, and returns the number of pages.
 func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int, error) {
+	ch = readable(ch)
 	d := ch.Decision
 	var b strings.Builder
 	fmt.Fprintf(&b, "Force: %s. %s Status: %s.\n", d.Force, d.Force.Meaning(), ch.Status.Lifecycle)
@@ -72,7 +73,7 @@ func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int
 		f := ch.Foundations[i]
 		en := decisionEntry(f.Type, f.Decision, f.Lifecycle)
 		for _, dg := range f.Diagnostics {
-			en.detail += "  " + diagnosticLabel(dg) + ": " + dg.Message + "\n"
+			en.detail += "  " + diagnosticLabel(dg) + ": " + indent(dg.Message, "    ") + "\n"
 		}
 		return en
 	}).written())

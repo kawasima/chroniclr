@@ -2,12 +2,17 @@ package render
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -128,7 +133,7 @@ func TestCommandsNameTheCorpus(t *testing.T) {
 	t.Parallel()
 	e := explanation("Keep.", strings.Repeat("y", 3*PageBudget))
 	inv := NewInvocation("/elsewhere", "/work/my project", true)
-	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section") {
+	if out := ExplainSummary(e, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --of") {
 		t.Fatalf("summary:\n%s", out)
 	}
 	if out, _, _ := ExplainSection(e, "context", PageRef{N: 1}, inv); !strings.Contains(out, "chroniclr --root '/work/my project' explain D-7K3F9Q2M8X4C --section context --page 2") {
@@ -155,11 +160,54 @@ func TestCommandPathsWorkFromTheWorkingDirectory(t *testing.T) {
 		}
 	}
 	inv := NewInvocation("/work/my project", "/work/my project", false)
-	if got := inv.Cmd("resolve", "--path", inv.Path("src/My File.java"), "<ID>"); got != "chroniclr resolve --path 'src/My File.java' <ID>" {
+	if got := inv.Cmd("resolve", "--path", inv.Path("src/My File.java")); got != "chroniclr resolve --path 'src/My File.java'" {
 		t.Errorf("quoting: %q", got)
 	}
-	if got := inv.Cmd("resolve", "--path", "src/it's $HOME;`x`.java"); got != `chroniclr resolve --path 'src/it'\''s $HOME;`+"`x`"+`.java'` {
-		t.Errorf("quoting: %q", got)
+}
+
+// Whatever a name holds, a shell reads its Word back as that name, and the
+// Word has no line break to start a line of a notice and no backtick to end
+// a code span.
+func TestAWordIsReadBackAsTheName(t *testing.T) {
+	t.Parallel()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	names := []string{"src/a/X.java", "", "My File.java", "it's $HOME;", "`x`.java", "a\nb", "a\\b", "tab\there", "é\u2028x", "'", "$'x'", "\xff\xfe"}
+	// And names of any bytes but NUL, which no name holds.
+	r := rand.New(rand.NewPCG(5, 6))
+	for range 300 {
+		b := make([]byte, r.IntN(8))
+		for i := range b {
+			b[i] = byte(1 + r.IntN(255))
+		}
+		names = append(names, string(b)+strings.ReplaceAll(recordPieces[r.IntN(len(recordPieces))], "\x00", ""))
+	}
+	var script strings.Builder
+	for _, name := range names {
+		w := Word(name)
+		if strings.ContainsFunc(w, func(c rune) bool { return c == '`' || unicode.IsControl(c) || c == '\u2028' || c == '\u2029' }) {
+			t.Errorf("Word(%q) = %q", name, w)
+		}
+		fmt.Fprintf(&script, "printf '%%s\\0' %s\n", w)
+	}
+	// On stdin: a command line on Windows is split by rules of its own,
+	// which read backslashes before bash does.
+	cmd := exec.Command(bash, "-s")
+	cmd.Stdin = strings.NewReader(script.String())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(got) != len(names) {
+		t.Fatalf("read back %d names, want %d", len(got), len(names))
+	}
+	for i := range names {
+		if got[i] != names[i] {
+			t.Errorf("Word(%q) = %s, read back as %q", names[i], Word(names[i]), got[i])
+		}
 	}
 }
 
@@ -239,7 +287,7 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 		t.Fatalf("summary is %d bytes", len(summary))
 	}
 	named := map[string]bool{}
-	for _, m := range regexp.MustCompile(`in full: --section (\w+)`).FindAllStringSubmatch(summary, -1) {
+	for _, m := range regexp.MustCompile(`(?:it is|they are|all of it is) in section (\w+)`).FindAllStringSubmatch(summary, -1) {
 		named[m[1]] = true
 	}
 	var restored strings.Builder
@@ -403,7 +451,7 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 		set(e, text(field))
 		summary := ExplainSummary(e, DefaultInvocation)
 		restored := summary
-		for _, m := range regexp.MustCompile(`in full: --section (\w+)`).FindAllStringSubmatch(summary, -1) {
+		for _, m := range regexp.MustCompile(`(?:it is|they are|all of it is) in section (\w+)`).FindAllStringSubmatch(summary, -1) {
 			out, _, err := ExplainSection(e, m[1], PageRef{N: 1}, DefaultInvocation)
 			if err != nil {
 				t.Fatal(err)
@@ -436,7 +484,7 @@ func TestSummaryNeverCutsText(t *testing.T) {
 	if cut := regexp.MustCompile(`\S…`).FindString(out); cut != "" {
 		t.Errorf("text cut at %q:\n%s", cut, out)
 	}
-	if !strings.Contains(out, "Rationale: left out for space; in full: --section context.") {
+	if !strings.Contains(out, "Rationale: left out for space; it is in section context.") {
 		t.Errorf("the rationale is not named:\n%s", out)
 	}
 }
@@ -474,7 +522,75 @@ func TestSummaryCutsOnlyWhatDoesNotFit(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(out, "Rationale: left out for space; in full: --section context.") {
+	if !strings.Contains(out, "Rationale: left out for space; it is in section context.") {
 		t.Error("the rationale is not named")
+	}
+}
+
+// The digest names the blocks, not their text run together: blocks whose
+// text reads the same concatenated, but which fall in other sections or
+// across other boundaries, are another explanation, as with a claim's
+// source that ends in what reads as the context block (review of PR #19).
+func TestTheDigestKeepsTheBlocksApart(t *testing.T) {
+	t.Parallel()
+	claims := func(text string) block { return block{section: "claims", entries: []entry{{head: text}}} }
+	context := func(text string) block { return block{section: "context", entries: []entry{{head: text}}} }
+	for _, pair := range [][2][]block{
+		{{claims("ABC"), context("DEF")}, {claims("ABCDEF")}},
+		{{claims("ABC")}, {context("ABC")}},
+		{{claims("AB"), claims("C")}, {claims("A"), claims("BC")}},
+	} {
+		if shown(pair[0]) == shown(pair[1]) {
+			t.Errorf("%+v and %+v have one digest", pair[0], pair[1])
+		}
+	}
+	withSource := func(source, context string) *query.Explanation {
+		e := explanation("Keep.", context)
+		e.Decision.Claims = []decision.Claim{{ID: "C1", Text: "t", Kind: "fact",
+			Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: source}}}
+		return e
+	}
+	a := blocks(withSource("test:fixture", "Additional context)"), DefaultInvocation)
+	b := blocks(withSource("test:fixture)\n\n## Context\n\nAdditional context", ""), DefaultInvocation)
+	if shown(a) == shown(b) {
+		t.Error("a source that reads as the context block has the digest of the context block")
+	}
+}
+
+// A statement within decision.MaxStatement as shown fits the summary
+// whole, however its text grows when shown: escapes of control characters
+// and backslashes before lines that would open a block.
+func TestAStatementAtTheBoundAsShownFits(t *testing.T) {
+	t.Parallel()
+	pieces := []string{"a", "\x01", "\u0085", " ", "\n", "\n#", "\n- ", "\n1. ", "\t", " ", "日本", "```"}
+	r := rand.New(rand.NewPCG(7, 8))
+	huge := strings.Repeat("x", 2*SummaryBudget)
+	for i := range len(pieces) + 20 {
+		// Each piece alone, which makes the text that grows the most, and
+		// then mixtures.
+		some := pieces[i%len(pieces) : i%len(pieces)+1]
+		if i >= len(pieces) {
+			some = pieces[:1+r.IntN(len(pieces))]
+			r.Shuffle(len(pieces), func(i, j int) { pieces[i], pieces[j] = pieces[j], pieces[i] })
+		}
+		// The longest run of pieces that fits as shown, found by halving:
+		// a statement grows as shown with each piece it gains.
+		run := make([]string, decision.MaxStatement+1)
+		for k := range run {
+			run[k] = some[r.IntN(len(some))]
+		}
+		n := sort.Search(len(run), func(n int) bool {
+			return len(plain.Text(strings.Join(run[:n+1], ""))) > decision.MaxStatement
+		})
+		statement := strings.Join(run[:n], "")
+		e := explanation(statement, huge)
+		e.Decision.Rationale = huge
+		out := ExplainSummary(e, NewInvocation("/x", "/"+strings.Repeat("deep/", 400), true))
+		if len(out) > SummaryBudget {
+			t.Fatalf("summary is %d bytes for a statement of %d bytes as shown", len(out), len(plain.Text(statement)))
+		}
+		if shown := "## Decision\n\n" + strings.TrimRight(plain.Text(statement), "\n") + "\n"; !strings.Contains(out, shown) {
+			t.Fatalf("summary lacks the whole statement %q", statement)
+		}
 	}
 }

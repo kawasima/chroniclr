@@ -3,6 +3,7 @@ package decision
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
@@ -61,19 +62,19 @@ type Scope struct {
 type Recorded struct {
 	At         string `json:"at" yaml:"at"`
 	By         string `json:"by" yaml:"by"`
-	Session    string `json:"session,omitempty" yaml:"session,omitempty"`
-	BaseCommit string `json:"baseCommit,omitempty" yaml:"baseCommit,omitempty"`
+	Session    string `json:"session,omitempty" yaml:"session,omitempty" render:"text"`
+	BaseCommit string `json:"baseCommit,omitempty" yaml:"baseCommit,omitempty" render:"text"`
 }
 
 // Decision is an immutable snapshot of an answer to a question and of the deliberation behind it.
 type Decision struct {
 	ID        string `json:"id" yaml:"id"`
 	Question  string `json:"question,omitempty" yaml:"question,omitempty"`
-	Statement string `json:"statement" yaml:"statement"`
-	Rationale string `json:"rationale" yaml:"rationale"`
+	Statement string `json:"statement" yaml:"statement" render:"text"`
+	Rationale string `json:"rationale" yaml:"rationale" render:"text"`
 	Force     Force  `json:"force" yaml:"force"`
 	Scope     Scope  `json:"scope" yaml:"scope"`
-	Context   string `json:"context,omitempty" yaml:"context,omitempty"`
+	Context   string `json:"context,omitempty" yaml:"context,omitempty" render:"text"`
 
 	Criteria       []Criterion       `json:"criteria,omitempty" yaml:"criteria,omitempty"`
 	Options        []Option          `json:"options,omitempty" yaml:"options,omitempty"`
@@ -110,10 +111,15 @@ func (d *Decision) Validate() error {
 
 // checkPattern checks what the schema cannot: that a scope pattern is valid
 // doublestar syntax. Its form as a clean repository-relative path is a
-// schema rule ($defs/glob).
+// schema rule ($defs/glob). A backslash only escapes a character of the
+// syntax, so that a file named with one, such as src/[id]/page.tsx, can be
+// named as src/\\[id\\]/page.tsx; any other backslash, as in a path
+// written with Windows separators, is refused.
 func checkPattern(p string) error {
-	if strings.Contains(p, "\\") || !doublestar.ValidatePattern(p) {
+	if strings.Contains(escaped.ReplaceAllString(p, ""), "\\") || !doublestar.ValidatePattern(p) {
 		return errors.New("is not a valid repository-relative glob")
 	}
 	return nil
 }
+
+var escaped = regexp.MustCompile(`\\[*?\[\]{}\\]`)

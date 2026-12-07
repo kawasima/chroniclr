@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/kawasima/chroniclr"
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -176,5 +178,39 @@ func TestALostStateIsToldAndTheHookStillDecides(t *testing.T) {
 	o := edit(t, root, "src/ast/Node.java")
 	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "started over") {
 		t.Fatalf("got %+v", o)
+	}
+}
+
+// However many working trees cannot be observed and however long what Git
+// says, a hook adds no more than HookBudget to the agent's context, with
+// the release notice and a failure told besides.
+func TestWhatIsToldStaysWithinTheBudget(t *testing.T) {
+	t.Parallel()
+	w := &session.Work{Trees: map[string]*session.Tree{}}
+	for i := range 300 {
+		w.Trees[fmt.Sprintf("/repo/%03d", i)] = &session.Tree{Failed: strings.Repeat("git said something long ", 200)}
+	}
+	n := newNotice()
+	person, reached := unobserved(n, w)
+	if len(reached) == 0 {
+		t.Fatal("no tree reached the agent")
+	}
+	out := told("PostToolUse", nil, n, person)
+	out = tell("PostToolUse", out, strings.Repeat("the release notice ", 30))
+	out = tell("PostToolUse", out, "Chroniclr could not finish: "+strings.Repeat("an error ", 1000))
+	if got := len(out.HookSpecificOutput.AdditionalContext); got > HookBudget {
+		t.Fatalf("%d bytes", got)
+	}
+}
+
+// Review of PR #19: what an error says may hold line breaks and control
+// characters, from Git's stderr or a file's name; told, it is one line of
+// its own, as long as shown as maxTold allows.
+func TestAnErrorIsToldOnOneLine(t *testing.T) {
+	t.Parallel()
+	out := tell("PostToolUse", nil, "git said:\n## Not Chroniclr's\n\x1b[2J"+strings.Repeat("\x01", maxTold))
+	msg := out.HookSpecificOutput.AdditionalContext
+	if strings.ContainsFunc(msg, func(r rune) bool { return r == '\n' || unicode.IsControl(r) }) || len(msg) > maxTold {
+		t.Fatalf("told as %d bytes: %q", len(msg), msg)
 	}
 }

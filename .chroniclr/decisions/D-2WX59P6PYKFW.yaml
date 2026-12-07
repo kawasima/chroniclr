@@ -1,0 +1,112 @@
+id: D-2WX59P6PYKFW
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. Which repositories are nested in it is found apart from their state: every submodule in the index whose directory holds .git, and every repository Git does not track, clean or not, is recorded and compared with itself in the same way, its files counted as files of the outer tree. A nested repository that appeared changed every file it holds; one that is gone changed every file under its directory, which is kept as the directory with a trailing slash and concerns every scope that could hold a file under it. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation.'
+rationale: Whether a directory is in a working tree is a fact of the file system, and Git finds the tree the same way by default; asking Git and reading any failure as no repository turned a repository Git refused into silence. Running Git at the top keeps settings of how paths are shown from changing the names it gives. A snapshot keeps HEAD and the dirty files because a clean file holds what HEAD holds; a submodule's entry in HEAD holds a commit of another repository, not its files, so that rule says nothing about them, and reading which repositories exist from what Git shows as changed lost every submodule that was clean at both observations. Finding the repositories first and comparing each with itself applies the one comparison everywhere. The files of a repository that is gone cannot be listed afterwards, so its directory stands for them rather than a part of them standing for the whole.
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'D-MBAWA502B226 observed the nested repositories that git status shows. A further review of PR #19, pasted into the session without an author, showed that a change committed in a submodule and recorded in the outer repository, with both clean, was reported only as the submodule''s path, which no scope under it matches, and that a removed nested repository reported only its directory and the files that had been dirty, while a submodule directory removed failed the observation.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, in nested repositories too, whatever state Git shows them in
+  priority: must
+- id: K2
+  text: What cannot be observed is a failure, and what cannot be listed is not shown as a complete list
+  priority: must
+- id: K3
+  text: No setting of how Git shows its output changes what is found
+  priority: high
+- id: K4
+  text: An ordinary observation in a repository without submodules costs no more Git processes
+  priority: high
+options:
+- id: O1
+  text: Find nested repositories from the index and the untracked entries, record every one, and compare each with itself; name a removed one by its directory, matched by scopes reaching into it
+  chosen: true
+- id: O2
+  text: Recurse only into the nested repositories git status shows
+  chosen: false
+  rejectedBecause: Git shows a submodule only while it differs from what is recorded, so one clean at both observations was never compared. Chosen first, in D-MBAWA502B226.
+- id: O3
+  text: Keep recursing into what git status shows, and compare submodules whose entry changed between the outer commits
+  chosen: false
+  rejectedBecause: A submodule checked out or taken away changes no entry and shows nothing, and two ways of finding repositories would be kept side by side.
+- id: O4
+  text: Keep the list of files of every nested repository, so that a removed one can be listed
+  chosen: false
+  rejectedBecause: The session state would grow with every file of every submodule and be written at every hook.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: A submodule committed in and recorded, checked out at an earlier commit, taken away, checked out again and removed, with both repositories clean, is reported file by file or by its directory.
+  claims:
+  - C1
+- option: O2
+  criterion: K1
+  stance: con
+  text: With the earlier code, a change committed in the submodule and recorded in the outer repository was reported only as mod.
+  claims:
+  - C2
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A decision scoped under a removed nested repository is told, naming the directory.
+  claims:
+  - C3
+- option: O1
+  criterion: K4
+  stance: con
+  text: Each submodule checked out costs one git status at every observation, and a commit HEAD did not have before costs one ls-tree.
+claims:
+- id: C1
+  text: TestSubmodulesAreSeenWhenClean passes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:5fc87c8
+- id: C2
+  text: TestSubmodulesAreSeenWhenClean fails with the code as at git:380bda0 at its first step, reporting [mod] for [mod/sub/a].
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:380bda0
+- id: C3
+  text: TestARemovedNestedRepositoryTellsTheDecisionsUnderIt and TestADirectoryIsInAScopeThatReachesIntoIt pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/changes_test.go and internal/corpus/scope_dir_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:5fc87c8
+consequences:
+  expected:
+  - A session state from an earlier release, whose snapshots hold only the nested repositories Git showed, reports every file of each clean submodule once.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A removed nested repository concerns every decision whose scope could hold a file under it, including some that held none of its files.
+  - A pattern with a brace is taken to reach into any directory.
+  - A nested repository inside an ignored directory is not seen.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Git gains a way to find a working tree other than .git that users rely on.
+supersedes:
+- D-MBAWA502B226
+recorded:
+  at: '2026-12-06T23:36:32Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 5fc87c8b68f1aa111265e557af6f3baee9bc02ad

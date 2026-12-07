@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,6 +60,29 @@ var template struct {
 	dir  string
 }
 
+// nest puts at dir, in a tree made by repo, a repository with sub/a, sub/b
+// and other committed, copied as repo makes one.
+func nest(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.CopyFS(dir, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// module makes a tree by repo with a submodule at mod: a repository there
+// whose commit the index holds. What makes it one to Chroniclr is the
+// index's entry, so Git's submodule commands, which take a process for
+// each step they make, are not needed.
+func module(t *testing.T) (top, mod string) {
+	t.Helper()
+	top = repo(t)
+	mod = filepath.Join(top, "mod")
+	nest(t, mod)
+	run(t, top, "add", "mod")
+	run(t, top, "commit", "-qm", "add mod")
+	return top, mod
+}
+
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if template.dir != "" {
@@ -81,7 +105,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
 	put(t, filepath.Join(sub, "dirty"), "untracked before\n")
-	before, err := Take(sub)
+	before, err := Take(sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,29 +117,31 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	put(t, filepath.Join(sub, "new"), "n\n")
 	put(t, filepath.Join(top, "other"), "outside sub\n")
 	changed, now := since(t, sub, before)
-	want := []string{"sub/a", "sub/b", "sub/new"}
+	want := []string{"a", "b", "new"} // relative to the directory
 	if !slices.Equal(changed, want) {
 		t.Fatalf("got %v, want %v", changed, want)
 	}
 	// A file dirty before the turn that changes again is seen; one that
 	// stays as it was is not.
 	put(t, filepath.Join(sub, "dirty"), "changed again\n")
-	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"sub/dirty"}) {
+	if changed, _ := since(t, sub, now); !slices.Equal(changed, []string{"dirty"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
 
 // A commit Git no longer holds, as after a reset and a garbage
 // collection, is compared as none: every file differs.
-func TestSinceComparesAGoneCommitAsNone(t *testing.T) {
+// Review of PR #19: a commit that is gone is not a commit holding nothing.
+// What the files clean then held is not known, so every file is reported.
+func TestSinceReportsTheWholeTreeWhenItsCommitIsGone(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	before, err := Take(top)
+	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before.Head = strings.Repeat("0", len(before.Head))
-	if changed, _ := since(t, top, before); len(changed) != 3 {
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"./"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
@@ -130,7 +156,7 @@ func TestTakeBeforeTheFirstCommit(t *testing.T) {
 			top, _ := filepath.EvalSymlinks(t.TempDir())
 			run(t, top, "init", "-q", "--template=", "--object-format="+format)
 			put(t, filepath.Join(top, "with space"), "x\n")
-			s, err := Take(top)
+			s, err := Take(top, nil)
 			if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
 				t.Fatalf("initial: %+v %v", s, err)
 			}
@@ -164,7 +190,7 @@ func TestTakeWithAConflict(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if s, err := Take(top); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
+	if s, err := Take(top, nil); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
 		t.Fatalf("conflict not recorded: %+v %v", s, err)
 	}
 }
@@ -174,7 +200,7 @@ const blobA = "78981922613b2afb6025042ff6bd878ac1994e85"
 
 func TestTakeOutsideGit(t *testing.T) {
 	t.Parallel()
-	if _, err := Take(t.TempDir()); err != ErrNotGit {
+	if _, err := Take(t.TempDir(), nil); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -187,7 +213,7 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	path := filepath.Join(top, "sub", "a")
 	put(t, path, "one\n")
 	fi, _ := os.Stat(path)
-	before, _ := Take(top)
+	before, _ := Take(top, nil)
 	put(t, path, "two\n")
 	os.Chtimes(path, fi.ModTime(), fi.ModTime())
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a"}) {
@@ -207,7 +233,7 @@ func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	if m, _ := metadata(path, mustStat(t, path)); m == "" {
 		t.Skip("no change time on this file system")
 	}
-	s, err := Take(top)
+	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +257,7 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 func TestOutsideGitWhateverTheLocale(t *testing.T) {
 	t.Setenv("LC_ALL", "ja_JP.UTF-8")
 	t.Setenv("LANGUAGE", "ja")
-	if _, err := Take(t.TempDir()); err != ErrNotGit {
+	if _, err := Take(t.TempDir(), nil); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -253,25 +279,6 @@ func TestAFileThatCannotBeExaminedIsNotObserved(t *testing.T) {
 	}
 	if f, err := s.file("gone"); err != nil || f.Sum != "absent" {
 		t.Fatalf("a missing file is a state: %+v %v", f, err)
-	}
-}
-
-// Retake records the tree again at the top a snapshot found, so a turn
-// that starts over does not ask Git where the repository starts.
-func TestRetakeKeepsTheTopItWasGiven(t *testing.T) {
-	t.Parallel()
-	top := repo(t)
-	before, err := Take(top)
-	if err != nil {
-		t.Fatal(err)
-	}
-	put(t, filepath.Join(top, "new"), "n\n")
-	again, err := Retake(top, before)
-	if err != nil || again.Top != before.Top || again.Dirty["new"] == (File{}) {
-		t.Fatalf("Retake: %+v, %v", again, err)
-	}
-	if s, err := Retake(t.TempDir(), nil); err != ErrNotGit || s != nil {
-		t.Fatalf("Retake without a snapshot is not Take: %v", err)
 	}
 }
 
@@ -364,6 +371,62 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		{name: "files named like pathspecs", compared: true, before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
 			during: steps(git("--literal-pathspecs", "rm", "-q", "--cached", "--", "sub/a", ":(glob)g", ":x"), remove("sub/a")), want: []string{"sub/a"}},
 	}
+	// Review of PR #19: Git takes a file the index marks as assumed
+	// unchanged or to be skipped to hold what the index does, so the status
+	// says nothing true of it. Marked before, marked as it changes or not
+	// marked, a change is what the file holds, its absence included.
+	for _, mark := range []string{"", "--assume-unchanged", "--skip-worktree"} {
+		marked, label := step(func(*testing.T, string) {}), "not marked"
+		if mark != "" {
+			marked, label = git("update-index", mark, "sub/a"), "marked "+mark
+		}
+		nothing := step(func(*testing.T, string) {})
+		for _, c := range []struct {
+			name           string
+			before, during step
+			want           []string
+		}{
+			{"changed", marked, edit("sub/a", "x\n"), []string{"sub/a"}},
+			{"removed", marked, remove("sub/a"), []string{"sub/a"}},
+			{"left as it was", marked, nothing, nil},
+			{"marked as it is changed", nil, steps(marked, edit("sub/a", "x\n")), []string{"sub/a"}},
+			{"marked as it is removed", nil, steps(marked, remove("sub/a")), []string{"sub/a"}},
+			{"a change staged, then marked and put back", nil, steps(edit("sub/a", "x\n"), git("add", "sub/a"), marked, edit("sub/a", "a\n")), nil},
+			{"not there, then put back as HEAD has it", steps(marked, remove("sub/a")), edit("sub/a", "a\n"), []string{"sub/a"}},
+			{"not there, and left so", steps(marked, remove("sub/a")), nothing, nil},
+			{"its directory replaced by a file", marked, func(t *testing.T, top string) {
+				os.RemoveAll(at(top, "sub"))
+				put(t, at(top, "sub"), "a file\n")
+			}, []string{"sub", "sub/a", "sub/b"}},
+			// Review of PR #19: Git follows no link in the tree, so the
+			// files under a directory moved out and linked back are gone,
+			// though the operating system reaches them unchanged.
+			{"changed, then its directory moved out and linked back", steps(edit("sub/a", "x\n"), marked), func(t *testing.T, top string) {
+				if runtime.GOOS == "windows" {
+					t.Skip("links need a privilege on Windows")
+				}
+				out := filepath.Join(t.TempDir(), "sub")
+				if err := os.Rename(at(top, "sub"), out); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(out, at(top, "sub")); err != nil {
+					t.Fatal(err)
+				}
+			}, []string{"sub", "sub/a", "sub/b"}},
+			{"the mark taken off", marked, git("update-index", strings.Replace(mark, "--", "--no-", 1), "sub/a"), nil},
+		} {
+			if mark == "" && c.name == "the mark taken off" {
+				continue
+			}
+			cases = append(cases, struct {
+				name           string
+				config         []string
+				before, during step
+				want           []string
+				compared       bool
+			}{name: label + ", " + c.name, before: c.before, during: c.during, want: c.want, compared: true})
+		}
+	}
 	// Review of PR #18: what is reported and what is left behind do not
 	// depend on how the repository keeps its index. Cases that Git compares
 	// with the earlier HEAD run again with these settings, set for the
@@ -388,7 +451,7 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 				if tc.before != nil {
 					tc.before(t, top)
 				}
-				before, err := Take(top)
+				before, err := Take(top, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -490,7 +553,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
-	before, err := Take(sub)
+	before, err := Take(sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +561,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 		run(t, top, "rm", "-q", "--cached", rel)
 		put(t, filepath.Join(top, filepath.FromSlash(rel)), "x\n")
 	}
-	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"sub/a"}) {
+	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"a"}) {
 		t.Fatalf("got %v", changed)
 	}
 }
@@ -507,7 +570,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 func TestDifferFromManyFiles(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	s, err := Take(top)
+	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,18 +590,21 @@ func TestDifferFromManyFiles(t *testing.T) {
 func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	s, err := Take(top)
+	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.held(s.Head); got != s.Head || err != nil {
-		t.Fatalf("held: %q %v", got, err)
+	if got, ok, err := s.held(s.Head); got != s.Head || !ok || err != nil {
+		t.Fatalf("held: %q %v %v", got, ok, err)
 	}
-	if got, err := s.held(strings.Repeat("0", len(s.Head))); got != "" || err != nil {
-		t.Fatalf("gone: %q %v", got, err)
+	if got, ok, err := s.held(""); got != "" || !ok || err != nil {
+		t.Fatalf("no commit: %q %v %v", got, ok, err)
+	}
+	if _, ok, err := s.held(strings.Repeat("0", len(s.Head))); ok || err != nil {
+		t.Fatalf("gone: %v %v", ok, err)
 	}
 	broken := &Snapshot{Top: t.TempDir()}
-	if _, err := broken.held(s.Head); err == nil {
+	if _, _, err := broken.held(s.Head); err == nil {
 		t.Fatal("a repository Git cannot read was taken to hold no commit")
 	}
 }
@@ -549,7 +615,7 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 // commit is gone. It sets the environment, so it runs alone.
 func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	top, other := repo(t), repo(t)
-	before, err := Take(top)
+	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +638,232 @@ func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a", "sub/b"}) {
 		t.Fatalf("got %v", changed)
 	}
-	if got, err := before.held(strings.Repeat("0", len(before.Head))); got != "" || err != nil {
-		t.Fatalf("gone: %q %v", got, err)
+	if _, ok, err := before.held(strings.Repeat("0", len(before.Head))); ok || err != nil {
+		t.Fatalf("gone: %v %v", ok, err)
+	}
+}
+
+// A repository nested in the working tree, a submodule or one Git does not
+// track, holds files of the tree too: what changes in it is a change, named
+// from the top of the outer tree.
+func TestChangesInNestedRepositoriesAreSeen(t *testing.T) {
+	t.Parallel()
+	top, mod := module(t)
+	nest(t, filepath.Join(top, "inner"))
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(mod, "sub", "a"), "changed\n")
+	put(t, filepath.Join(top, "inner", "other"), "changed\n")
+	nest(t, filepath.Join(top, "late"))
+	changed, now := since(t, top, before)
+	if want := []string{"inner/other", "late/other", "late/sub/a", "late/sub/b", "mod/sub/a"}; !slices.Equal(changed, want) {
+		t.Fatalf("got %v, want %v", changed, want)
+	}
+	// A commit in the submodule changes nothing that it holds.
+	run(t, mod, "commit", "-qam", "edit")
+	if changed, _ := since(t, top, now); len(changed) != 0 {
+		t.Fatalf("a commit in the submodule, got %v", changed)
+	}
+	// A nested repository removed takes its files with it, which can no
+	// longer be listed: its directory is named.
+	os.RemoveAll(filepath.Join(top, "late"))
+	if changed, _ := since(t, top, now); !slices.Equal(changed, []string{"late/"}) {
+		t.Fatalf("a removed repository, got %v", changed)
+	}
+}
+
+// Settings of how Git shows its output, such as paths relative to the
+// directory it runs in or a trace on stderr, change nothing.
+func TestSettingsOfGitOutputChangeNothing(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	for _, kv := range [][2]string{{"diff.relative", "true"}, {"status.relativePaths", "true"},
+		{"trace2.normalTarget", "2"}, {"trace2.perfTarget", "2"}, {"trace2.eventTarget", "2"}} {
+		run(t, top, "config", kv[0], kv[1])
+	}
+	sub := filepath.Join(top, "sub")
+	before, err := Take(sub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// HEAD moves, so the commits in between are compared.
+	put(t, filepath.Join(sub, "a"), "committed\n")
+	run(t, top, "commit", "-qam", "edit")
+	put(t, filepath.Join(sub, "b"), "dirty\n")
+	if changed, _ := since(t, sub, before); !slices.Equal(changed, []string{"a", "b"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// What Git could not read is not known: a directory it may not open fails
+// the observation, and so does a repository it refuses, which is not the
+// same as no repository.
+func TestWhatGitCannotReadIsAnError(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	run(t, top, "config", "core.repositoryformatversion", "1")
+	run(t, top, "config", "extensions.chroniclrTest", "x")
+	if _, err := Take(top, nil); err == nil || errors.Is(err, ErrNotGit) {
+		t.Errorf("a repository Git refuses: %v", err)
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // permissions do not stop this user
+	}
+	top = repo(t)
+	put(t, filepath.Join(top, "locked", "f"), "x")
+	os.Chmod(filepath.Join(top, "locked"), 0)
+	defer os.Chmod(filepath.Join(top, "locked"), 0o755)
+	if _, err := Take(top, nil); err == nil {
+		t.Error("a directory Git could not open was observed")
+	}
+}
+
+// A submodule is a repository of its own whether or not the outer tree
+// shows it: its files change when it is committed in and recorded, checked
+// out at another commit, taken away or checked out again, all while both
+// repositories are clean.
+func TestSubmodulesAreSeenWhenClean(t *testing.T) {
+	t.Parallel()
+	top, mod := module(t)
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := func(what string, want ...string) {
+		t.Helper()
+		changed, now, err := Since(top, before)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if !slices.Equal(changed, want) {
+			t.Fatalf("%s: got %v, want %v", what, changed, want)
+		}
+		before = now
+	}
+	// checkout puts the submodule back as the index has it, as git
+	// submodule update --init would.
+	checked := t.TempDir()
+	os.CopyFS(checked, os.DirFS(mod))
+	checkout := func() {
+		t.Helper()
+		os.RemoveAll(mod)
+		if err := os.CopyFS(mod, os.DirFS(checked)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := []string{"mod/other", "mod/sub/a", "mod/sub/b"}
+	put(t, filepath.Join(mod, "sub", "a"), "changed\n")
+	run(t, mod, "commit", "-qam", "edit")
+	run(t, top, "commit", "-qam", "record mod")
+	step("committed in both", "mod/sub/a")
+	run(t, top, "reset", "-q", "--hard", "HEAD~1")
+	run(t, mod, "checkout", "-q", "HEAD~1")
+	step("checked out at the earlier commit", "mod/sub/a")
+	// Review of PR #19: Git does not look into a submodule's directory
+	// that is not a repository.
+	os.RemoveAll(mod)
+	os.Mkdir(mod, 0o755)
+	step("taken away, as deinit does", "mod/")
+	put(t, filepath.Join(mod, "new"), "new\n")
+	step("a file put in its directory", "mod/new")
+	os.Remove(filepath.Join(mod, "new"))
+	checkout()
+	step("checked out again", append([]string{"mod/new"}, all...)...)
+	os.RemoveAll(filepath.Join(mod, ".git"))
+	step("its .git taken away, its files kept", append([]string{"mod/"}, all...)...)
+	// A path holds a file at one moment and a repository at another: each
+	// is seen, whatever Git records for the path and when. Review of PR
+	// #19: a submodule marked and replaced by a file is both changes.
+	checkout()
+	step("checked out once more", all...)
+	run(t, top, "update-index", "--assume-unchanged", "mod")
+	os.RemoveAll(mod)
+	put(t, mod, "a file\n")
+	step("marked, then replaced by a file", "mod", "mod/")
+	os.Remove(mod)
+	run(t, top, "update-index", "--no-assume-unchanged", "mod")
+	checkout()
+	step("checked out after that", append([]string{"mod"}, all...)...)
+	os.RemoveAll(mod)
+	put(t, mod, "a file\n")
+	step("replaced by a file", "mod", "mod/")
+	run(t, top, "rm", "-q", "--cached", "mod")
+	run(t, top, "add", "mod")
+	step("the file staged")
+	run(t, top, "commit", "-qm", "mod is a file")
+	step("the file committed")
+	os.Remove(mod)
+	checkout()
+	step("replaced by a repository", append([]string{"mod"}, all...)...)
+	run(t, top, "rm", "-q", "--cached", "mod")
+	run(t, top, "add", "mod")
+	run(t, top, "commit", "-qm", "mod is a repository")
+	step("the repository committed")
+	run(t, top, "reset", "-q", "HEAD~1")
+	step("the commit undone, the repository kept")
+}
+
+// Review of PR #19: a nested repository replaced by another holds no
+// commit the earlier one was at, so what its files held is not known; its
+// directory stands for them, the files only the earlier one held too.
+func TestSinceReportsANestedRepositoryWhoseCommitIsGone(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	mod := filepath.Join(top, "mod")
+	put(t, filepath.Join(mod, "old"), "old\n")
+	run(t, mod, "init", "-q", "--template=")
+	run(t, mod, "add", ".")
+	run(t, mod, "commit", "-qm", "old")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(mod)
+	put(t, filepath.Join(mod, "new"), "new\n")
+	run(t, mod, "init", "-q", "--template=")
+	run(t, mod, "add", ".")
+	run(t, mod, "commit", "-qm", "new")
+	if changed, _ := since(t, top, before); !slices.Contains(changed, "mod/") {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// Where the status found no file, Git names nothing of what is there
+// instead: a repository put in the place of a tracked file holds files of
+// the tree all the same.
+func TestSinceLooksWhereTheStatusFoundNoFile(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "r"), "a file\n")
+	run(t, top, "add", "r")
+	run(t, top, "commit", "-qm", "r")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(top, "r"))
+	put(t, filepath.Join(top, "r", "f"), "f\n")
+	run(t, filepath.Join(top, "r"), "init", "-q", "--template=")
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"r", "r/f"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
+
+// Review of PR #19: which files of a directory put in place of a tracked
+// file are files of the tree is Git's to say, by what it ignores.
+func TestSinceTakesNothingGitIgnoresInADirectoryPutInPlaceOfAFile(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, ".git", "info", "exclude"), "other/\n")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(top, "other"))
+	put(t, filepath.Join(top, "other", "cache"), "c\n")
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"other"}) {
+		t.Fatalf("got %v", changed)
 	}
 }

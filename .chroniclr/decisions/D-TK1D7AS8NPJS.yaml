@@ -1,0 +1,131 @@
+id: D-TK1D7AS8NPJS
+question: Q-3YCSX58H63TK
+statement: 'Shape every string of a record once, where each form of output starts, from a copy of what it shows (render.readable), with package plain: a field the record type tags render:"text" by plain.Text, as lines with control characters other than tab escaped and a backslash before the ASCII punctuation character, or the "." or ")" after up to nine digits, that a line starts with after its spaces and tabs, so that no line of a record opens a block of CommonMark; any other field by plain.Line, on one line with line breaks and control characters escaped. The tags follow the schemas, held by a test. Every bound on how much of a record is shown is measured on what plain returns, and corpus uses plain to measure it. Nothing is refused on reading.'
+rationale: CommonMark decides whether a line opens a block by the first character after its indentation, so a line that starts with none of them opens nothing, and the block Chroniclr put the text in ends where Chroniclr ends it; escaping only headings left fences, HTML blocks, lists and quotes to take in the lines Chroniclr wrote after them. A backslash before any ASCII punctuation is one rule that CommonMark defines for every such character, so it needs no list of which characters open which block and covers extensions that use others. The test reads each line for what it can open, by the characters CommonMark names, which are fewer than the writer escapes, so the test is not the writer's rule again; and it compares every form with text of the same shape, so a string that reaches the output another way is found. A bound measured on what was recorded let escapes take a summary four times over, so bounds are measured on the text as shown, by the same function that shows it. Shaping once at each form's start keeps any string from being shaped twice, which with escapes doubles them, or not at all.
+force: precedent
+scope:
+  include:
+  - internal/plain/**
+  - internal/render/text.go
+  - internal/render/markdown.go
+  - internal/render/challenge.go
+  - internal/decision/*.go
+  - internal/corpus/projection.go
+  - internal/corpus/create.go
+  exclude:
+  - '**/*_test.go'
+context: 'D-M9SJ6A8DFM6Y escaped only lines Markdown reads as headings, and its test counted heading-like lines with a regular expression. A further review of PR #19, pasted into the session without an author, showed a rationale whose unclosed fence takes in the headings after it, and a statement of 2048 control characters that within the bound took 8 KiB as shown. The person asked for no new dependency, so the test does not parse Markdown; the rule was checked once against markdown-it-py''s CommonMark parser. The test then found the summary''s heading and receipt written from the recorded ID, and Document shaping its text twice.'
+criteria:
+- id: K1
+  text: No string of a record opens a block, adds a line or a control character to the output
+  priority: must
+- id: K2
+  text: A field or a place of output added later is covered without anyone remembering to
+  priority: must
+- id: K3
+  text: Published records stay readable
+  priority: must
+- id: K4
+  text: Every bound on what is shown holds for what is shown
+  priority: must
+- id: K5
+  text: No dependency is added
+  priority: must
+- id: K6
+  text: Records written as people write them are shown as before
+  priority: medium
+options:
+- id: O1
+  text: A backslash before the ASCII punctuation, or the ordered list marker, a line starts with; bounds measured on the shown text with the same function; checked line by line against text of the same shape
+  chosen: true
+- id: O2
+  text: Escape only lines Markdown reads as headings
+  chosen: false
+  rejectedBecause: Fences, HTML blocks, lists and quotes in a record take in the lines after them. Chosen in D-M9SJ6A8DFM6Y.
+- id: O3
+  text: Escape only the characters that open a block
+  chosen: false
+  rejectedBecause: The writer and the test would hold the same list, so a character missing from it would be missing from both.
+- id: O4
+  text: Put every record text in a container of its own, a quote or a list item, which CommonMark closes with what it opened
+  chosen: false
+  rejectedBecause: Chroniclr writes its own lines after record text inside the same item, such as the reason an option was rejected, which an unclosed fence still takes in; and every explanation would change its look.
+- id: O5
+  text: Check the output with a CommonMark parser in the tests
+  chosen: false
+  rejectedBecause: It adds a dependency, which the person declined.
+- id: O6
+  text: Bound the statement as recorded at a quarter of the room, for the most an escape grows it
+  chosen: false
+  rejectedBecause: Ordinary statements would be cut to 512 bytes for text that is almost never there.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: 'Every form of an explanation and the challenge page, filled with fences, HTML, lists, quotes, headings and control characters in every string, open on each line what text of the same shape opens; the test fails with the escape narrowed to #, = and -, or without the ordered list rule.'
+  claims:
+  - C1
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Over 20000 texts in the places Chroniclr puts record text, markdown-it-py's CommonMark parser reads the same block structure as for text of the same shape; with headings only escaped, 10388 differ.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: pro
+  text: A statement at the bound as shown fits the summary whole, for text that grows the most when shown; measured as recorded, it takes 8938 bytes.
+  claims:
+  - C3
+- option: O1
+  criterion: K6
+  stance: con
+  text: Six of the 54 explanations of this repository change, each by a backslash before a line that starts with punctuation, such as ~ or a backtick.
+claims:
+- id: C1
+  text: 'TestRecordTextIsOnlyText passes, and fails with plain.Text escaping only #, = and -, or without the rule for ordered list markers.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/boundary_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+- id: C2
+  text: In a script that put 20000 random texts of Markdown pieces into a status line, a paragraph and the lines of a list item, markdown-it-py 3.0.0 in its commonmark mode read for every text the same top-level block structure as for text of the same shape with the line-start escape, and a different one for 10388 texts with only headings escaped and 11875 with no escape.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a script in the session's scratchpad, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: TestAStatementAtTheBoundAsShownFits passes, and fails with the bound measured on the recorded statement, with a summary of 8938 bytes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+consequences:
+  expected:
+  - Markdown a person wrote in a record, such as a list in a rationale, is shown as plain text, with a backslash before each line that starts with punctuation.
+  - A statement that grows when shown, with control characters, is reported as too long at fewer bytes than 2048 as recorded.
+  acceptedTradeoffs:
+  - Inline Markdown in a record, such as a code span or emphasis, may join with Chroniclr's text on the same line or paragraph; it opens no block.
+  - Lookalike characters, such as bidirectional controls, are not escaped.
+  - The rule was checked against a full CommonMark parser once, not in CI.
+reconsiderWhen:
+- text: Readers of Chroniclr's output read a structure other than CommonMark's, such as GitHub's tables, where a line can open a block with a character that is not ASCII punctuation.
+- text: A dependency for a CommonMark parser in the tests becomes acceptable.
+supersedes:
+- D-M9SJ6A8DFM6Y
+recorded:
+  at: '2026-12-07T00:19:12Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1b10da90d824216cc389144a4ff7e444f64bbf0a

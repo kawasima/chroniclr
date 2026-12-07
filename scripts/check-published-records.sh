@@ -36,15 +36,20 @@ fi
 # Every Git call whose output decides the result is checked on its own: a
 # failure to read means nothing was established (exit 2), never that no
 # record changed or that a record is absent.
+#
+# Git is given no pathspec: which paths are records is decided here, so no
+# setting of how Git reads pathspecs, such as GIT_LITERAL_PATHSPECS, can
+# make the check pass without looking. A record is a file of a kind's
+# directory of a corpus, which may be in any directory of the repository.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-records=':(glob).chroniclr/*/*.yaml'
+record='(^|/)\.chroniclr/[^/]+/[^/]+\.yaml$'
 
-if ! git ls-tree -r -z --name-only "$published" -- .chroniclr >"$tmp/published"; then
+if ! git ls-tree -r -z --name-only "$published" >"$tmp/published"; then
 	echo "cannot list the records of $published; whether records were published cannot be established" >&2
 	exit 2
 fi
-if ! git diff -z --no-renames --diff-filter=MDT --name-only "$before" "$after" -- "$records" >"$tmp/changed"; then
+if ! git diff -z --no-renames --diff-filter=MDT --name-only "$before" "$after" >"$tmp/changed"; then
 	echo "cannot compare $before with $after; whether published records changed cannot be established" >&2
 	exit 2
 fi
@@ -53,7 +58,9 @@ fi
 # few records, so each is looked up in the published list directly.
 published_paths=()
 while IFS= read -r -d '' path; do
-	published_paths+=("$path")
+	if [[ $path =~ $record ]]; then
+		published_paths+=("$path")
+	fi
 done <"$tmp/published"
 
 violations=()

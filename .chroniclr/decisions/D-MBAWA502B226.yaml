@@ -1,0 +1,109 @@
+id: D-MBAWA502B226
+question: Q-YHHNTG4XG5TP
+statement: The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. Every repository nested in it that Git shows, a submodule that differs from what is recorded or a repository it does not track, is observed the same way, its files counted as files of the outer tree. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation.
+rationale: 'Whether a directory is in a working tree is a fact of the file system, and Git finds the tree the same way by default; asking Git and reading any failure as no repository turned a repository Git refused, as one with an unknown extension, into silence. Running Git in the corpus directory let settings of how paths are shown relative to where Git runs, such as diff.relative, change the names it gave; at the top no such setting applies, and naming the corpus by its prefix removes the conversion each caller did. Git shows a nested repository as one entry, a submodule as one line and an untracked repository as a directory, and stops there, so its files were never compared: recursing into what Git shows covers them with no rule of their own. A warning on stderr is the only sign that git status could not open a directory.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+context: 'An audit after the review of PR #19, looking for bugs with the same cause as those fixed, found that diff.relative made the commits compared from a corpus in a subdirectory name files relative to it, so the changes were filtered out; that a repository Git refuses was taken for no repository and nothing was told; that changes inside submodules and untracked nested repositories were never seen; and that an unreadable directory gave a snapshot that looked complete.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, in nested repositories too, as far as D-XHNM45AAP9Q1's identity finds it
+  priority: must
+- id: K2
+  text: What cannot be observed is a failure, never an observation of nothing
+  priority: must
+- id: K3
+  text: No setting of how Git shows its output changes what is found
+  priority: high
+- id: K4
+  text: An ordinary observation costs no more Git processes
+  priority: high
+options:
+- id: O1
+  text: Find the tree by .git on the file system, run Git at its top with prefixed paths, recurse into nested repositories Git shows, and fail on any error or warning
+  chosen: true
+- id: O2
+  text: Keep asking git rev-parse --show-toplevel and reading a failure by its exit status
+  chosen: false
+  rejectedBecause: Git exits the same way outside a repository and in one it refuses, so a refusal is taken for no repository.
+- id: O3
+  text: Keep running Git in the corpus directory and turn off diff.relative and the other relative settings with -c
+  chosen: false
+  rejectedBecause: Each setting of how paths are shown would need a case of its own, and Git may add more.
+- id: O4
+  text: Ask Git to recurse into submodules with --recurse-submodules
+  chosen: false
+  rejectedBecause: git status has no such option, and it would not cover repositories Git does not track.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Changes in a submodule, an untracked nested repository and one created after the earlier observation are found.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A repository Git refuses and a directory it cannot open fail the observation.
+  claims:
+  - C2
+- option: O1
+  criterion: K3
+  stance: pro
+  text: diff.relative and status.relativePaths change nothing from a corpus in a subdirectory.
+  claims:
+  - C3
+- option: O1
+  criterion: K4
+  stance: con
+  text: Each nested repository Git shows costs one more git status at every observation.
+claims:
+- id: C1
+  text: TestChangesInNestedRepositoriesAreSeen passes, and fails with the code as at git:983f0d5, which reported only late/.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C2
+  text: TestWhatGitCannotReadIsAnError passes, and fails with the code as at git:983f0d5, which took a repository with an unknown extension for no repository and observed a tree with a directory it could not open.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C3
+  text: TestSettingsOfGitOutputChangeNothing passes, and fails with the code as at git:983f0d5, which reported a and sub/b instead of a and b.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+consequences:
+  expected:
+  - A repository Git refuses or cannot read is told to the agent at every hook that observes it (D-Z0Y6DJKV346V).
+  - session.Work keeps changes relative to the corpus as Since returns them, with no conversion of its own.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A nested repository that has been removed is named by its directory and the files known to be dirty; its committed files can no longer be listed.
+  - A submodule seen once stays observed after it is clean again, at one git status per observation.
+reconsiderWhen:
+- text: Git gains a way to find a working tree other than .git that users rely on.
+- text: Repositories with many nested repositories make observation noticeably slower.
+recorded:
+  at: '2026-12-06T22:50:44Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

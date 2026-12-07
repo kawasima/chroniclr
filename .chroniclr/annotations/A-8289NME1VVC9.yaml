@@ -1,0 +1,16 @@
+id: A-8289NME1VVC9
+target:
+  decision: D-ZCHS4NWGY4DA
+  claim: C10
+text: 'held no longer runs git cat-file -e, whose exit 1 with an empty stderr was read as a missing commit: it runs git cat-file --batch-check, which answers "<oid> missing" on stdout, so a trace or warning on stderr cannot be read as Git''s answer. The rule is unchanged: a commit is gone only when Git says so, and anything else is an error. Git now also runs at the top of the working tree (D-MBAWA502B226), so the commits compared name paths from there whatever diff.relative says.'
+provenance:
+  source: code:internal/worktree/worktree.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:69f44ba
+recorded:
+  at: '2026-12-06T22:51:59Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

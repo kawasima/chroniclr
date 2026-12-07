@@ -15,6 +15,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/claudecode"
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 )
@@ -69,7 +70,7 @@ func runValidate(env Env, args []string) error {
 		if err != nil {
 			rel = d.Path
 		}
-		fmt.Fprintf(&b, "%s: %s: %s\n", rel, d.Severity, d.Message)
+		fmt.Fprintf(&b, "%s: %s: %s\n", render.PathWord(rel), d.Severity, plain.OneLine(d.Message))
 		if d.Severity == corpus.SeverityError {
 			errs++
 		}
@@ -146,29 +147,30 @@ func runResolve(env Env, args []string) error {
 		return writeJSON(env.Stdout, map[string]any{"path": rel, "complete": res.Complete, "unreadable": unreadable, "decisions": items})
 	}
 	inv := invocation(env, c)
+	shown := render.Word(rel)
 	var b strings.Builder
 	if !res.Complete {
-		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), rel)
+		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
 		for _, d := range res.Unreadable {
-			fmt.Fprintf(&b, "- %s\n", d.Message)
+			fmt.Fprintf(&b, "- %s\n", plain.OneLine(d.Message))
 		}
 		b.WriteString("\n")
 	}
 	switch {
 	case len(res.Matches) == 0 && res.Complete:
-		fmt.Fprintf(&b, "No decisions cover %s.\n", rel)
+		fmt.Fprintf(&b, "No decisions cover %s.\n", shown)
 	case len(res.Matches) == 0:
-		fmt.Fprintf(&b, "No readable decision covers %s.\n", rel)
+		fmt.Fprintf(&b, "No readable decision covers %s.\n", shown)
 	default:
-		fmt.Fprintf(&b, "Decisions covering %s:\n", rel)
+		fmt.Fprintf(&b, "Decisions covering %s:\n", shown)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), m.MatchedBy)
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, plain.OneLine(m.Decision.Statement), plain.Line(m.MatchedBy))
 		for _, d := range m.Diagnostics {
-			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, d.Message)
+			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, plain.OneLine(d.Message))
 		}
 	}
-	text, _, err := render.Page("# Resolve "+rel, b.String(), page(), inv, "resolve", "--path", inv.Path(rel))
+	text, _, err := render.Page("# Resolve "+shown, b.String(), page(), inv, "resolve", "--path", inv.Path(rel))
 	if err != nil {
 		return err
 	}
@@ -184,7 +186,7 @@ func runExplain(env Env, args []string) error {
 		return err
 	}
 	if fl.NArg() != 1 {
-		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--page <n>]]")
+		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--of <digest>] [--page <n>]]")
 	}
 	c, err := loadCorpus(env)
 	if err != nil {
@@ -200,7 +202,7 @@ func runExplain(env Env, args []string) error {
 	case *section != "":
 		text, _, err = render.ExplainSection(e, *section, page(), inv)
 	case page() != render.PageRef{N: 1}:
-		err = errors.New("the summary has one page; --page applies to --section")
+		err = errors.New("the summary has one page; --page and --of apply to --section")
 	default:
 		text = render.ExplainSummary(e, inv)
 	}

@@ -1,0 +1,78 @@
+id: D-1AD3KE8ZJ8ZR
+question: Q-JZR9VGJC8EQV
+statement: 'An explanation is one list of blocks, each a heading with entries that have a head and detail; the summary, the sections, the documents render writes and the challenge page are all made from it. Every summary shows whole what an edit requires: the statement, the force with what it asks, and the lifecycle; a current statement takes at most 2048 bytes as shown (plain.Text), and a longer one is a problem of the corpus. Other text is never cut: the summary shows a block whole when it fits, otherwise the heads of its entries that fit whole and the section that has all of it, or a line naming the block and its section, and every list labels a decision with its whole statement and leaves out items, never words. Headings name a decision by its ID.'
+rationale: 'The end of a sentence often holds its conditions: cutting statements to 300 bytes and entries to their fair share of a block dropped the conditions of a rule and left rejected options with a word of their reason, which misleads where leaving them out with a pointer does not. The budget is still shared by max-min fairness among blocks by what each lacks to be whole. A heading carrying the statement repeated it on every page and could not be bounded. The receipt certifies that a summary arrived as printed, not that it held what an edit needs: once the statement could be left out for space, an edit could be let through by a summary without it. So the entries an edit requires are always shown, and the statement''s length is bounded so that they fit; what has to fit is the statement as shown, which escapes make longer than as recorded, so that is what the bound measures. The bound is reported by the corpus rather than refused on reading, since a published record cannot change: superseding fixes it, and no new record can add it.'
+force: preferred
+scope:
+  include:
+  - internal/render/**
+  - internal/corpus/projection.go
+  - internal/decision/decision.go
+  exclude:
+  - '**/*_test.go'
+context: 'D-ZPBBS6AFRJPT bounded the statement at 2048 bytes as recorded. A further review of PR #19, pasted into the session without an author, showed that once control characters are escaped when shown, a statement of 2048 control characters takes 8 KiB, the whole summary.'
+options:
+- id: O1
+  text: Show text whole or leave it out and name where it is; bound the statement as shown
+  chosen: true
+- id: O2
+  text: Keep cutting between words, and ask authors to put the rule first
+  chosen: false
+  rejectedBecause: It depends on every author, and still cuts conditions that cannot come first.
+- id: O3
+  text: Limit the length of a statement when it is written
+  chosen: false
+  rejectedBecause: Refusing records over a limit on reading would make published records unreadable and stop all recording; a limit is kept instead as a problem of current decisions, which superseding fixes.
+- id: O4
+  text: Lift a refusal only after the paged context section, which has the statement, has been read to its end
+  chosen: false
+  rejectedBecause: Sections would need receipts and the session would track pages read, for statements that a bound keeps within the summary anyway.
+- id: O5
+  text: Bound the statement as recorded
+  chosen: false
+  rejectedBecause: Escapes make a statement up to four times longer as shown, so one within the bound could take the whole summary. Chosen in D-ZPBBS6AFRJPT.
+claims:
+- id: C1
+  text: 'TestSummaryNeverCutsText, TestSummaryKeepsTheMainPartsWhateverIsLong and TestTheSummaryThatLiftsARefusalHoldsTheWholeStatement pass: no word is cut, a statement at the bound is shown whole with the force and its meaning however long the rest is, the receipt from that summary lifts the refusal, and a part too long to show is named with its section.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go and internal/claudecode/hooks_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+- id: C2
+  text: 'TestAStatementTooLongForASummaryIsAnError passes: a current statement over the bound as shown is an error of the corpus, one of control characters included, and one superseded is not.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/projection_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+- id: C3
+  text: TestAStatementAtTheBoundAsShownFits passes, and fails with the bound measured as recorded; TestHookOutputIsBoundedWithLongStatements passes with statements of control characters at the bound as shown.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go and internal/claudecode/hooks_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+consequences:
+  acceptedTradeoffs:
+  - A list of long statements names fewer of them and points to the command that lists the rest.
+  - A corpus whose current statement is over the bound fails validation until it is superseded, and its summaries go over 8 KiB.
+  - A statement with control characters is too long at fewer recorded bytes than one without.
+reconsiderWhen:
+- text: Agents act on summaries without reading the sections they name, so a part left out is in effect never read.
+supersedes:
+- D-ZPBBS6AFRJPT
+recorded:
+  at: '2026-12-07T00:19:27Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1b10da90d824216cc389144a4ff7e444f64bbf0a

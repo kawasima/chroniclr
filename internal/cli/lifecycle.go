@@ -25,7 +25,7 @@ func runRecord(env Env, args []string) error {
 		return err
 	}
 	if _, ok := m["supersedes"]; ok {
-		return fmt.Errorf("use `%s`, with every ID it replaces, to replace decisions", invocationAt(env, root).Cmd("supersede", "<ID>"))
+		return fmt.Errorf("use `%s`, with every ID it replaces, to replace decisions", invocationAt(env, root).Cmd("supersede")+" <ID>")
 	}
 	if _, ok := m["force"]; !ok {
 		m["force"] = string(decision.ForcePrecedent)

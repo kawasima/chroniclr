@@ -1,0 +1,98 @@
+id: D-A38JX7KGWS6F
+question: Q-AFPFPR94D37T
+statement: 'Keep two facts per tree: why the last attempt to record or observe it failed (Failed), and why part of the work in it went unobserved (Gap), which a record taken after a failure leaves and which stays until an end of a turn that told it settles the tree. Every hook that compares trees (after a shell command, when a subagent stops, at a prompt, at every Stop) tells both, first in its notice and within its budget; a hook that only records a tree, before a shell command or when a file is read or edited, leaves them to the next hook that compares, which always comes after it. The end of a turn settles a tree with a gap only when the gap reached the agent. tell, the one way text reaches the agent outside a notice, adds at most two messages of maxTold bytes each, cut after a whole word, and every notice leaves room for them.'
+rationale: 'Being observable now and having observed the work are different facts: a record that succeeds after a failure compares only from then on, so overwriting the failure with the success erased the only trace that work had gone unchecked. Deriving the gap at the one place a baseline is installed covers the first record of a tree and a prompt after a failed observation alike. The notice is where the budget is kept, so a message added beside it could go over it; routing what is told through the notice, and bounding the one path that cannot go through it, keeps every hook within HookBudget. A failure is told once the work it concerns is done: telling it before a shell command cannot stop the command, the hook after it tells it anyway, and each hook that only records would add the same notice again; what holds the promise is that a hook that compares always follows, which the random model checks at every shell command and end of a turn.'
+force: precedent
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+context: 'D-NKN4TF9CSDCP, on the same branch, said every hook that records or compares trees tells. A further review of PR #19, pasted into the session without an author, pointed out that the hooks that only record, before a shell command and on a read or an edit, tell nothing, and accepted either telling there or limiting the promise.'
+criteria:
+- id: K1
+  text: Work that went unobserved is told, whatever succeeds afterwards
+  priority: must
+- id: K2
+  text: No hook adds more than HookBudget to the agent's context
+  priority: must
+- id: K3
+  text: Nothing is told forever once it has reached the agent at an end of a turn
+  priority: high
+- id: K4
+  text: What the spec promises is what the hooks do and the model checks
+  priority: must
+options:
+- id: O1
+  text: Keep Failed and a Gap left by a record after a failure; tell both through the notice of every hook that compares; bound what tell adds
+  chosen: true
+- id: O2
+  text: Keep only whether the last attempt failed
+  chosen: false
+  rejectedBecause: A success after a failure erased it, so work done while the tree could not be observed went untold.
+- id: O3
+  text: 'A state per tree: not in Git, not recorded, observed, observation failed'
+  chosen: false
+  rejectedBecause: The states mix what is true now with what happened; the gap must outlive the state in which it arose, which one state cannot hold.
+- id: O4
+  text: Report unobserved work as every file of the tree changed, so that every decision is told
+  chosen: false
+  rejectedBecause: Not knowing whether anything changed is not knowing that everything did, and every decision of the corpus would be asked to be read.
+- id: O5
+  text: Tell failures in the hooks that only record too
+  chosen: false
+  rejectedBecause: Before a shell command the notice cannot stop it and the hook after it tells the same; on every read and edit it would repeat a notice the agent already has. Promised in D-NKN4TF9CSDCP, which no hook did.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: In random sequences of agent and user events with Git failing and recovering, every shell command and end of a turn says that work went unobserved exactly when it did.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: Three hundred trees that cannot be observed, with long errors, a release notice and a failure stay within HookBudget.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: TestHooksKeepTheirPromisesOverRandomWork, with the unobserved promise, passes for 80 runs of 60 steps.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+- id: C2
+  text: TestWhatIsToldStaysWithinTheBudget passes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/release_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1b10da9
+consequences:
+  expected:
+  - A tree whose first record failed tells, once a hook compares, that the work until then went unobserved.
+  acceptedTradeoffs:
+  - A failure followed by a success with no work in between still leaves a gap, told until the end of a turn.
+  - An error longer than maxTold is cut.
+  - A failure found when a file is read or edited is told only at the next shell command, subagent's end, prompt or end of a turn.
+reconsiderWhen:
+- text: Claude Code gives hooks a way to know what a tool call changed, so a gap can be filled.
+- text: Gaps are told so often after harmless failures that agents ignore them.
+- text: A session can end without a hook that compares after one that only records.
+relations:
+- type: refines
+  target: D-WNTJT52TCHBF
+supersedes:
+- D-NKN4TF9CSDCP
+recorded:
+  at: '2026-12-07T00:19:50Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 1b10da90d824216cc389144a4ff7e444f64bbf0a

@@ -1,0 +1,107 @@
+id: D-2C394ZVM9Y03
+question: Q-WXB3X2Z42W1Q
+statement: Keep what each agent received in a context of its own, the main agent's and one per subagent ID, forgotten at SubagentStop after what it holds of explanations is added to every tree being watched; record what a hook tells, SessionStart included, in the context of the agent it is told to; at the end of a turn, count a decision as read if a context that still exists holds it, or an agent held it when it ended since the changes of that tree were last settled. A context keeps the last 8 versions it received of each decision, and a context reset forgets only the context it was reported for.
+rationale: 'A subagent does not see what the main agent read, so its edits are gated by its own reading. A change made through a shell command cannot be traced to the context that made it, so the end of a turn asks only whether anyone working in it read the decision. A main-agent compaction loses what it read, so its reading in the turn stops counting. An agent''s changes of a tree are made before it ends, while it holds what it read, so what it held when it ended counts for them, whenever it read it and whenever the tree was met; copying each reading into the trees as it was read missed a tree met after the reading and a tree settled between the reading and the end. Two working trees of one repository can hold different versions of a decision, so a context keeps more than the last one, but not without bound: a session state is rewritten by every hook.'
+force: precedent
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+context: 'D-7QPNAHBN138R added every reading to the trees met at the time it was read, and settling a tree dropped them. An audit after the review of PR #19 found that a subagent that read a decision and then edited in a repository it met afterwards was counted as not having read it once it ended, and that a tree settled while the subagent still ran dropped its earlier reading.'
+options:
+- id: O1
+  text: A context per agent; at the end of a turn, readings held by a context, or by an agent when it ended since the tree was last settled, count
+  chosen: true
+- id: O2
+  text: Ignore subagents and hold the main agent responsible at the end of the turn
+  chosen: false
+  rejectedBecause: A subagent would edit with the edit tools without being told the decisions first.
+- id: O3
+  text: Share the main agent's state with subagents
+  chosen: false
+  rejectedBecause: What the main agent read would let a subagent that never saw it edit.
+- id: O4
+  text: Keep a subagent's context after SubagentStop, in case it is resumed
+  chosen: false
+  rejectedBecause: Whether a resumed subagent keeps its context, and its agent_id, is not known; forgetting errs toward asking it to read again.
+- id: O5
+  text: Add each reading to the trees met when it is read
+  chosen: false
+  rejectedBecause: A tree met after the reading, or settled before the agent ended, lost a reading its changes were made under.
+claims:
+- id: C1
+  text: PreToolUse and PostToolUse hook input for a subagent's tool call carries agent_id, and SubagentStop input carries agent_id.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: A subagent's tool calls carry the same agent_id throughout its run, the same one its SubagentStop carries, and the parent's session_id.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Run an acceptance scenario with a subagent that reads and edits covered files, and log the hook input.
+- id: C3
+  text: A stopped subagent can be resumed.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: 'review of PR #10 pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+  verifyBy: In the same acceptance scenario, resume the subagent after it stops and see whether its agent_id and context are kept.
+- id: C4
+  text: 'A review of PR #10 pasted into the session without an author found that a subagent''s SessionStart forgot and recorded problems in the main agent''s context.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of PR #10 (third round) pasted into a Claude Code session'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:e824b31
+- id: C5
+  text: 'TestWhatAnEndedAgentHeldCountsWheneverTheTreeWasMet passes: a reading counts for a tree met after it and for one settled between the reading and the agent''s end.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/state_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+consequences:
+  expected:
+  - What an agent read counts for its changes in every tree, whichever it met first.
+  acceptedTradeoffs:
+  - A resumed subagent is asked to read again what it read before it stopped.
+  - A subagent's context compacted while it runs is not reset.
+  - A context that received more than 8 versions of one decision may be told an older one again.
+  - What a subagent read before a tree was settled counts for that tree's changes until it is settled again, including changes another agent made after the subagent ended.
+reconsiderWhen:
+- text: Subagent hook events turn out to carry another session ID, or a different agent_id per call.
+  claims:
+  - C2
+- text: A resumed subagent keeps its context and agent_id, so forgetting at SubagentStop costs reading again.
+  claims:
+  - C3
+relations:
+- type: refines
+  target: D-WRCDVC3FAT37
+supersedes:
+- D-7QPNAHBN138R
+recorded:
+  at: '2026-12-06T22:51:05Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

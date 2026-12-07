@@ -1,0 +1,81 @@
+id: D-38P8TCQX6Z8C
+question: Q-Y0ERXGXG2HGR
+statement: 'Rebuild paged output for each page, and have each continuation carry, as --of, the digest of what the output was made from: for a section of explain, the explanation''s content hash, which the summary''s receipt carries, the section''s heading names and the summary''s command for the sections passes; for any other output, the digest of the output. A page or section asked for with a digest that no longer holds is refused, pointing to page 1, or for a section to the summary.'
+rationale: 'A section is part of the explanation its summary was made from, but it had an identity of its own, the digest of its text, and none linking it to the summary: a section read after an annotation, withdrawal or successor was added showed other records than the summary, and nothing said so. Giving the summary and its sections one identity, the content hash the receipt already carries, lets a section say what it is of and lets the command the summary gives refuse a section of changed records. The content hash changes whenever the explanation does, so it also keeps the pages of one section consistent. Other outputs stand alone and keep the digest of their text.'
+force: preferred
+scope:
+  include:
+  - internal/render/page.go
+  - internal/render/markdown.go
+  - internal/cli/commands.go
+context: 'Issue #3: explain <ID> prints a summary with a receipt carrying the content hash, and explain <ID> --section <name> printed a part in full with no sign of which content it showed. Edits were not affected, since the hook asks for the summary again when the content hash changes; the gap was in what an agent reads while deciding.'
+criteria:
+- id: K1
+  text: A section read after the summary either shows the same records or says that they changed
+  priority: must
+- id: K2
+  text: A section asked for on its own says which content it shows
+  priority: high
+- id: K3
+  text: One identity per thing read, not one per command
+  priority: high
+options:
+- id: O1
+  text: Name summary and sections by the explanation's content hash; the summary's command for the sections passes it as --of, which section pages pass on, and a mismatch is refused, pointing to the summary
+  chosen: true
+- id: O2
+  text: Only print the content hash in the section's heading
+  chosen: false
+  rejectedBecause: The agent would have to compare two 64-digit hashes itself to notice a change; nothing refuses a section of changed records.
+- id: O3
+  text: Keep a section's own digest for its pages and add a separate check against the summary
+  chosen: false
+  rejectedBecause: Two identities for one explanation; the content hash already covers every section's text.
+- id: O4
+  text: Require --of for every section
+  chosen: false
+  rejectedBecause: A section asked for on its own, by a person or after the summary scrolled away, would be refused though its heading can say what it shows.
+- id: O5
+  text: Tie challenge to the explanation's content hash as well
+  chosen: false
+  rejectedBecause: Challenge also shows the current answers to broader and narrower questions, which the content hash does not cover, so the hash would not name what it shows; it is a reading of its own and keeps the digest of its text.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: A section and a later page asked for with the summary's content hash after an annotation is added are refused, pointing to the summary.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A section asked for without --of names the current content hash in its heading.
+  claims:
+  - C1
+claims:
+- id: C1
+  text: 'TestASectionIsOfTheContentItsSummaryWasMadeFrom passes: the summary''s command for the sections carries its receipt''s content hash, the section''s heading and its continuation carry it, after an annotation the section and its page 2 are refused with a pointer to the summary, and a section without --of names the new hash; it fails at develop.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/cli/cli_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - An agent reading a section of records that changed since its summary is told to read the summary again.
+  - Every page of a section is checked against the whole explanation, so a record added about the decision restarts a section being paged.
+  acceptedTradeoffs:
+  - The summary's command for the sections is about 75 bytes longer, taken from the summary's 8 KiB.
+  - The lines that name a section left out for space give only its name; an agent that builds the command from them without --of is not refused, and learns which content it read only from the heading.
+reconsiderWhen:
+- text: Corpora change so often during reading that agents keep restarting long outputs.
+- text: Agents ask for sections without --of often enough that reading changed records goes unnoticed.
+supersedes:
+- D-CN7S98K2V4KH
+recorded:
+  at: '2026-12-06T21:36:08Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: e7a887dcb273f600dfaf33b52b11eb370ed8790e

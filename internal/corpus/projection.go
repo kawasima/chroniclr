@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 )
 
 // Lifecycle of a decision, derived from the records that refer to it.
@@ -32,7 +33,7 @@ type Diagnostic struct {
 	// Subjects are the records the problem concerns, in ID order. A
 	// decision's explanation shows every diagnostic it is a subject of.
 	Subjects []string `json:"subjects"`
-	Message  string   `json:"message"`
+	Message  string   `json:"message" render:"text"`
 	// Path is the file the problem is reported at. It is not part of the
 	// JSON form, so content hashes do not depend on where the repository is.
 	Path string `json:"-"`
@@ -98,6 +99,7 @@ type ClaimAssessment struct {
 func (c *Corpus) project() {
 	c.withdrawnBy = map[string][]string{}
 	c.annotationsOf = map[string][]string{}
+	c.assessed = map[[2]string][]ClaimAssessment{}
 	c.supersededBy = map[string][]string{}
 	c.lifecycle = map[string]string{}
 	c.successors = map[string][]string{}
@@ -110,6 +112,10 @@ func (c *Corpus) project() {
 	for _, id := range sortedIDs(c.Annotations) {
 		a := c.Annotations[id]
 		c.annotationsOf[a.Target.Decision] = append(c.annotationsOf[a.Target.Decision], id)
+		if a.Target.Claim != "" && a.Status != "" {
+			k := [2]string{a.Target.Decision, a.Target.Claim}
+			c.assessed[k] = append(c.assessed[k], ClaimAssessment{Annotation: id, Status: a.Status})
+		}
 	}
 	c.answersOf = map[string][]string{}
 	for _, id := range sortedIDs(c.Decisions) {
@@ -250,9 +256,10 @@ func stronglyConnected(nodes []string, next func(string) []string) map[string]in
 
 // checkCurrent reports what keeps a current decision from working as its
 // author meant. A scope that names files under .chroniclr/, which no scope
-// covers, is never told where it was meant to be. A statement over
-// decision.MaxStatement does not fit the summary an edit requires: the
-// summary shows it whole anyway, beyond its budget. Both are found where
+// covers, is never told where it was meant to be. A statement that takes
+// more than decision.MaxStatement as shown (plain.Text), which is what
+// has to fit, does not fit the summary an edit requires: the summary shows
+// it whole anyway, beyond its budget. Both are found where
 // records are read, not refused there, since a published record cannot
 // change; superseding it fixes both, and a new record cannot add either.
 func (c *Corpus) checkCurrent() {
@@ -260,9 +267,9 @@ func (c *Corpus) checkCurrent() {
 		if c.lifecycle[id] != Current {
 			continue
 		}
-		if n := len(c.Decisions[id].Statement); n > decision.MaxStatement {
+		if n := len(plain.Text(c.Decisions[id].Statement)); n > decision.MaxStatement {
 			c.report(SeverityError, "statement-too-long", c.RecordPath(id), []string{id}, []string{key("statement-too-long", id)},
-				"%s's statement is %d bytes, more than %d: an edit requires reading it whole; supersede it with a statement that says only what was decided, and the rest in rationale or context", id, n, decision.MaxStatement)
+				"%s's statement takes %d bytes as shown, more than %d: an edit requires reading it whole; supersede it with a statement that says only what was decided, and the rest in rationale or context", id, n, decision.MaxStatement)
 		}
 		for _, p := range c.Decisions[id].Scope.Include {
 			if InCorpusDir(p) {
@@ -566,14 +573,7 @@ func (c *Corpus) Verdicts(decisionID string, cl decision.Claim) Verdicts {
 
 // Assessments returns the later verdicts on one claim of a decision, in ID order.
 func (c *Corpus) Assessments(decisionID, claimID string) []ClaimAssessment {
-	var out []ClaimAssessment
-	for _, aid := range c.annotationsOf[decisionID] {
-		a := c.Annotations[aid]
-		if a.Target.Claim == claimID && a.Status != "" {
-			out = append(out, ClaimAssessment{Annotation: aid, Status: a.Status})
-		}
-	}
-	return out
+	return c.assessed[[2]string{decisionID, claimID}]
 }
 
 // AnnotationsOf returns every annotation on a decision, in ID order.

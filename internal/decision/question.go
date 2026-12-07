@@ -5,8 +5,8 @@ package decision
 // criteria considered belong to each decision's snapshot.
 type Question struct {
 	ID         string   `json:"id" yaml:"id"`
-	Text       string   `json:"text" yaml:"text"`
-	Background string   `json:"background,omitempty" yaml:"background,omitempty"`
+	Text       string   `json:"text" yaml:"text" render:"text"`
+	Background string   `json:"background,omitempty" yaml:"background,omitempty" render:"text"`
 	Recorded   Recorded `json:"recorded" yaml:"recorded"`
 }
 

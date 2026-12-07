@@ -81,6 +81,12 @@ func TestCreateNeverOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A record gets the permissions any new file of the repository gets.
+	plain := filepath.Join(t.TempDir(), "plain")
+	os.WriteFile(plain, nil, 0o666)
+	if got, want := stat(t, path).Mode().Perm(), stat(t, plain).Mode().Perm(); got != want {
+		t.Errorf("record created %v, a new file %v", got, want)
+	}
 	before, _ := os.ReadFile(path)
 	second := sampleDecision("D-7K3F9Q2M8X4C", "b/**")
 	if _, err := Create(root, second.ID, second); !errors.Is(err, ErrExists) {
@@ -94,6 +100,15 @@ func TestCreateNeverOverwrites(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("temporary files left behind: %v", entries)
 	}
+}
+
+func stat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
 }
 
 func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
@@ -186,6 +201,16 @@ func TestMatchScope(t *testing.T) {
 			t.Errorf("MatchScope(%q) = %v, want %v", rel, got, want)
 		}
 	}
+	// The spellings of one file are one file: an exclusion that matches
+	// any of them, such as the file's name as stored on a case-insensitive
+	// file system, leaves it out.
+	if _, got := MatchScope(s, "src/INTERNAL/a.go", "src/internal/a.go"); got {
+		t.Error("excluded by one spelling, included by another")
+	}
+	// An escaped character of the syntax is that character.
+	if _, got := MatchScope(decision.Scope{Include: []string{`app/\[id\]/page.tsx`}}, "app/[id]/page.tsx"); !got {
+		t.Error("an escaped bracket does not name itself")
+	}
 }
 
 func TestRelPathsKeepsWrittenAndResolvedForms(t *testing.T) {
@@ -231,6 +256,16 @@ func TestFindRoot(t *testing.T) {
 	}
 	if _, err := FindRoot(t.TempDir()); !errors.Is(err, ErrNoCorpus) {
 		t.Fatalf("expected ErrNoCorpus, got %v", err)
+	}
+	// A .chroniclr that is there but is no directory is a corpus whose
+	// records cannot be read, not a directory without one.
+	broken := t.TempDir()
+	os.WriteFile(filepath.Join(broken, DirName), nil, 0o644)
+	if got, err := FindRoot(broken); err != nil || got != broken {
+		t.Fatalf("FindRoot = %q, %v", got, err)
+	}
+	if c := Load(broken); len(c.Errors()) == 0 {
+		t.Fatal("a corpus whose directory is a file loads without a problem")
 	}
 }
 

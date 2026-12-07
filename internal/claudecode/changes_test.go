@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -301,7 +302,7 @@ func TestARepositoryNamedInACommandIsWatchedFromThatCommand(t *testing.T) {
 	preShell(t, here, nil, cmd)
 	write(t, there, "src/ast/Node.java", "class Rewritten {}\n")
 	ctx := shell(t, here, nil, cmd, "")
-	if !strings.Contains(ctx, ShellChangeHeading) || !strings.Contains(ctx, rooted(here, there).Cmd("explain", "<ID>")) {
+	if !strings.Contains(ctx, ShellChangeHeading) || !strings.Contains(ctx, rooted(here, there).Cmd("explain")+" <ID>") {
 		t.Fatalf("change in the other repository not told with its corpus:\n%s", ctx)
 	}
 	// The same command named the file, so it was told as read too.
@@ -322,8 +323,8 @@ func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
 	write(t, here, "src/ast/Node.java", "class A {}\n")
 	write(t, there, "src/ast/Node.java", "class B {}\n")
 	ctx := shell(t, here, nil, "./generate.sh", "")
-	hereAt := strings.Index(ctx, "(decisions recorded in "+here+")")
-	thereAt := strings.Index(ctx, "(decisions recorded in "+there+")")
+	hereAt := strings.Index(ctx, "(decisions recorded in "+render.PathWord(here)+")")
+	thereAt := strings.Index(ctx, "(decisions recorded in "+render.PathWord(there)+")")
 	if hereAt < 0 || thereAt < 0 {
 		t.Fatalf("corpora not told apart:\n%s", ctx)
 	}
@@ -336,12 +337,12 @@ func TestChangesInTwoCorporaAreToldPerCorpus(t *testing.T) {
 			t.Fatalf("each corpus needs its own explain command:\n%s", ctx)
 		}
 	}
-	if !strings.Contains(ctx, rooted(here, there).Cmd("explain", "<ID>")) || !strings.Contains(ctx, "(changed: "+filepath.ToSlash(filepath.Join(there, "src/ast/Node.java"))+")") ||
+	if !strings.Contains(ctx, rooted(here, there).Cmd("explain")+" <ID>") || !strings.Contains(ctx, "(changed: "+filepath.ToSlash(filepath.Join(there, "src/ast/Node.java"))+")") ||
 		!strings.Contains(ctx, "(changed: src/ast/Node.java)") {
 		t.Fatalf("commands or files do not reach their corpus:\n%s", ctx)
 	}
 	o := stop(t, here)
-	if !strings.Contains(o.Reason, "(decisions recorded in "+there+")") || !strings.Contains(o.Reason, "(decisions recorded in "+here+")") {
+	if !strings.Contains(o.Reason, "(decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(o.Reason, "(decisions recorded in "+render.PathWord(here)+")") {
 		t.Fatalf("stop does not tell corpora apart:\n%s", o.Reason)
 	}
 }
@@ -424,7 +425,7 @@ func TestEveryUnreadDecisionOfALongListIsReached(t *testing.T) {
 	}
 	ctx := shell(t, here, nil, "gen", "")
 	if !strings.Contains(ctx, "and 5 more: D-000000000010, D-000000000011, D-000000000012, D-000000000013, D-000000000014\n") ||
-		!strings.Contains(ctx, rooted(here, there).Cmd("explain", "<ID>")) {
+		!strings.Contains(ctx, rooted(here, there).Cmd("explain")+" <ID>") {
 		t.Fatalf("rest not reachable:\n%s", ctx)
 	}
 	// Everything was reached: the check is done.
@@ -447,7 +448,7 @@ func TestTheSameIDInTwoCorporaIsToldForEach(t *testing.T) {
 	write(t, here, "src/ast/Node.java", "class A {}\n")
 	write(t, there, "src/ast/Node.java", "class B {}\n")
 	ctx := shell(t, here, nil, "gen", "")
-	if strings.Count(ctx, "- "+preferredID) != 1 || !strings.Contains(ctx, "(decisions recorded in "+there+")") {
+	if strings.Count(ctx, "- "+preferredID) != 1 || !strings.Contains(ctx, "(decisions recorded in "+render.PathWord(there)+")") {
 		t.Fatalf("expected only the other corpus's version as unread:\n%s", ctx)
 	}
 }
@@ -680,7 +681,7 @@ func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
 	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
 	write(t, there, "src/hot/A.java", "x")
 	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+there+")") ||
+	if !strings.Contains(ctx, "2 binding decision(s) beyond the 8 you must read before editing also cover the files observed to change (decisions recorded in "+render.PathWord(there)+")") ||
 		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), "for the ones that bear on it")+" and read them.") {
 		t.Fatalf("not told with its corpus:\n%s", ctx)
 	}
@@ -747,5 +748,79 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	last, done := check(HookBudget)
 	if !strings.Contains(last, "2 binding decision(s) beyond") || len(done) != 1 {
 		t.Fatalf("did not go on to what lies beyond (%v):\n%s", done, last)
+	}
+}
+
+// A working tree that cannot be observed is told at every hook that
+// observes, until it can be, and the work that went unobserved then until
+// the end of a turn tells it: work going on unchecked must not go on
+// unnoticed, and observing again does not observe what came before.
+func TestATreeThatCannotBeObservedIsTold(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	// Git refuses a repository with an extension it does not know.
+	config := filepath.Join(root, ".git", "config")
+	good, _ := os.ReadFile(config)
+	git(t, root, "config", "core.repositoryformatversion", "1")
+	git(t, root, "config", "extensions.chroniclrTest", "x")
+	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
+	const told = UnobservedHeading
+	if _, raw := fire(t, root, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"}); !strings.Contains(raw, told) {
+		t.Fatalf("prompt: %s", raw)
+	}
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	if ctx := shell(t, root, nil, "gen", ""); !strings.Contains(ctx, told) {
+		t.Fatalf("shell: %s", ctx)
+	}
+	if _, raw := fire(t, root, map[string]any{"hook_event_name": "Stop"}); !strings.Contains(raw, told) {
+		t.Fatalf("stop: %s", raw)
+	}
+	os.WriteFile(config, good, 0o644)
+	if ctx := shell(t, root, nil, "gen", ""); !strings.Contains(ctx, told) {
+		t.Fatalf("the work before it could be observed is not told: %s", ctx)
+	}
+	if _, raw := fire(t, root, map[string]any{"hook_event_name": "Stop"}); !strings.Contains(raw, told) {
+		t.Fatalf("stop after it could be observed: %s", raw)
+	}
+	fire(t, root, map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "next"})
+	if ctx := shell(t, root, nil, "gen", ""); strings.Contains(ctx, told) {
+		t.Fatalf("told after the end of a turn told it: %s", ctx)
+	}
+}
+
+// Hook input that cannot be read is told like any hook that could not do
+// its work, not taken for an event with nothing to check.
+func TestUnreadableHookInputIsTold(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	for _, in := range []string{
+		"{not json",
+		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":"src/ast/Node.java"}`, sessionID(t), root),
+		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":["ls"]}`, sessionID(t), root),
+	} {
+		var out bytes.Buffer
+		Handle(strings.NewReader(in), &out)
+		if !strings.Contains(out.String(), "Chroniclr could not finish") {
+			t.Errorf("%s: %q", in, out.String())
+		}
+	}
+}
+
+// A nested repository removed takes away files that can no longer be
+// listed: the decisions whose scope reaches into it are told.
+func TestARemovedNestedRepositoryTellsTheDecisionsUnderIt(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	d := newDecision("D-NESTED000001", decision.ForceRequired, "nested/src/**")
+	mustCreate(t, root, d.ID, d)
+	write(t, root, "nested/src/A.java", "class A {}\n")
+	git(t, filepath.Join(root, "nested"), "init", "-q", "--template=")
+	git(t, filepath.Join(root, "nested"), "add", ".")
+	git(t, filepath.Join(root, "nested"), "commit", "-qm", "init")
+	start(t, root)
+	preShell(t, root, nil, "rm -rf nested")
+	os.RemoveAll(filepath.Join(root, "nested"))
+	if ctx := shell(t, root, nil, "rm -rf nested", ""); !strings.Contains(ctx, d.ID) || !strings.Contains(ctx, "nested/") {
+		t.Fatalf("not told:\n%s", ctx)
 	}
 }

@@ -53,6 +53,8 @@ type Corpus struct {
 	supersededBy  map[string][]string
 	withdrawnBy   map[string][]string
 	annotationsOf map[string][]string
+	// assessed holds the verdicts on each claim, by decision and claim.
+	assessed map[[2]string][]ClaimAssessment
 	// answersOf and reframingsOf index decisions and reframings by
 	// question, so per-question lookups do not scan the corpus.
 	answersOf    map[string][]string
@@ -63,14 +65,17 @@ type Corpus struct {
 	diagnosticsOf map[string][]int
 }
 
-// FindRoot walks up from start to the nearest directory containing .chroniclr.
+// FindRoot walks up from start to the nearest directory where .chroniclr
+// is. Only its absence is no corpus: one that is there but cannot be read,
+// such as a file or a broken link, is a corpus whose records cannot be
+// read, which loading reports.
 func FindRoot(start string) (string, error) {
 	dir, err := filepath.Abs(start)
 	if err != nil {
 		return "", err
 	}
 	for {
-		if fi, err := os.Stat(filepath.Join(dir, DirName)); err == nil && fi.IsDir() {
+		if _, err := os.Lstat(filepath.Join(dir, DirName)); !errors.Is(err, fs.ErrNotExist) {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
@@ -190,10 +195,14 @@ func idOf(v any) string {
 func recordFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		// Windows reports a file where the directory belongs as missing;
-		// only nothing there means there are no records of this kind.
+		// Windows reports a file where the directory, or the directory
+		// of records above it, belongs as missing. Only nothing there, in
+		// a directory of records, means there are no records of this kind.
 		if _, serr := os.Lstat(dir); serr == nil {
 			return nil, fmt.Errorf("%s is not a directory", dir)
+		}
+		if fi, serr := os.Stat(filepath.Dir(dir)); serr != nil || !fi.IsDir() {
+			return nil, fmt.Errorf("%s is not a directory", filepath.Dir(dir))
 		}
 		return nil, nil
 	}

@@ -1,0 +1,8 @@
+id: Q-YHHNTG4XG5TP
+text: Which working tree is observed for a corpus, and how is Git asked about it?
+background: The observation runs Git in a directory it found from the corpus. Which repository that is, where Git runs, how its paths are read, and what counts as no repository decide whether changes are seen at all.
+recorded:
+  at: '2026-12-06T22:50:25Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

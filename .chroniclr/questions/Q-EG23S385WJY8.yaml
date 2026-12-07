@@ -1,0 +1,8 @@
+id: Q-EG23S385WJY8
+text: What checks records against the JSON Schemas under spec/?
+background: The schemas are the one definition of a record's shape (D-EQB8J6MY73A7). Every chroniclr process, including each hook run on every tool call, is a new process.
+recorded:
+  at: '2026-12-06T23:55:27Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 5d1394a3c77980063667c7ff5d7a5a7491893947

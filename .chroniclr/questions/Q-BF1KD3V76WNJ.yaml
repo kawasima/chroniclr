@@ -1,0 +1,8 @@
+id: Q-BF1KD3V76WNJ
+text: How much may checking and reading records cost?
+background: Every hook loads and checks the whole corpus, so a record that costs more than its size to check or show costs that at every tool call.
+recorded:
+  at: '2026-12-07T00:47:10Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 3e3dd606f615dc688ad1163a7c75f15ef9c60b9c

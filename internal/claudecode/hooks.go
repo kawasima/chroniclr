@@ -12,9 +12,11 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -33,16 +35,21 @@ const maxListed = 10
 // The returned error is for diagnostics only; callers must still exit 0.
 func Handle(in io.Reader, out io.Writer) error {
 	var input Input
-	if err := json.NewDecoder(in).Decode(&input); err != nil {
-		return fmt.Errorf("read hook input: %w", err)
-	}
-	// A subagent's events carry its agent ID and the session's ID; what it
-	// receives is kept in a context of its own (session.State.Agent).
-	if input.SessionID == "" {
+	var result *output
+	err := json.NewDecoder(in).Decode(&input)
+	switch {
+	case err != nil:
+		// Nothing of the event can be checked, so it is told like any
+		// other hook that could not do its work.
+		err = fmt.Errorf("read hook input: %w", err)
+	case input.SessionID == "":
+		// A subagent's events carry its agent ID and the session's ID;
+		// what it receives is kept in a context of its own
+		// (session.State.Agent).
 		return nil
+	default:
+		result, err = (&handler{input: &input}).dispatch()
 	}
-	h := &handler{input: &input}
-	result, err := h.dispatch()
 	switch {
 	case errors.Is(err, session.ErrLost):
 		// The hook did its work, on a state started over and saved.
@@ -138,7 +145,9 @@ var events = map[string]func(*handler) (*output, error){
 			if rerr == nil {
 				s.Work.Meet(root)
 			}
-			return nil
+			n := newNotice()
+			person, _ := unobserved(n, &s.Work)
+			return told("UserPromptSubmit", nil, n, person)
 		})
 		return tell("UserPromptSubmit", out, releaseNotice()), err
 	},
@@ -147,11 +156,13 @@ var events = map[string]func(*handler) (*output, error){
 		// What the subagent changed is observed before its context goes, so
 		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
-			s.Work.ObserveAll() // what fails is found by the next observation
+			s.Work.ObserveAll()
 			if h.input.AgentID != "" {
 				s.EndAgent(h.input.AgentID)
 			}
-			return nil
+			n := newNotice()
+			person, _ := unobserved(n, &s.Work)
+			return told("SubagentStop", nil, n, person)
 		})
 	},
 	"PreToolUse": func(h *handler) (*output, error) {
@@ -213,9 +224,9 @@ func (t fileTarget) inCorpusDir() bool {
 // withFile finds the corpus that covers the tool's file, from the file's own
 // location, and runs fn on it. Files outside every corpus are left alone.
 func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output, error) {
-	path := h.input.filePath()
-	if path == "" {
-		return nil, nil
+	path, err := h.input.filePath()
+	if path == "" || err != nil {
+		return nil, err
 	}
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(h.input.Cwd, path)
@@ -324,7 +335,7 @@ func (h *handler) sessionStart() (*output, error) {
 		n.add(fmt.Sprintf("This repository records design decisions with Chroniclr (%d in effect). ", current) +
 			"When a decision covers code you read or edit you will be told; run " + explainCommand(inv, "") + " to read why it was made before changing that code. " +
 			"When you make a design choice the code will not explain by itself, record it (see the chroniclr skill).")
-		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path", "<file>"), "")
+		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path")+" <file>", "")
 		delivered(ctx, repoWide, shown, reached)
 		appendProblems(n, ctx, c, inv)
 		return addContext("SessionStart", n.String())
@@ -355,9 +366,14 @@ func sortedDecisionIDs(c *corpus.Corpus) []string {
 }
 
 // HookBudget is the most bytes of text one hook adds to the agent's
-// context. Every item a notice lists is bounded (render.FirstLine), and the
-// notice takes items in order of importance while they fit.
+// context. A notice takes items in order of importance while they fit in
+// what tell leaves it, and tell adds at most two messages of maxTold
+// outside it: the release notice, and that the hook could not finish or
+// started its state over.
 const HookBudget = 8 * 1024
+
+// maxTold is the most bytes of one message tell adds.
+const maxTold = 1024
 
 // notice is the text of one hook's message. Items are added in order of
 // importance and only while they fit in HookBudget. What did not fit was
@@ -370,11 +386,11 @@ type notice struct {
 	limit int
 }
 
-func newNotice() *notice { return &notice{limit: HookBudget} }
+func newNotice() *notice { return newNoticeWithin(0) }
 
 // newNoticeWithin is a notice that leaves room bytes of HookBudget for
-// text the caller adds after it.
-func newNoticeWithin(room int) *notice { return &notice{limit: HookBudget - room} }
+// text the caller adds after it, besides what tell adds.
+func newNoticeWithin(room int) *notice { return &notice{limit: HookBudget - 2*(maxTold+2) - room} }
 
 func (n *notice) String() string { return n.b.String() }
 
@@ -479,8 +495,14 @@ const StopChangeHeading = "Chroniclr: files observed to change fall under decisi
 // turn checks them again.
 func (h *handler) beforeStop(s *session.State) *output {
 	observed := s.Work.ObserveAll()
+	// Only the checklist has room kept for it; everything that grows with
+	// the work goes through the notice and its budget. What could not be
+	// observed is told first, whatever else the end of the turn does,
+	// without keeping it from ending.
+	n := newNoticeWithin(len(StopChecklist) + 1)
+	person, reached := unobserved(n, &s.Work)
 	if s.Turn.Prompted {
-		return nil
+		return told("Stop", nil, n, person)
 	}
 	// Code changed whether or not its decisions can be read.
 	for _, root := range s.Work.Roots() {
@@ -491,9 +513,6 @@ func (h *handler) beforeStop(s *session.State) *output {
 			}
 		}
 	}
-	// Only the checklist has room kept for it; everything that grows with
-	// the work goes through the notice and its budget.
-	n := newNoticeWithin(len(StopChecklist) + 1)
 	for _, root := range h.checkChanges(s, n, observed, audience{
 		told:      session.EndOfTurn,
 		ctx:       &s.Context,
@@ -501,24 +520,28 @@ func (h *handler) beforeStop(s *session.State) *output {
 		heading:   StopChangeHeading,
 		howToRead: "and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
 	}) {
-		s.Work.Settle(root)
+		// Settling drops a gap in what was observed, which must have been
+		// told first.
+		if _, gap := s.Work.Unobserved()[root]; !gap || reached[root] {
+			s.Work.Settle(root)
+		}
 	}
 	// What the check tells concerns changed code, so a turn that edited
 	// nothing has nothing to tell.
 	if !s.Turn.Edited {
-		return nil
+		return told("Stop", nil, n, person)
 	}
 	s.Turn.Prompted = true
 	for _, root := range s.Turn.Roots {
 		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
-			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", root, inv.Cmd()))
+			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
 		}
 	}
 	reason := n.String()
 	if reason != "" {
 		reason += "\n"
 	}
-	return &output{Decision: "block", Reason: reason + StopChecklist}
+	return told("Stop", &output{Decision: "block", Reason: reason + StopChecklist}, nil, person)
 }
 
 type pendingDecision struct {
@@ -558,7 +581,7 @@ func (p pendingDecision) line() string {
 	if n := len(p.Diagnostics); n > 0 {
 		note = fmt.Sprintf(" (%d problem(s) reported; explain shows them)", n)
 	}
-	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.OneLine(p.Decision.Statement), note)
+	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, plain.OneLine(p.Decision.Statement), note)
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
@@ -595,7 +618,7 @@ func tellCovering(n *notice, c *session.Context, t fileTarget, hint string) bool
 			fresh = append(fresh, d)
 		}
 	}
-	shown, reached := n.list(fmt.Sprintf("Chroniclr: recorded decisions cover %s:", t.display()), lines(fresh), nil, t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())), hint)
+	shown, reached := n.list(fmt.Sprintf("Chroniclr: recorded decisions cover %s:", render.Word(t.inv.Path(t.display()))), lines(fresh), nil, t.inv.Cmd("resolve", "--path", t.inv.Path(t.display())), hint)
 	delivered(c, fresh, shown, reached)
 	tellUnreadable(n, c, t.corpus.Root, c.Unshown(t.corpus.Root, res.Unreadable), t.inv, false)
 	return shown > 0
@@ -614,7 +637,7 @@ func explainCommand(inv render.Invocation, which string) string {
 	if which != "" {
 		which += " "
 	}
-	return fmt.Sprintf("`%s` %sas a command of its own, with nothing piped or chained,", inv.Cmd("explain", "<ID>"), which)
+	return fmt.Sprintf("`%s` %sas a command of its own, with nothing piped or chained,", inv.Cmd("explain")+" <ID>", which)
 }
 
 // delivered records what a list of decisions delivered: the first shown
@@ -688,7 +711,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 			ls = append(ls, l)
 		}
 		// MaxRequired lines of bounded length always fit.
-		shown, reached := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", t.display()), ls, ids(missing), all,
+		shown, reached := n.list(fmt.Sprintf("Chroniclr: this edit to %s falls under decisions you have not read in the current context:", render.Word(t.inv.Path(t.display()))), ls, ids(missing), all,
 			"Run "+explainCommand(t.inv, "for each one")+" and read it; then retry the edit. "+
 				"You are asked to know these decisions, not to obey them blindly; each says what departing from it takes.")
 		delivered(s, missing, shown, reached)
@@ -717,7 +740,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diagnostic, inv render.Invocation, several bool) int {
 	var ls []string
 	for _, d := range ds {
-		ls = append(ls, "- "+render.OneLine(d.Message))
+		ls = append(ls, "- "+plain.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
@@ -770,7 +793,11 @@ const ShellChangeHeading = "Chroniclr: files observed to change in the working t
 // beforeBash watches the working trees the command may touch before it
 // runs, so that its own changes are found afterwards.
 func (h *handler) beforeBash() (*output, error) {
-	roots := h.watchedRoots(h.namedFiles())
+	named, err := h.namedFiles()
+	if err != nil {
+		return nil, err
+	}
+	roots := h.watchedRoots(named)
 	if len(roots) == 0 {
 		return nil, nil
 	}
@@ -796,20 +823,25 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 	} else {
 		event = "PostToolUseFailure"
 	}
-	named := h.namedFiles()
+	named, err := h.namedFiles()
+	if err != nil {
+		return nil, err
+	}
 	roots := h.watchedRoots(named)
 	targets := h.namedTargets(named)
 	agent := h.input.AgentID
 	return h.update(receipt || len(roots) > 0, func(s *session.State) *output {
 		c := h.ctx(s)
 		if receipt {
-			s.ReceiveIn(agent, r.DecisionID, r.ContentHash)
+			c.Receive(r.DecisionID, r.ContentHash)
 		}
 		for _, root := range roots {
 			s.Work.Meet(root) // first met here: compared from now on
 		}
+		observed := s.Work.ObserveAll()
 		n := newNotice()
-		h.checkChanges(s, n, s.Work.ObserveAll(), audience{
+		person, _ := unobserved(n, &s.Work)
+		h.checkChanges(s, n, observed, audience{
 			told:      agent,
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
@@ -826,11 +858,36 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 				hinted[target.corpus.Root] = true
 			}
 		}
-		if n.b.Len() == 0 {
-			return nil
-		}
-		return addContext(event, n.String())
+		return told(event, nil, n, person)
 	})
+}
+
+// UnobservedHeading opens the list of working trees where work goes or
+// went unobserved.
+const UnobservedHeading = "Chroniclr could not observe all the work in these working trees, so files changed there other than with the edit tools are not all checked against their decisions; tell the person you work for:"
+
+// unobserved lists in n, first, the working trees where work goes or went
+// unobserved, with why (session.Work.Unobserved): what changed there other
+// than with the edit tools is not checked against their decisions, and
+// work going on unchecked must not go on unnoticed. It returns the text
+// it added, for the person too, and the roots it reached.
+func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
+	why := w.Unobserved()
+	var roots, lines, names []string
+	for _, root := range w.Roots() {
+		if why[root] != "" {
+			roots = append(roots, root)
+			lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), plain.OneLine(why[root])))
+			names = append(names, render.PathWord(root))
+		}
+	}
+	before := n.b.Len()
+	_, k := n.list(UnobservedHeading, lines, names, "", "")
+	reached := map[string]bool{}
+	for _, root := range roots[:k] {
+		reached[root] = true
+	}
+	return strings.TrimSpace(n.b.String()[before:]), reached
 }
 
 // appendProblems tells the agent about errors in a corpus it has not been
@@ -839,7 +896,7 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 	untold := s.Unshown(c.Root, c.Errors())
 	var ls []string
 	for _, d := range untold {
-		ls = append(ls, "- "+render.OneLine(d.Message))
+		ls = append(ls, "- "+plain.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been shown%s:", len(untold), inCorpus(c.Root, inv, false)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Decisions involved say so when explained.")
@@ -872,11 +929,41 @@ func releaseNotice() string {
 		"Install the same release of both, the command first: run `go install github.com/kawasima/chroniclr/cmd/chroniclr@latest`, then `claude plugin marketplace update chroniclr` and `claude plugin update chroniclr@chroniclr`, and start a new session.", plugin, chroniclr.Version())
 }
 
+// told is the output of event: out, or else what n holds as context for
+// the agent where event takes it, with person shown to the person.
+func told(event string, out *output, n *notice, person string) *output {
+	if out == nil && n != nil && n.b.Len() > 0 && contextEvents[event] {
+		out = addContext(event, n.String())
+	}
+	if person != "" {
+		if out == nil {
+			out = &output{}
+		}
+		out.SystemMessage = person
+	}
+	return out
+}
+
 // tell puts msg, for the agent and the person, before what the output of
-// event already says.
+// event already says. What an error says may come from anywhere, Git's
+// stderr or a file's name, so msg is shown on one line (plain.Line); a
+// message longer than maxTold as shown, which only an error can make, is
+// cut after its last word that fits.
 func tell(event string, out *output, msg string) *output {
 	if msg == "" {
 		return out
+	}
+	msg = plain.Line(msg)
+	if len(msg) > maxTold {
+		const more = " …"
+		cut := strings.LastIndexByte(msg[:maxTold-len(more)+1], ' ')
+		if cut < 0 {
+			cut = maxTold - len(more)
+			for !utf8.RuneStart(msg[cut]) {
+				cut--
+			}
+		}
+		msg = msg[:cut] + more
 	}
 	if out == nil {
 		out = &output{}

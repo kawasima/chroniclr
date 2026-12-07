@@ -185,7 +185,17 @@ func check(changed []string, scopes []decision.Scope, was, is []byte) error {
 	if err != nil {
 		return err
 	}
-	if wr, err := chroniclr.ParseRelease(w); err == nil && r.Before(wr) {
+	// An earlier state without a version had no release to go below. One
+	// whose version cannot be read cannot be compared: that the version
+	// does not go down is then not established, which is not a pass.
+	if w == "" {
+		return nil
+	}
+	wr, err := chroniclr.ParseRelease(w)
+	if err != nil {
+		return ruleError(fmt.Sprintf("%s: the version it had, %s, cannot be compared: %v", manifest, w, err))
+	}
+	if r.Before(wr) {
 		return ruleError(fmt.Sprintf("%s: version %s is lower than %s", manifest, v, w))
 	}
 	if v != w {

@@ -1,0 +1,127 @@
+id: D-M9SJ6A8DFM6Y
+question: Q-3YCSX58H63TK
+statement: 'Render from a copy of what is shown in which every string has taken its shape once (render.readable): a field the record type tags render:"text" is written by render.Text, as lines with control characters other than tab escaped and a backslash before a line Markdown reads as a heading or the line under one, and indented under the line it starts on; any other field by render.Line, on one line with line breaks and control characters escaped. The tags follow the schemas, held by a test: a field the schema lets hold any text is tagged, one it holds to a pattern, a list of values or a format is not. Nothing is refused on reading.'
+rationale: Each place that printed a field decided its shape by hand, so a new place or a new field could print a line break, a heading or a control character that the reader took as Chroniclr's own; the same cause had already been fixed for file names, by render.Word, and for hashing, by digest.Fields. Shaping every string once, before rendering, leaves no place to forget, and making untagged fields one line makes the field nobody thought about the safe one. The schema already says which fields hold any text, so the tags are checked against it rather than kept as a second definition. Refusing such text when a record is read would make published records unreadable, so the output is where the boundary is kept.
+force: precedent
+scope:
+  include:
+  - internal/render/text.go
+  - internal/render/markdown.go
+  - internal/render/challenge.go
+  - internal/decision/*.go
+  - internal/corpus/projection.go
+  exclude:
+  - '**/*_test.go'
+context: 'Reviews of PRs #10 to #19 kept finding values that crossed into another interpreter unguarded: YAML quoting, shell words, paths with backslashes, Git''s environment, and the explain digest. After the fix of the digest, the person asked to find the cause behind these rather than the next instance. Going through every boundary where a value crosses into another reader found the rendering of record text unguarded, and the YAML storage, Git pathspecs and shell words guarded.'
+criteria:
+- id: K1
+  text: No string of a record adds a line, a heading or a control character to the output
+  priority: must
+- id: K2
+  text: A field or a place of output added later is covered without anyone remembering to
+  priority: must
+- id: K3
+  text: Published records stay readable
+  priority: must
+- id: K4
+  text: Records written as people write them are shown as before
+  priority: high
+options:
+- id: O1
+  text: Shape every string once in a copy before rendering, by a tag that follows the schema, with one line as the default
+  chosen: true
+- id: O2
+  text: Escape each field where it is printed
+  chosen: false
+  rejectedBecause: Every place, and every field added, has to remember it; that is how the fields were missed.
+- id: O3
+  text: Refuse line breaks and control characters in one-line fields, and heading lines in text, in the schema
+  chosen: false
+  rejectedBecause: The schema is checked on reading too, so a published record holding one would become unreadable and stop all recording; and a heading line in a rationale is ordinary Markdown.
+- id: O4
+  text: Indent every line of record text, so only Chroniclr writes at the margin
+  chosen: false
+  rejectedBecause: Markdown still reads a heading indented by up to three spaces, and every explanation would change its look.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Filled with line breaks, headings and control characters in every string, an explanation keeps its own headings and status lines and prints no control character.
+  claims:
+  - C1
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A field added to a record fails a test until its tag agrees with its schema.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: pro
+  text: Every explanation of this repository's decisions prints the same as before.
+  claims:
+  - C3
+- option: O2
+  criterion: K1
+  stance: con
+  text: Fields placed by hand printed IDs, actors, scope patterns, sources and messages raw.
+  claims:
+  - C1
+claims:
+- id: C1
+  text: TestRecordTextIsOnlyText passes, and failed before the change with extra headings and status lines and raw control characters, from IDs, actors, scope patterns, sources, statements and text.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/boundary_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a6af3c3
+- id: C2
+  text: TestTextFieldsAreTheSchemasText passes, and found recorded.session and recorded.baseCommit, which the schema leaves unconstrained, untagged.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/shape_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a6af3c3
+- id: C3
+  text: The summary and every section of each of the 50 decisions in this repository print the same before and after the change.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: explain output of the builds at git:20b109d and git:a6af3c3
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: 'TestEveryRecordReadsBackAsWritten and the random names of TestAWordIsReadBackAsTheName pass without a change to the code: YAML storage and shell words already read back whatever a string holds.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/roundtrip_test.go and internal/render/receipt_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a6af3c3
+consequences:
+  expected:
+  - A record whose text holds a heading line, a line break in a one-line field or a control character is shown with it escaped.
+  acceptedTradeoffs:
+  - Every rendering copies what it shows once.
+  - A heading a person wrote in a rationale or context is shown with a backslash before it.
+  - Lookalike characters, such as bidirectional controls, are not escaped.
+reconsiderWhen:
+- text: Readers of Chroniclr's output come to read a structure Markdown does not have, so a line can read as Chroniclr's own without being a heading or at the margin.
+- text: A field must be shown in a third shape, neither one line nor lines of text.
+relations:
+- type: based_on
+  target: D-VW5JYFF8AHR2
+recorded:
+  at: '2026-12-06T23:13:09Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: a6af3c389f6731764a152cb05ca93be74f112ccf

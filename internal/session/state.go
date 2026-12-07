@@ -12,7 +12,7 @@
 package session
 
 import (
-	"crypto/sha256"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,10 +22,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/filelock"
 	"github.com/kawasima/chroniclr/internal/worktree"
 )
@@ -116,15 +118,27 @@ type Tree struct {
 	// in a Git working tree.
 	Met bool `json:"met,omitempty"`
 	// Last is the working tree at the last observation, or nil when there
-	// is none: outside Git, or not recorded yet.
+	// is none: outside Git, or not recorded yet. A turn compares from its
+	// own record, but keeps the last for what it saves.
 	Last *worktree.Snapshot `json:"last,omitempty"`
+	// Failed is why the last attempt to record or observe the tree failed,
+	// or "" when it did not: until one succeeds, what changes in the tree
+	// other than with the edit tools is not found, and the hooks say so.
+	Failed string `json:"failed,omitempty"`
+	// Gap is why part of the work in the tree went unobserved, or "": a
+	// record taken after an attempt failed compares only from then on, so
+	// what changed before it is not known. That stays a fact once the tree
+	// can be observed again, until the changes are settled.
+	Gap string `json:"gap,omitempty"`
 	// Changed holds the files observed to change and not settled, relative
 	// to the corpus root. A file changed and restored between two
 	// observations is not in it.
 	Changed map[string]bool `json:"changed,omitempty"`
-	// Explained holds, per agent ID ("" for the main agent), the summaries
-	// it received since and still holds.
-	Explained map[string]map[string]Hashes `json:"explained,omitempty"`
+	// Ended holds the summaries that agents which ended since the tree was
+	// last settled held when they ended. Their changes of the tree were
+	// made before then, so what they held counts for the tree's changes
+	// whenever they read it and whenever the tree was met.
+	Ended map[string]Hashes `json:"ended,omitempty"`
 	// Told holds, per agent ID or EndOfTurn, the decisions it was told
 	// that changes of this tree fall under.
 	Told map[string]map[string]Hashes `json:"told,omitempty"`
@@ -142,9 +156,8 @@ const EndOfTurn = "end of turn"
 // told about them, stay.
 func (w *Work) Restart() {
 	for root, tree := range w.Trees {
-		last := tree.Last
-		tree.Met, tree.Last = false, nil
-		w.meet(root, last)
+		tree.Met = false
+		w.Meet(root)
 	}
 }
 
@@ -153,17 +166,16 @@ func (w *Work) Restart() {
 // made: from now on only what is read and told afterwards counts for it.
 func (w *Work) Settle(root string) {
 	if tree := w.Trees[root]; tree != nil {
-		tree.Changed, tree.Explained, tree.Told = nil, nil, nil
+		tree.Changed, tree.Ended, tree.Told, tree.Gap = nil, nil, nil, ""
 	}
 }
 
 // Meet records the working tree of the corpus at root if it was not
 // recorded in this turn. A directory outside Git is recorded as such, so it
-// is not tried again; any other failure is, the next time.
-func (w *Work) Meet(root string) { w.meet(root, nil) }
-
-// meet is Meet, with the tree's last snapshot when there was one.
-func (w *Work) meet(root string, last *worktree.Snapshot) {
+// is not tried again; any other failure is kept in Failed and tried again
+// the next time. A record taken after a failure leaves a Gap: the work
+// until then was not observed.
+func (w *Work) Meet(root string) {
 	tree := w.Trees[root]
 	if tree != nil && tree.Met {
 		return
@@ -175,11 +187,15 @@ func (w *Work) meet(root string, last *worktree.Snapshot) {
 		}
 		w.Trees[root] = tree
 	}
-	snap, err := worktree.Retake(root, last)
+	snap, err := worktree.Take(root, tree.Last)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
+		tree.Failed = err.Error()
 		return
 	}
-	tree.Met, tree.Last = true, snap
+	if tree.Failed != "" {
+		tree.Gap = tree.Failed
+	}
+	tree.Met, tree.Last, tree.Failed = true, snap, ""
 }
 
 // ErrNotMet is returned by Observe for a tree that had not been recorded
@@ -204,21 +220,15 @@ func (w *Work) Observe(root string) error {
 	}
 	changed, now, err := worktree.Since(root, tree.Last)
 	if err != nil {
+		tree.Failed = err.Error()
 		return err
 	}
-	// Git names files from the top of the working tree; they are kept
-	// relative to the corpus, which needs no snapshot to read them.
-	prefix := ""
-	if rs := corpus.RelPaths(now.Top, root); len(rs) > 0 {
-		prefix = rs[0] + "/"
-	}
+	tree.Failed = ""
 	for _, rel := range changed {
-		if strings.HasPrefix(rel, prefix) {
-			if tree.Changed == nil {
-				tree.Changed = map[string]bool{}
-			}
-			tree.Changed[strings.TrimPrefix(rel, prefix)] = true
+		if tree.Changed == nil {
+			tree.Changed = map[string]bool{}
 		}
+		tree.Changed[rel] = true
 	}
 	tree.Last = now
 	return nil
@@ -231,6 +241,19 @@ func (w *Work) ObserveAll() map[string]bool {
 		observed[root] = w.Observe(root) == nil
 	}
 	return observed
+}
+
+// Unobserved returns, per root, why work in its tree went or goes
+// unobserved: the last attempt to record or observe it failed, or a record
+// taken after a failure left a gap not yet settled.
+func (w *Work) Unobserved() map[string]string {
+	out := map[string]string{}
+	for root, tree := range w.Trees {
+		if why := cmp.Or(tree.Failed, tree.Gap); why != "" {
+			out[root] = why
+		}
+	}
+	return out
 }
 
 // Roots returns the roots of the trees, sorted.
@@ -281,13 +304,10 @@ func addTo(m map[string]map[string]Hashes, agent, id, hash string) map[string]ma
 	return m
 }
 
-// forget drops what agent read and was told in every tree. The end of a
-// turn tells the main agent.
-func (w *Work) forget(agent string, read bool) {
+// forget drops what agent was told in every tree. The end of a turn tells
+// the main agent.
+func (w *Work) forget(agent string) {
 	for _, tree := range w.Trees {
-		if read {
-			delete(tree.Explained, agent)
-		}
 		delete(tree.Told, agent)
 		if agent == "" {
 			delete(tree.Told, EndOfTurn)
@@ -335,26 +355,28 @@ func (s *State) Agent(id string) *Context {
 	return c
 }
 
-// EndAgent forgets the context of a subagent that finished. What it read
-// still counts at the end of the turn.
+// EndAgent forgets the context of a subagent that finished. What it held
+// still counts for the changes of every tree until they are settled.
 func (s *State) EndAgent(id string) {
-	delete(s.Agents, id)
-	s.Work.forget(id, false)
-}
-
-// ReceiveIn records that the context of agent received the summary of an
-// explanation.
-func (s *State) ReceiveIn(agent, id, hash string) {
-	s.Agent(agent).Receive(id, hash)
-	// It counts for changes made in any tree since, however they were made.
-	for _, tree := range s.Work.Trees {
-		tree.Explained = addTo(tree.Explained, agent, id, hash)
+	if c := s.Agents[id]; c != nil {
+		for _, tree := range s.Work.Trees {
+			for d, seen := range c.Decisions {
+				for _, h := range seen.Explained {
+					if tree.Ended == nil {
+						tree.Ended = map[string]Hashes{}
+					}
+					tree.Ended[d] = tree.Ended[d].With(h)
+				}
+			}
+		}
 	}
+	delete(s.Agents, id)
+	s.Work.forget(id)
 }
 
 // ExplainedByAnyone reports whether a context that still exists holds this
-// explanation, or an agent that has ended received it since the changes of
-// the tree at root were last settled. A change made through a shell
+// explanation, or an agent held it when it ended since the changes of the
+// tree at root were last settled. A change made through a shell
 // command cannot be traced to the context that made it, so the end of a
 // turn asks only whether anyone working on it read the decision.
 func (s *State) ExplainedByAnyone(root, id, hash string) bool {
@@ -366,14 +388,8 @@ func (s *State) ExplainedByAnyone(root, id, hash string) bool {
 			return true
 		}
 	}
-	if tree := s.Work.Trees[root]; tree != nil {
-		for _, read := range tree.Explained {
-			if read[id].Has(hash) {
-				return true
-			}
-		}
-	}
-	return false
+	tree := s.Work.Trees[root]
+	return tree != nil && tree.Ended[id].Has(hash)
 }
 
 // NextEpoch forgets every delivery to the context of agent ("" for the
@@ -387,7 +403,7 @@ func (s *State) NextEpoch(agent string) {
 	} else {
 		delete(s.Agents, agent)
 	}
-	s.Work.forget(agent, true)
+	s.Work.forget(agent)
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.
@@ -438,15 +454,12 @@ func (s *Context) Known(id, hash string) bool {
 // violation appeared or grew (corpus.Diagnostic.Grows): a conflict among
 // different decisions is news even when it is no larger.
 func Fingerprint(d corpus.Diagnostic) string {
-	h := sha256.New()
-	for _, part := range [][]string{{d.Code}, d.Subjects, d.Violations, {d.Message}} {
-		for _, x := range part {
-			h.Write([]byte(x))
-			h.Write([]byte{0})
-		}
-		h.Write([]byte{1})
-	}
-	return hex.EncodeToString(h.Sum(nil)[:16])
+	fields := []string{d.Code, strconv.Itoa(len(d.Subjects))}
+	fields = append(fields, d.Subjects...)
+	fields = append(fields, strconv.Itoa(len(d.Violations)))
+	fields = append(fields, d.Violations...)
+	sum := digest.Fields(append(fields, d.Message)...)
+	return hex.EncodeToString(sum[:16])
 }
 
 // Reach is how far a problem reached the agent.
@@ -532,9 +545,14 @@ func (s *Context) ReadBefore(id, hash string) bool {
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // Dir returns the directory holding session state: $CHRONICLR_STATE_DIR if
-// set, else chroniclr/sessions under the user's cache directory.
+// set, else chroniclr/sessions under the user's cache directory. A relative
+// one is refused: hooks run in the directory the agent is in, so it would
+// name another directory, and so another state, as the agent moves.
 func Dir() (string, error) {
 	if d := os.Getenv("CHRONICLR_STATE_DIR"); d != "" {
+		if !filepath.IsAbs(d) {
+			return "", fmt.Errorf("CHRONICLR_STATE_DIR must be an absolute path, not %q", d)
+		}
 		return d, nil
 	}
 	cache, err := os.UserCacheDir()

@@ -7,6 +7,7 @@ package claudecode
 
 import (
 	"encoding/json"
+	"fmt"
 )
 
 // Input is the subset of the hook input Chroniclr reads. Unknown fields are ignored.
@@ -27,27 +28,29 @@ type fileToolInput struct {
 	NotebookPath string `json:"notebook_path"`
 }
 
-func (in *Input) filePath() string {
+// filePath returns the file of a tool that edits or reads one. An input it
+// cannot read is an error, not a tool without a file.
+func (in *Input) filePath() (string, error) {
 	var t fileToolInput
-	if json.Unmarshal(in.ToolInput, &t) != nil {
-		return ""
+	if err := json.Unmarshal(in.ToolInput, &t); err != nil {
+		return "", fmt.Errorf("read the input of %s: %w", in.ToolName, err)
 	}
 	if t.FilePath != "" {
-		return t.FilePath
+		return t.FilePath, nil
 	}
-	return t.NotebookPath
+	return t.NotebookPath, nil
 }
 
 type bashInput struct {
 	Command string `json:"command"`
 }
 
-func (in *Input) bashCommand() string {
+func (in *Input) bashCommand() (string, error) {
 	var b bashInput
-	if json.Unmarshal(in.ToolInput, &b) != nil {
-		return ""
+	if err := json.Unmarshal(in.ToolInput, &b); err != nil {
+		return "", fmt.Errorf("read the input of %s: %w", in.ToolName, err)
 	}
-	return b.Command
+	return b.Command, nil
 }
 
 type bashResponse struct {

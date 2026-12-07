@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,20 +11,75 @@ import (
 	"github.com/kawasima/chroniclr/internal/decision"
 )
 
-// MatchScope reports whether rel (a slash-separated repository-relative path)
-// is inside s, and which include pattern matched.
-func MatchScope(s decision.Scope, rel string) (string, bool) {
-	for _, p := range s.Exclude {
-		if ok, _ := doublestar.Match(p, rel); ok {
-			return "", false
+// MatchScope reports whether the file whose slash-separated
+// repository-relative spellings are rels (see RelPaths) is inside s, and
+// which include pattern matched. The spellings are one file: an exclusion
+// that matches any of them leaves it out.
+//
+// A spelling that ends in a slash is a directory whose files changed but
+// cannot be listed, such as a nested repository that is gone, and "./"
+// is every file: what it held is in s if some file under it could be, an
+// include pattern reaching into it and no exclusion covering all of it.
+func MatchScope(s decision.Scope, rels ...string) (string, bool) {
+	match := func(patterns []string, under func(p, dir string) bool) (string, bool) {
+		for _, p := range patterns {
+			for _, rel := range rels {
+				if dir, ok := strings.CutSuffix(rel, "/"); ok {
+					if under(p, dir) {
+						return p, true
+					}
+				} else if ok, _ := doublestar.Match(p, rel); ok {
+					return p, true
+				}
+			}
+		}
+		return "", false
+	}
+	if _, ok := match(s.Exclude, coversAll); ok {
+		return "", false
+	}
+	return match(s.Include, reachesInto)
+}
+
+// reachesInto reports whether p could match a file under dir: each of its
+// segments matches the directory's, until a ** or the end of dir. A brace
+// may hold a slash, so a pattern with one is taken to reach anywhere.
+func reachesInto(p, dir string) bool {
+	if dir == "." || strings.Contains(p, "{") {
+		return true
+	}
+	ps, ds := strings.Split(p, "/"), strings.Split(dir, "/")
+	for i, d := range ds {
+		if i == len(ps) {
+			return false
+		}
+		if ps[i] == "**" {
+			return true
+		}
+		if ok, _ := doublestar.Match(ps[i], d); !ok {
+			return false
 		}
 	}
-	for _, p := range s.Include {
-		if ok, _ := doublestar.Match(p, rel); ok {
-			return p, true
+	return len(ps) > len(ds)
+}
+
+// coversAll reports whether p matches every file under dir: it is **, or
+// a directory pattern, ending in /**, that matches dir or a directory
+// above it.
+func coversAll(p, dir string) bool {
+	if p == "**" {
+		return true
+	}
+	stem, ok := strings.CutSuffix(p, "/**")
+	if !ok {
+		return false
+	}
+	for d := dir; d != "."; d = path.Dir(d) {
+		if ok, _ := doublestar.Match(stem, d); ok {
+			return true
 		}
 	}
-	return "", false
+	return false
 }
 
 // RelPaths returns the slash-separated paths of path relative to root: the

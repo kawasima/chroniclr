@@ -1,0 +1,158 @@
+id: D-P1M9BVY2RPFG
+question: Q-67JKAK11RTWD
+statement: Every Git command of Chroniclr is built by gitcmd.Command, which runs it with no Git variable of the environment Chroniclr was started in except those naming where Git and the user's own settings are installed (GIT_EXEC_PATH, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM), and with GIT_OPTIONAL_LOCKS=0, GIT_LITERAL_PATHSPECS=1 and the three trace2 targets set to 0, so that what Git writes on stderr is only what it could not do.
+rationale: 'What Chroniclr asks Git is always about the repository of a directory it names, read as that repository''s files and settings say. Inherited Git variables answer another question: GIT_DIR and GIT_INDEX_FILE name another repository or index, GIT_CONFIG_PARAMETERS adds a parent Git''s settings, the pathspec variables change how a path is read or make Git refuse to run, and GIT_TRACE writes to stderr. Keeping a short list of what is installed, rather than removing a list of what is harmful, makes a variable Git adds later harmless without a case of its own. Stderr is read as Git''s account of what it could not do: git status exits 0 and says only there that it could not open a directory. A trace a user''s settings ask for would read as such a failure, and the trace2 targets set in config can only be overridden by these variables. Putting the rule in one package makes the observation, the base commit of a record and the release check follow it alike.'
+force: precedent
+scope:
+  include:
+  - internal/gitcmd/**
+context: 'D-C6D7J548J1Y1 kept trace2 out of the rule: GIT_TRACE was dropped as an inherited variable, but trace2 can also be turned on in the user''s config, which no environment filter removes. An audit after the review of PR #19 found that with trace2.normalTarget=2 in config every Git command writes trace lines to stderr, which the observation now reads as what Git could not do. The same audit found that the CI check of published records relied on a :(glob) pathspec, which an inherited GIT_LITERAL_PATHSPECS turns off so that the check passes without looking.'
+criteria:
+- id: K1
+  text: What Git answers depends only on the directory named, its repository and the settings installed for the user
+  priority: must
+- id: K2
+  text: A Git variable added later needs no change here
+  priority: high
+- id: K3
+  text: Settings the user installed, such as line endings in the global config, are read as the user's own Git reads them
+  priority: high
+- id: K4
+  text: Git writes on stderr only what it could not do, so that a warning of a command that succeeded can be told from noise
+  priority: must
+options:
+- id: O1
+  text: Drop every inherited GIT_ variable except those naming where Git and the user's settings are installed, then set the variables Chroniclr needs, trace2 off included, in one package all Git commands use
+  chosen: true
+- id: O2
+  text: Zero the four pathspec variables next to GIT_LITERAL_PATHSPECS in internal/worktree
+  chosen: false
+  rejectedBecause: Inherited GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS and GIT_TRACE still change the answer, and the other packages are left out.
+- id: O3
+  text: Drop the variables git rev-parse --local-env-vars lists
+  chosen: false
+  rejectedBecause: The list holds what names a repository, not the pathspec or trace variables, and it changes with the Git installed.
+- id: O4
+  text: Drop every inherited GIT_ variable
+  chosen: false
+  rejectedBecause: A user who keeps the global config elsewhere with GIT_CONFIG_GLOBAL would have Chroniclr read line endings and filters differently from their own Git.
+- id: O5
+  text: Ignore stderr when Git exits 0
+  chosen: false
+  rejectedBecause: git status exits 0 when it could not open a directory and says so only on stderr, so the files there would be taken as unchanged.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Observation with a hostile Git environment reports what it reports without one.
+  claims:
+  - C1
+- option: O2
+  criterion: K1
+  stance: con
+  text: With only the pathspec variables zeroed, an inherited GIT_DIR makes the observation report nothing.
+  claims:
+  - C2
+- option: O1
+  criterion: K2
+  stance: pro
+  text: Only a list of what is kept is written down.
+- option: O1
+  criterion: K3
+  stance: pro
+  text: The variables locating installed settings are kept.
+  claims:
+  - C3
+- option: O1
+  criterion: K4
+  stance: pro
+  text: A trace asked for in config is not written.
+  claims:
+  - C5
+- option: O5
+  criterion: K4
+  stance: con
+  text: The only sign of an unreadable directory would be dropped.
+  claims:
+  - C6
+claims:
+- id: C1
+  text: TestSinceIgnoresTheGitEnvironmentItRunsIn passes with GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE naming another repository, GIT_CONFIG_PARAMETERS setting core.ignoreStat, the three pathspec variables and GIT_TRACE set, and fails with exit 128 from git status when the environment is inherited.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C2
+  text: With only variables ending in _PATHSPECS left out, the same test reports no change instead of sub/a and sub/b.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1f0d71c
+- id: C3
+  text: TestEnvironKeepsNoGitVariableButWhereGitIsInstalled keeps GIT_EXEC_PATH, GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM and drops the others whatever their case.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/gitcmd/gitcmd_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C4
+  text: git 2.54.0 refuses to run when GIT_LITERAL_PATHSPECS is set together with GIT_GLOB_PATHSPECS, saying the global literal pathspec setting is incompatible with all other global pathspec settings.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: TestSettingsOfGitOutputChangeNothing passes with trace2.normalTarget, trace2.perfTarget and trace2.eventTarget set to 2 in the repository's config; the GIT_TRACE2 variables set to 0 override them.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C6
+  text: git 2.54.0 status exits 0 when it cannot open an untracked directory and says so only with a warning on stderr.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Chroniclr observes, records and checks the repository of the directory it names, also when run from a Git hook.
+  - The variables a Git command needs are set in one place.
+  - A Git command that succeeded and wrote to stderr could not do part of what it was asked.
+  acceptedTradeoffs:
+  - 'A person who points Git at a repository with GIT_DIR and GIT_WORK_TREE, as some keep dotfiles, is not observed in that repository: Chroniclr finds repositories by directory.'
+  - A user who traces Git with trace2 sees no trace of Chroniclr's Git commands.
+  - scripts/check-published-records.sh, a shell script run only in CI, keeps the environment the workflow gives it; it passes Git no pathspec, so no pathspec setting can make it pass without looking.
+reconsiderWhen:
+- text: Git gains a variable that says where installed settings or attributes are, and it is not in the kept list.
+- text: Users ask to have Chroniclr follow GIT_DIR and GIT_WORK_TREE.
+- text: Git gains another setting that writes to stderr when nothing failed.
+  claims:
+  - C5
+supersedes:
+- D-C6D7J548J1Y1
+recorded:
+  at: '2026-12-06T22:50:21Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 69f44ba60fd15141ebc0731986b9ca26e87bad6d

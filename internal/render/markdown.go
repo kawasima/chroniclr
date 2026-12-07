@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/hex"
 	"fmt"
 	"io"
 	"slices"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/digest"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -67,6 +70,28 @@ func (k block) full() string {
 	return b.String()
 }
 
+// shown is the digest of what explain shows of an explanation: every block
+// in full, as rendered for the reader. The summary and the sections are
+// cut from these blocks, so it names what each of them is part of, and it
+// changes whenever any of them would, whatever the cause: a record about
+// the decision, a record file that became readable or unreadable, or the
+// directory the reader asks from. It is not the receipt's content hash,
+// which names what was recorded about the decision and decides what must
+// be read again before an edit.
+//
+// Each block is hashed as its section and its text, as fields: a section
+// is the blocks of its name, so text that would read the same
+// concatenated but falls in other sections, or across other block
+// boundaries, is another explanation.
+func shown(ks []block) string {
+	fields := make([]string, 0, 2*len(ks))
+	for _, k := range ks {
+		fields = append(fields, k.section, k.full())
+	}
+	sum := digest.Fields(fields...)
+	return hex.EncodeToString(sum[:8])
+}
+
 // written is the block in full, or nothing if it has no entries.
 func (k block) written() string {
 	if len(k.entries) == 0 {
@@ -76,15 +101,15 @@ func (k block) written() string {
 }
 
 func (k block) stub() string {
-	return fmt.Sprintf("\n%s: left out for space; in full: --section %s.\n", k.name, k.section)
+	return fmt.Sprintf("\n%s: left out for space; it is in section %s.\n", k.name, k.section)
 }
 
 // note ends a block the summary shows in part.
 func (k block) note(dropped int) string {
 	if dropped > 0 {
-		return fmt.Sprintf("(%d more; in full: --section %s.)\n", dropped, k.section)
+		return fmt.Sprintf("(%d more; they are in section %s.)\n", dropped, k.section)
 	}
-	return fmt.Sprintf("(Abridged; in full: --section %s.)\n", k.section)
+	return fmt.Sprintf("(Abridged; all of it is in section %s.)\n", k.section)
 }
 
 // size is the length of the block in full.
@@ -158,15 +183,20 @@ func fair(demands []int, total int) []int {
 // is shared fairly among the blocks by what each would take whole, so no
 // long field crowds out the others.
 func ExplainSummary(e *query.Explanation, inv Invocation) string {
-	d := e.Decision
+	// What is shown takes its shape once, here; the receipt's content hash
+	// is of what was recorded (e).
+	d := readable(e.Decision)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", d.ID)
-	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--section", "<"+strings.Join(Sections, "|")+">"))
+	// The sections are asked for with the digest of what this summary was
+	// cut from, so that a section cut from something else is refused.
+	ks := blocks(readable(e), inv)
+	of := shown(ks)
+	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--of", of, "--section")+" <"+strings.Join(Sections, "|")+">")
 	if len(tail) > maxTail {
 		// A repository path too long to repeat; the agent has it already.
-		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --section <%s>`.\n", d.ID, strings.Join(Sections, "|"))
+		tail = fmt.Sprintf("\nIn full: run this command again, with the same --root, as `explain %s --of %s --section <%s>`.\n", d.ID, of, strings.Join(Sections, "|"))
 	}
-	ks := blocks(e, inv)
 	// Every block gets at least the room of its core entries, or of its
 	// stub. The rest is shared fairly among
 	// the blocks by what each lacks to be whole. A block shown in part may
@@ -210,13 +240,26 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 }
 
 // ExplainSection renders page n of one section of an explanation in full.
+//
+// A section is cut from the same blocks as its summary, so it is named by
+// the same digest of what explain shows (shown): its heading gives it, the
+// summary's command for the sections passes it as --of, and so do the
+// pages that continue a section. A section asked for with a digest that no
+// longer holds is refused and points to the summary, since what was read
+// of it changed too.
 func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocation) (string, int, error) {
+	e = readable(e)
 	d := e.Decision
 	if !slices.Contains(Sections, name) {
 		return "", 0, fmt.Errorf("unknown section %q; use one of %s", name, strings.Join(Sections, ", "))
 	}
+	ks := blocks(e, inv)
+	of := shown(ks)
+	if at.Of != "" && at.Of != of {
+		return "", 0, fmt.Errorf("what explain shows of %s changed since you read its summary or an earlier page: records about it were added, a record file became readable or unreadable, or it was asked from another directory. Read the summary again: `%s`", d.ID, inv.Cmd("explain", d.ID))
+	}
 	var b strings.Builder
-	for _, k := range blocks(e, inv) {
+	for _, k := range ks {
 		if k.section == name {
 			b.WriteString(k.full())
 		}
@@ -224,15 +267,16 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 	if strings.TrimSpace(b.String()) == "" {
 		fmt.Fprintf(&b, "%s records no %s.\n", d.ID, name)
 	}
-	heading := fmt.Sprintf("# %s (section %s)", d.ID, name)
-	return Page(heading, b.String(), at, inv, "explain", d.ID, "--section", name)
+	heading := fmt.Sprintf("# %s (section %s of %s)", d.ID, name, of)
+	return pageOf(of, heading, b.String(), at, inv, "explain", d.ID, "--section", name)
 }
 
 // Document writes the whole explanation as a stand-alone Markdown document
 // for people, in the spirit of an architecture decision record.
 func Document(w io.Writer, e *query.Explanation) error {
+	e = readable(e)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, OneLine(e.Decision.Statement))
+	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, plain.OneLine(e.Decision.Statement))
 	for _, k := range blocks(e, DefaultInvocation) {
 		b.WriteString(k.full())
 	}
@@ -240,7 +284,8 @@ func Document(w io.Writer, e *query.Explanation) error {
 	return err
 }
 
-// blocks lays out an explanation, most important first.
+// blocks lays out an explanation, most important first, from e as
+// readable shaped it: every form shapes what it shows once, where it starts.
 func blocks(e *query.Explanation, inv Invocation) []block {
 	d := e.Decision
 	var ks []block
@@ -346,7 +391,7 @@ func annotationsBlock(as []*decision.Annotation) block {
 
 // decisionEntry labels another decision by how it relates to this one.
 func decisionEntry(typ string, d *decision.Decision, lifecycle string) entry {
-	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, OneLine(d.Statement))}
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, plain.OneLine(d.Statement))}
 }
 
 // statusEntries are how the decision stands: force, scope, lifecycle,
@@ -368,7 +413,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 		ls = append(ls, incomplete(n, "this explanation", inv))
 	}
 	for _, s := range e.Successors {
-		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, OneLine(s.Statement)))
+		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, plain.OneLine(s.Statement)))
 	}
 	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
 		ls = append(ls, "Now in effect instead: "+strings.Join(e.InEffect, ", "))
@@ -380,7 +425,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 		ls = append(ls, "Supersedes: "+strings.Join(d.Supersedes, ", "))
 	}
 	for _, dg := range e.Diagnostics {
-		ls = append(ls, diagnosticLabel(dg)+": "+dg.Message)
+		ls = append(ls, diagnosticLabel(dg)+": "+indent(dg.Message, "  "))
 	}
 	for _, l := range ls {
 		es = append(es, entry{head: l + "\n"})
@@ -437,7 +482,7 @@ func claimEntry(c decision.Claim, v corpus.Verdicts) entry {
 
 // ClaimLine renders one claim with its status and full provenance.
 func ClaimLine(c decision.Claim) string {
-	en := claimEntry(c, corpus.Verdicts{})
+	en := claimEntry(readable(c), corpus.Verdicts{})
 	return en.head + en.detail
 }
 
@@ -448,10 +493,10 @@ func provenanceLine(p decision.Provenance, at string) string {
 	}
 	s += " (" + p.Extraction
 	if p.Source != "" {
-		s += " of " + p.Source
+		s += " of " + indent(p.Source, "    ")
 	}
 	if p.Revision != "" {
-		s += " at " + p.Revision
+		s += " at " + indent(p.Revision, "    ")
 	}
 	return s + ")"
 }
@@ -501,7 +546,7 @@ func diagnosticLabel(d corpus.Diagnostic) string {
 // diagnostics writes corpus problems that concern a decision.
 func diagnostics(b *strings.Builder, ds []corpus.Diagnostic) {
 	for _, d := range ds {
-		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), d.Message)
+		fmt.Fprintf(b, "%s: %s\n", diagnosticLabel(d), indent(d.Message, "  "))
 	}
 }
 
@@ -515,10 +560,6 @@ func incompleteNote(b *strings.Builder, n int, what string, inv Invocation) {
 		b.WriteString(incomplete(n, what, inv) + "\n")
 	}
 }
-
-// OneLine returns s whole on one line. It labels a record in every list;
-// a list that runs out of room leaves out items, never words.
-func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // para is a text as a block of lines ending with a line break.
 func para(s string) string { return strings.TrimRight(s, "\n") + "\n" }

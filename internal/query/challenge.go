@@ -82,20 +82,23 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 		Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID),
 		Unreadable: aroundDecision(c),
 	}
+	// Each list is gone through once, so a decision costs what it holds
+	// rather than its claims times its arguments.
+	supports, reconsider, argued := map[string][]decision.Argument{}, map[string][]decision.Reconsideration{}, map[string][]decision.Argument{}
+	for _, a := range d.Arguments {
+		argued[a.Option] = append(argued[a.Option], a)
+		for _, id := range distinct(a.Claims) {
+			supports[id] = append(supports[id], a)
+		}
+	}
+	for _, rc := range d.ReconsiderWhen {
+		for _, id := range distinct(rc.Claims) {
+			reconsider[id] = append(reconsider[id], rc)
+		}
+	}
 	for _, cl := range d.Claims {
 		v := c.Verdicts(d.ID, cl)
-		r := ClaimReview{Claim: cl, Verdicts: v, Notes: ClaimNotes(cl, v)}
-		for _, a := range d.Arguments {
-			if slices.Contains(a.Claims, cl.ID) {
-				r.Supports = append(r.Supports, a)
-			}
-		}
-		for _, rc := range d.ReconsiderWhen {
-			if slices.Contains(rc.Claims, cl.ID) {
-				r.Reconsider = append(r.Reconsider, rc)
-			}
-		}
-		ch.Claims = append(ch.Claims, r)
+		ch.Claims = append(ch.Claims, ClaimReview{Claim: cl, Verdicts: v, Notes: ClaimNotes(cl, v), Supports: supports[cl.ID], Reconsider: reconsider[cl.ID]})
 	}
 	if q := c.Questions[d.Question]; q != nil {
 		link := func(ls []corpus.QuestionLink) []LinkedQuestion {
@@ -114,13 +117,7 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 		if o.Chosen {
 			continue
 		}
-		ro := RejectedOption{Option: o}
-		for _, a := range d.Arguments {
-			if a.Option == o.ID {
-				ro.Arguments = append(ro.Arguments, a)
-			}
-		}
-		ch.Rejected = append(ch.Rejected, ro)
+		ch.Rejected = append(ch.Rejected, RejectedOption{Option: o, Arguments: argued[o.ID]})
 	}
 	for _, r := range d.Relations {
 		if r.Type == "conflicts_with" {
@@ -203,4 +200,16 @@ func ClaimNotes(cl decision.Claim, v corpus.Verdicts) []string {
 // in place, such as a file in the working tree.
 func mutableSource(src string) bool {
 	return strings.HasPrefix(src, "code:") || strings.HasPrefix(src, "config:") || strings.HasPrefix(src, "doc:")
+}
+
+// distinct returns ids without repeats, in their first order.
+func distinct(ids []string) []string {
+	seen := map[string]bool{}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		if seen[id] {
+			return true
+		}
+		seen[id] = true
+		return false
+	})
 }

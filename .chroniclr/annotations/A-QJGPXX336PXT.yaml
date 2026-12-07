@@ -1,0 +1,15 @@
+id: A-QJGPXX336PXT
+target:
+  decision: D-4G9V5X16NS2K
+text: 'The key a number got, and the check that a number is an integer, were made with big.Rat, which writes 1e1000000 as a million digits, so a number cost far more than it was written in; a further review of PR #19 measured 131 ms for it. Numbers are now written as their significant digits and an exponent (decimal in internal/corpus/schema.go), no longer than they were written; TestNumbersAreComparedAsWritten and TestRecordsAreCheckedAsJSONSchemaSays pass.'
+provenance:
+  source: code:internal/corpus/schema.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:7d91b98
+recorded:
+  at: '2026-12-07T00:54:43Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 7d91b98ef668f5fefb1b25c1f7f6f69b6a7a04de

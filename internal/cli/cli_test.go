@@ -355,7 +355,7 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	long := strings.Repeat("A long context sentence. ", render.PageBudget/20) // longer than a page
 	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
 	summary := run(t, dir, "", nil, "explain", id)
-	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "Context: left out for space; in full: --section context.") {
+	if summary.code != 0 || len(summary.stdout) > render.SummaryBudget || !strings.Contains(summary.stdout, "Context: left out for space; it is in section context.") {
 		t.Fatalf("summary (%d bytes):\n%.400s", len(summary.stdout), summary.stdout)
 	}
 	if r := run(t, dir, "", nil, "explain", id, "--page", "2"); r.code == 0 {
@@ -367,6 +367,119 @@ func TestExplainPrintsABoundedSummaryAndPagedSections(t *testing.T) {
 	}
 	if r := run(t, dir, "", nil, "explain", id, "--section", "context", "--page", "99"); r.code == 0 {
 		t.Fatal("page past the end accepted")
+	}
+}
+
+// A section is cut from what its summary was cut from: the summary's
+// command for the sections carries the digest of what explain shows, the
+// section names it, and its pages carry it on (#3). A section or page asked
+// for with it is refused, pointing to the summary, after anything that
+// changes what explain shows of the decision, and shown after anything
+// that does not.
+func TestASectionIsOfWhatItsSummaryWasCutFrom(t *testing.T) {
+	t.Parallel()
+	of := regexp.MustCompile("--of ([0-9a-f]+) --section <[a-z|]+>`")
+	next := regexp.MustCompile("Continued: run `chroniclr ([^`]+)`")
+	note := `"text":"later","provenance":{"assertedBy":"agent","source":"test:fixture","extraction":"observation"}}`
+	type change = func(t *testing.T, dir, id, q string)
+	record := func(stdin string, args ...string) change {
+		return func(t *testing.T, dir, id, q string) {
+			fill := strings.NewReplacer("<D>", id, "<Q>", q)
+			filled := make([]string, len(args))
+			for i, a := range args {
+				filled[i] = fill.Replace(a)
+			}
+			if r := run(t, dir, fill.Replace(stdin), nil, filled...); r.code != 0 {
+				t.Fatalf("%v: %s", args, r.stderr)
+			}
+		}
+	}
+	broken := filepath.Join(".chroniclr", "annotations", "A-000000000000.yaml")
+	breakFile := func(t *testing.T, dir, _, _ string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, broken)), 0o755)
+		if err := os.WriteFile(filepath.Join(dir, broken), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name           string
+		before, during change
+		refused        bool
+		question       bool // the decision answers a question
+	}{
+		{name: "nothing changed"},
+		{name: "a record about another decision", during: record(`{`+grounds+`"statement":"other","scope":{"include":["x/**"]}}`, "record")},
+		{name: "an annotation", during: record(`{"target":{"decision":"<D>"},`+note, "annotate"), refused: true},
+		{name: "a withdrawal", during: func(t *testing.T, dir, id, _ string) { run(t, dir, "", nil, "withdraw", id, "--reason", "r") }, refused: true},
+		{name: "a successor", during: record(`{`+grounds+`"statement":"next","scope":{"include":["**"]}}`, "supersede", "<D>"), refused: true},
+		{name: "a reframing", during: func(t *testing.T, dir, id, q string) {
+			other := recordJSON(t, dir, `{"text":"A broader question?"}`, "question", "record")
+			record(`{"from":"<Q>","to":"`+other+`","relation":"broader","reason":"r"}`, "reframe")(t, dir, id, q)
+		}, refused: true, question: true},
+		{name: "a record file became unreadable", during: breakFile, refused: true},
+		{name: "a record file became readable", before: breakFile, during: func(t *testing.T, dir, _, _ string) { os.Remove(filepath.Join(dir, broken)) }, refused: true},
+	}
+	long := strings.Repeat("A long context sentence. ", render.PageBudget/20) // two pages
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			run(t, dir, "", nil, "init")
+			q, answers := "", ""
+			if tc.question {
+				q = recordJSON(t, dir, `{"text":"How?"}`, "question", "record")
+				answers = `"question":"` + q + `",`
+			}
+			id := recordJSON(t, dir, `{`+grounds+answers+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
+			if tc.before != nil {
+				tc.before(t, dir, id, q)
+			}
+			m := of.FindStringSubmatch(run(t, dir, "", nil, "explain", id).stdout)
+			if m == nil {
+				t.Fatal("the summary does not give the command for the sections with --of")
+			}
+			first := run(t, dir, "", nil, "explain", id, "--section", "context", "--of", m[1])
+			cont := next.FindStringSubmatch(first.stdout)
+			if first.code != 0 || !strings.Contains(first.stdout, "(section context of "+m[1]+")") || cont == nil || !strings.Contains(cont[1], "--of "+m[1]) {
+				t.Fatalf("page 1:\n%.400s\n%s", first.stdout, first.stderr)
+			}
+			if tc.during != nil {
+				tc.during(t, dir, id, q)
+			}
+			for _, args := range [][]string{shellWords(t, cont[1]), {"explain", id, "--section", "related", "--of", m[1]}} {
+				got := run(t, dir, "", nil, args...)
+				if refused := got.code != 0; refused != tc.refused {
+					t.Fatalf("%v: refused %v, want %v\n%s", args, refused, tc.refused, got.stderr)
+				}
+				if tc.refused && !strings.Contains(got.stderr, "Read the summary again: `chroniclr explain "+id+"`") {
+					t.Fatalf("%v: %s", args, got.stderr)
+				}
+			}
+		})
+	}
+}
+
+// The command that continues a section works as printed with --root, for
+// a path that needs quoting.
+func TestASectionContinuesWithRoot(t *testing.T) {
+	t.Parallel()
+	dir, elsewhere := filepath.Join(t.TempDir(), "my corpus"), t.TempDir()
+	os.MkdirAll(dir, 0o755)
+	run(t, dir, "", nil, "init")
+	long := strings.Repeat("A long context sentence. ", render.PageBudget/20)
+	id := recordJSON(t, dir, `{`+grounds+`"statement":"s","context":"`+long+`","scope":{"include":["**"]}}`, "record")
+	summary := run(t, elsewhere, "", nil, "--root", dir, "explain", id).stdout
+	m := regexp.MustCompile("--of ([0-9a-f]+) --section <[a-z|]+>`").FindStringSubmatch(summary)
+	if m == nil {
+		t.Fatalf("summary:\n%s", summary)
+	}
+	first := run(t, elsewhere, "", nil, "--root", dir, "explain", id, "--section", "context", "--of", m[1])
+	cont := regexp.MustCompile("Continued: run `chroniclr ([^`]+)`").FindStringSubmatch(first.stdout)
+	if cont == nil {
+		t.Fatalf("page 1:\n%.400s\n%s", first.stdout, first.stderr)
+	}
+	if r := run(t, elsewhere, "", nil, shellWords(t, cont[1])...); r.code != 0 || !strings.Contains(r.stdout, "(page 2 of ") {
+		t.Fatalf("%s: %d %s\n%.300s", cont[1], r.code, r.stderr, r.stdout)
 	}
 }
 
@@ -567,7 +680,7 @@ func TestValidateCanBePaged(t *testing.T) {
 		t.Fatalf("page 1 is %d bytes of %d:\n%.300s", len(first.stdout), len(all.stdout), first.stdout)
 	}
 	next := continuation(t, first.stdout)
-	if r := run(t, dir, "", nil, next...); !strings.Contains(r.stdout, "(page 2 of 2)") {
+	if r := run(t, dir, "", nil, next...); !strings.Contains(r.stdout, "(page 2 of ") {
 		t.Fatalf("continuation %q: %+v", next, r)
 	}
 	// Review 4, P3-3: a record added between pages moves the boundaries;
@@ -630,7 +743,7 @@ func TestResolveContinuesFromASubdirectoryWithAnAwkwardPath(t *testing.T) {
 	}
 	args := shellWords(t, m[1])
 	second := run(t, sub, "", nil, args[1:]...)
-	if second.code != 0 || !strings.Contains(second.stdout, "# Resolve it's here/A $x.java (page 2 of") {
+	if second.code != 0 || !strings.Contains(second.stdout, "# Resolve 'it'\\''s here/A $x.java' (page 2 of") {
 		t.Fatalf("`%s` gave:\n%.500s%s", m[1], second.stdout, second.stderr)
 	}
 }

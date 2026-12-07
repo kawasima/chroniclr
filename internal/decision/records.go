@@ -8,7 +8,7 @@ import (
 type Withdrawal struct {
 	ID       string   `json:"id" yaml:"id"`
 	Decision string   `json:"decision" yaml:"decision"`
-	Reason   string   `json:"reason" yaml:"reason"`
+	Reason   string   `json:"reason" yaml:"reason" render:"text"`
 	Recorded Recorded `json:"recorded" yaml:"recorded"`
 }
 
@@ -28,7 +28,7 @@ type Annotation struct {
 	ID         string     `json:"id" yaml:"id"`
 	Target     Target     `json:"target" yaml:"target"`
 	Status     string     `json:"status,omitempty" yaml:"status,omitempty"` // confirmed | refuted | unverified
-	Text       string     `json:"text" yaml:"text"`
+	Text       string     `json:"text" yaml:"text" render:"text"`
 	Provenance Provenance `json:"provenance" yaml:"provenance"`
 	Recorded   Recorded   `json:"recorded" yaml:"recorded"`
 }
@@ -43,7 +43,7 @@ type Reframing struct {
 	From     string   `json:"from" yaml:"from"`
 	To       string   `json:"to" yaml:"to"`
 	Relation string   `json:"relation" yaml:"relation"` // broader: To is broader than From | narrower | related
-	Reason   string   `json:"reason" yaml:"reason"`
+	Reason   string   `json:"reason" yaml:"reason" render:"text"`
 	Recorded Recorded `json:"recorded" yaml:"recorded"`
 }
 

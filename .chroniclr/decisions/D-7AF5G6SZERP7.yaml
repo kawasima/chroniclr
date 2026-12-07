@@ -1,0 +1,119 @@
+id: D-7AF5G6SZERP7
+question: Q-Y0ERXGXG2HGR
+statement: 'Rebuild paged output for each page, and have each continuation carry, as --of, the digest of what the output was cut from: for the summary and the sections of explain, one digest of the explanation''s blocks, each hashed as its section and its full rendered text, as fields written after their lengths (digest.Fields), which the section''s heading names and the summary''s command for the sections passes; for any other output, the digest of the output. A page or section asked for with a digest that no longer holds is refused with the command to start again from: page 1, or for a section the summary. The receipt''s content hash keeps its own meaning, what was recorded about the decision, which decides what must be read again before an edit.'
+rationale: 'The summary and the sections are cut from the same blocks, so a digest of those blocks names exactly what each is part of, and changes whenever any of them would, whatever the cause. The content hash names what was recorded about the decision and leaves out, by design, the record files that could not be read, and the rendering also depends on the directory a command is run from. A section is the blocks of its name, so what the digest names must keep which text is in which block and section: hashing the text run together gave one digest to text that read the same concatenated but fell in other sections. Writing each field after its length keeps every boundary, for any text, with no separator a field could hold. Two identities remain, each defined by what it is about: what must be read before an edit, and what a reader was shown. A refusal gives the command to start again from, so the agent does not need a rule for where to go back to.'
+force: preferred
+scope:
+  include:
+  - internal/render/page.go
+  - internal/render/markdown.go
+  - internal/cli/commands.go
+context: 'D-EE7KGQ79S198, on the same branch, hashed every block''s text run together. A further review of PR #19, pasted into the session without an author, showed two states of a decision whose blocks read the same concatenated, a claim whose source ends in what reads as the context block and a decision with that context, with different claims and context sections and one digest. Looking for the same cause found session.Fingerprint, which joined fields with separators a field can hold.'
+criteria:
+- id: K1
+  text: A section read after the summary either shows what the summary was cut from or is refused
+  priority: must
+- id: K2
+  text: What decides that an edit needs reading again does not change
+  priority: must
+- id: K3
+  text: What is shown and what names it cannot drift apart as the rendering grows
+  priority: high
+- id: K4
+  text: Changes that do not change what explain shows of the decision do not refuse a section
+  priority: high
+options:
+- id: O1
+  text: Name the summary and the sections by a digest of each block's section and full text, as length-prefixed fields; keep the content hash for the receipt
+  chosen: true
+- id: O2
+  text: Name them by the content hash
+  chosen: false
+  rejectedBecause: It leaves out the unreadable record files the related section shows, and the directory the commands in the text are written for, so a section that changed was let through. Chosen first, in D-38P8TCQX6Z8C.
+- id: O3
+  text: Put the count of unreadable files into the content hash
+  chosen: false
+  rejectedBecause: Any broken record file, wherever it is, would then make every decision's summary required again before an edit, which the hooks already tell about separately; and the next input of the rendering would need the same fix.
+- id: O4
+  text: Add a second hash over a chosen projection of the explanation
+  chosen: false
+  rejectedBecause: The projection would have to follow every change to what the rendering uses; a digest of the rendering itself follows it by construction.
+- id: O5
+  text: Hash every block's text run together
+  chosen: false
+  rejectedBecause: Text that reads the same concatenated but falls in other blocks or sections has one digest. Chosen first, in D-EE7KGQ79S198.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Annotations, withdrawals, successors, reframings and a record file becoming unreadable or readable all refuse the section and its next page.
+  claims:
+  - C1
+- option: O1
+  criterion: K4
+  stance: pro
+  text: A record about another decision does not refuse it, and a continuation printed with --root runs as printed.
+  claims:
+  - C1
+- option: O2
+  criterion: K1
+  stance: con
+  text: The cases of a record file becoming unreadable or readable pass with the content hash.
+  claims:
+  - C2
+- option: O5
+  criterion: K1
+  stance: con
+  text: A claim's source that reads as the context block has the digest of the real context block.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: 'TestASectionIsOfWhatItsSummaryWasCutFrom and TestASectionContinuesWithRoot pass: the continuation printed on page 1 of a section and the related section succeed when nothing changed or another decision was recorded, and are refused, pointing to the summary, after an annotation, a withdrawal, a successor, a reframing, or a record file becoming unreadable or readable.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/cli/cli_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:c93be75
+- id: C2
+  text: With the content hash as the digest, as at git:f9366b4, the two cases of a record file becoming unreadable or readable fail and the others pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/cli/cli_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f9366b4
+- id: C3
+  text: TestTheDigestKeepsTheBlocksApart passes, and fails with the digest as at git:73f2e3e for blocks moved across a section or block boundary and for the claim's source that reads as the context block.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:c93be75
+consequences:
+  expected:
+  - An agent reading a section of something other than what its summary showed is told to read the summary again, with the command.
+  - The summary gives one command for the sections, with --of; the lines for blocks left out name the section only.
+  acceptedTradeoffs:
+  - Every page of a section is checked against the whole explanation, so a change elsewhere in it restarts a section being paged.
+  - A section asked for from another directory than its summary is refused, since the commands in its text are written for the directory they are asked from.
+  - The digest shown in a section's heading differs from the receipt's content hash, so the two cannot be compared by eye; the summary's command for the sections carries the digest.
+  - An agent that asks for a section without --of is not refused, and learns what it read from the heading only.
+reconsiderWhen:
+- text: Corpora change so often during reading that agents keep restarting long outputs.
+- text: Agents ask for sections without --of often enough that reading changed records goes unnoticed.
+supersedes:
+- D-EE7KGQ79S198
+recorded:
+  at: '2026-12-06T23:00:24Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: c93be7546942319f15e73a275eff67755dac460f

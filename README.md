@@ -50,7 +50,7 @@ In the repository you want to record decisions for:
 chroniclr init
 ```
 
-This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set.
+This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set, which must be an absolute path.
 
 ## Example
 
@@ -98,7 +98,7 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
 | `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
-| `explain <ID> [--section S [--page N]]` | Show a summary of a decision; `--section` prints one part in full, as the summary names them |
+| `explain <ID> [--section S [--of H] [--page N]]` | Show a summary of a decision; `--section` prints one part in full, as the summary names them, and `--of`, given in the summary's command for the sections, refuses a section of something other than what the summary showed |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |
 | `validate [--page N]` | Check every record and the links between them, and report conflicts, forks and cycles |
 | `render [--out dir]` | Write decisions as Markdown for people |
@@ -112,14 +112,14 @@ A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `
 ## Limits
 
 - Only the edit tools are refused before a change. A shell command's changes are found after it runs, and the end of a turn asks once; an agent that goes on without reading is not stopped again.
-- Changes outside the edit tools are found only in a Git working tree, and only in repositories the session met: the working directory's, and those of files it read, edited or named in a command. Working trees are compared between commands, so a file changed and restored within one command is not seen. A change made by someone else during the turn is counted as the turn's, and an agent is told of changes it may not have made. Files listed in `.gitignore` are not seen. A background shell command that is still running when the turn ends is observed only by the next hook that compares, and a change it makes between turns with no hook in between is taken for the user's.
+- Changes outside the edit tools are found only in a Git working tree, nested repositories and submodules included, and only in repositories the session met: the working directory's, and those of files it read, edited or named in a command. Working trees are compared between commands, so a file changed and restored within one command is not seen. A change made by someone else during the turn is counted as the turn's, and an agent is told of changes it may not have made. Files listed in `.gitignore` are not seen. A background shell command that is still running when the turn ends is observed only by the next hook that compares, and a change it makes between turns with no hook in between is taken for the user's.
 - At the end of a turn, a decision read by any agent working in it counts as read, since a shell command's change cannot be traced to the agent that made it.
 - The hooks guide an agent working in good faith. They are not a security boundary: an agent that can write any file in the repository can also edit `.chroniclr/`. Use review, protected branches and CI for enforcement.
 - Scopes are file globs. Symbols, endpoints and database objects cannot be targeted yet.
 
 ## Specification
 
-The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). Chroniclr validates every record against these schemas when it loads or writes it, and a test checks that the Go types hold every field the schemas allow.
+The record formats are defined by JSON Schemas in [`spec/`](spec/), and their meaning in [`spec/semantics.md`](spec/semantics.md). Chroniclr validates every record against these schemas when it loads or writes it, and a test checks that the Go types hold every field the schemas allow. It checks the JSON Schema keywords these schemas use with code of its own and refuses a schema that uses any other; a test compares its findings with a complete JSON Schema implementation.
 
 ## License
 

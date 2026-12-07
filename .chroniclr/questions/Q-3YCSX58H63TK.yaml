@@ -1,0 +1,8 @@
+id: Q-3YCSX58H63TK
+text: How does what a record holds reach the reader of Chroniclr's output?
+background: Explanations, challenge pages, lists and hook notices place record strings among lines Chroniclr writes itself, such as headings, status lines and commands; the reader takes the shape of the output as Chroniclr's.
+recorded:
+  at: '2026-12-06T23:12:47Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: a6af3c389f6731764a152cb05ca93be74f112ccf
