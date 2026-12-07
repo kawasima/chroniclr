@@ -3,6 +3,7 @@ package corpus
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -218,5 +219,29 @@ func TestRecordsAreCheckedAsJSONSchemaSays(t *testing.T) {
 	}
 	if valid < 1000 || invalid < 1000 {
 		t.Fatalf("too few of one: %d valid, %d invalid", valid, invalid)
+	}
+}
+
+// Review of PR #19: a list whose items must differ is checked at the cost
+// of what it holds, and fails once however many items repeat.
+func TestAListOfItemsThatMustDifferFailsOnce(t *testing.T) {
+	t.Parallel()
+	ss, err := schemas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 20000
+	same, distinct := make([]any, n), make([]any, n)
+	for i := range n {
+		same[i], distinct[i] = "D-0123456789AB", fmt.Sprintf("D-%012d", i)
+	}
+	for items, want := range map[*[]any]int{&same: 1, &distinct: 0} {
+		v := clone(seeds(t)[decision.KindDecision][0]).(map[string]any)
+		v["supersedes"] = *items
+		var fs []failure
+		ss[decision.KindDecision].check(v, nil, &fs)
+		if got := len(slices.DeleteFunc(fs, func(f failure) bool { return !slices.Equal(f.at, []string{"supersedes"}) })); got != want {
+			t.Fatalf("%d failures at supersedes, want %d", got, want)
+		}
 	}
 }

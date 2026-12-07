@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"regexp"
 	"slices"
@@ -325,12 +326,16 @@ func (s *schema) check(v any, at []string, out *[]failure) {
 			fail("minItems: got %d, want %d", len(v), s.minItems)
 		}
 		if s.unique {
-			for i := range v {
-				for j := range i {
-					if equal(v[i], v[j]) {
-						fail("items at %d and %d are equal", j, i)
-					}
+			// One pair shows the items are not unique; finding it costs
+			// one key per item, so a long list costs what it holds.
+			first := map[string]int{}
+			for i, e := range v {
+				k := equalKey(e)
+				if j, ok := first[k]; ok {
+					fail("items at %d and %d are equal", j, i)
+					break
 				}
+				first[k] = i
 			}
 		}
 		if s.items != nil {
@@ -418,31 +423,44 @@ func isType(v any, t string) bool {
 	return typeOf(v) == t
 }
 
-// equal is JSON Schema's equality, under which numbers are equal by value.
-func equal(a, b any) bool {
-	switch a := a.(type) {
-	case json.Number:
-		b, ok := b.(json.Number)
-		x, xok := new(big.Rat).SetString(string(a))
-		y, yok := new(big.Rat).SetString(string(b))
-		return ok && xok && yok && x.Cmp(y) == 0
-	case []any:
-		b, ok := b.([]any)
-		return ok && slices.EqualFunc(a, b, equal)
-	case map[string]any:
-		b, ok := b.(map[string]any)
-		if !ok || len(a) != len(b) {
-			return false
-		}
-		for k, x := range a {
-			if y, ok := b[k]; !ok || !equal(x, y) {
-				return false
+// equalKey writes v so that two values have one key exactly when they are
+// equal: numbers by value, objects whatever the order of their members.
+func equalKey(v any) string {
+	var b strings.Builder
+	var write func(v any)
+	write = func(v any) {
+		switch v := v.(type) {
+		case json.Number:
+			if r, ok := new(big.Rat).SetString(string(v)); ok {
+				fmt.Fprintf(&b, "n%s;", r.RatString())
+			} else {
+				fmt.Fprintf(&b, "N%q;", string(v))
 			}
+		case string:
+			fmt.Fprintf(&b, "s%q;", v)
+		case []any:
+			b.WriteString("[")
+			for _, e := range v {
+				write(e)
+			}
+			b.WriteString("]")
+		case map[string]any:
+			b.WriteString("{")
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				fmt.Fprintf(&b, "%q:", k)
+				write(v[k])
+			}
+			b.WriteString("}")
+		default:
+			fmt.Fprintf(&b, "%T:%v;", v, v)
 		}
-		return true
 	}
-	return a == b
+	write(v)
+	return b.String()
 }
+
+// equal is JSON Schema's equality, under which numbers are equal by value.
+func equal(a, b any) bool { return equalKey(a) == equalKey(b) }
 
 // quoteAll writes values as JSON, so that a string with a line break or
 // a control character stays on its line.

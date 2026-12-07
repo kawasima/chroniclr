@@ -99,6 +99,7 @@ type ClaimAssessment struct {
 func (c *Corpus) project() {
 	c.withdrawnBy = map[string][]string{}
 	c.annotationsOf = map[string][]string{}
+	c.assessed = map[[2]string][]ClaimAssessment{}
 	c.supersededBy = map[string][]string{}
 	c.lifecycle = map[string]string{}
 	c.successors = map[string][]string{}
@@ -111,6 +112,10 @@ func (c *Corpus) project() {
 	for _, id := range sortedIDs(c.Annotations) {
 		a := c.Annotations[id]
 		c.annotationsOf[a.Target.Decision] = append(c.annotationsOf[a.Target.Decision], id)
+		if a.Target.Claim != "" && a.Status != "" {
+			k := [2]string{a.Target.Decision, a.Target.Claim}
+			c.assessed[k] = append(c.assessed[k], ClaimAssessment{Annotation: id, Status: a.Status})
+		}
 	}
 	c.answersOf = map[string][]string{}
 	for _, id := range sortedIDs(c.Decisions) {
@@ -568,14 +573,7 @@ func (c *Corpus) Verdicts(decisionID string, cl decision.Claim) Verdicts {
 
 // Assessments returns the later verdicts on one claim of a decision, in ID order.
 func (c *Corpus) Assessments(decisionID, claimID string) []ClaimAssessment {
-	var out []ClaimAssessment
-	for _, aid := range c.annotationsOf[decisionID] {
-		a := c.Annotations[aid]
-		if a.Target.Claim == claimID && a.Status != "" {
-			out = append(out, ClaimAssessment{Annotation: aid, Status: a.Status})
-		}
-	}
-	return out
+	return c.assessed[[2]string{decisionID, claimID}]
 }
 
 // AnnotationsOf returns every annotation on a decision, in ID order.

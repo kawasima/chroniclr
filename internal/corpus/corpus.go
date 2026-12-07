@@ -53,6 +53,8 @@ type Corpus struct {
 	supersededBy  map[string][]string
 	withdrawnBy   map[string][]string
 	annotationsOf map[string][]string
+	// assessed holds the verdicts on each claim, by decision and claim.
+	assessed map[[2]string][]ClaimAssessment
 	// answersOf and reframingsOf index decisions and reframings by
 	// question, so per-question lookups do not scan the corpus.
 	answersOf    map[string][]string
