@@ -1,0 +1,98 @@
+id: D-WH2HTN0GBA24
+question: Q-F1F6NX1JZBNH
+statement: 'Key everything the hooks keep per repository by its path with symbolic links resolved (corpus.Resolve), and take any other path to that key when the file system says it is the same directory (session.State.Root, by os.SameFile) while the key still resolves to itself, so that no name above a repository has to be read and no link on the way decides later which directory the key leads to. The working directory, of a hook and of the CLI, is taken in as the system goes on from it (corpus.Workdir): with its links resolved, and on Windows, which takes .. by name, cleaned; and every path worked out from it, its repository found by going up (FindRoot, worktree.locate, which resolve too) and paths shown relative to it, is worked out from there; one that cannot be resolved is a failure told, never the directory above it. The CLI keeps --root as given, taken in through corpus.Path.'
+rationale: 'The stored spelling D-TP8YNGDXQM8K keyed by needed every directory above the repository listed, outside macOS. A directory that can be searched but not listed, such as a home directory''s parent with mode 711, made the key impossible to find: the repository found was neither keyed nor watched, and a change made until it could be was lost without a gap. Whether two paths reach one directory is what os.SameFile answers from a stat, which only needs the path searchable, and it is the question the key was a proxy for. Keying by the first path met keeps the state as readable as before, and removing the listing from the top, F_GETPATH and Canonical removes their code and their cost. D-Z772N13V68YJ kept the path first met, which answers whether two paths are one directory now but not whether a key still leads to the directory it was made for: a link it went through, pointed at another repository, made the key observe that repository''s tree against the first''s snapshot. Resolving links needs every directory on the way searched, not listed, so it keeps what removing Canonical gained. D-C6A6VBXSAGSD resolved the keys but took the working directory as Claude Code or $PWD spells it, which can go through links: going up from it found the repository holding a link, not the one Git and the system find where the directory is, and a session started there watched the wrong tree. Taking the working directory in resolved puts it under the same rule as the keys, and FindRoot and locate resolving what they are given keeps any other caller from going up a spelling. A key replaced by a link to another directory still matched that directory by os.SameFile, so a path there was taken to a key whose snapshot is another tree''s. Windows takes .. by the name before it, so going up from a working directory there follows its names; resolving its links found another repository than Windows does.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/session/state.go
+  - internal/cli/cli.go
+context: 'A review of PR #21 at 5e7a07b, pasted into the session without an author, reported F18 to F20: a warning from the whole tree''s status about something outside the corpus discarded the observation, a link put in place of the Git top was not found, and listing a commit still took a pathspec. Two reviews by other agents before the push found that reading the corpus''s directory whole missed a directory on the way Git could not list and cost 600 ms with 50,000 ignored files, that comparing the directory''s stored spelling failed after a case-only rename and skipped snapshots without it, that a gap''s earlier reason was overwritten, and that guessing by NFC which files Git''s pathspec misses read files Git had seen. CI on Windows at 6772844 failed the random test of finding a corpus, which compares with the system''s own .. A review of PR #21 at 90f9d34 reported F15 to F17, and the person, pasting it without an author, asked that findings raised again and again be removed before review, saying the analysis so far had not reached the root cause. The findings of the branch fall into two kinds: arithmetic on path strings, going up, joining, making relative or cleaning, done on names not shown to be directories, and sameness decided by comparing spellings where the file system or Git decides it; with a third, an unknown taken as an answer. A sweep for the first kind found that the working directory of a hook and of the command was used as spelled, so FindRoot went up a path through a link, and a test against the system''s own .. showed it finding the repository holding the link. A review by another agent before the push found that two snapshots of different trees were compared, that a directory that could not be resolved gave the one above it, and that a long word of a command was told as a failed check. A review of PR #21 at 6882490, pasted into the session without an author, reported F9: a repository first met through a link was watched under the link, which pointed elsewhere later made another repository''s tree. Looking for the same cause found worktree.locate walking the key''s lexical parents, so a key through a link into a repository''s subdirectory found the .git above the link. Before that, a review at d14365a reported F7, as D-Z772N13V68YJ records.'
+options:
+- id: O1
+  text: Key by the path with links resolved, and take other paths to it by os.SameFile
+  chosen: true
+- id: O2
+  text: Key by the stored spelling, symbolic links resolved (corpus.Canonical)
+  chosen: false
+  rejectedBecause: It needs every directory above the repository listed, so a repository under one that cannot be is not watched; chosen first, in D-TP8YNGDXQM8K.
+- id: O3
+  text: Keep the stored spelling, and record that a root could not be spelled so that the end of the turn tells it
+  chosen: false
+  rejectedBecause: 'It tells a loss it could avoid: the repository is there and can be watched under any of its paths.'
+- id: O4
+  text: Key by the path as found, without telling paths apart
+  chosen: false
+  rejectedBecause: A repository reached through a symbolic link or in another case would be two, watched and told twice.
+- id: O5
+  text: Key by the path first met, and take other paths to it by os.SameFile
+  chosen: false
+  rejectedBecause: A link on that path, pointed elsewhere later, changes which directory the key leads to; chosen first, in D-Z772N13V68YJ.
+- id: O6
+  text: Keep the directory's file system identity with the key, so a directory renamed, removed or made again is told
+  chosen: false
+  rejectedBecause: Go exposes it only through platform types, and Windows needs the directory opened; a resolved path already leads to the same directory unless one on it is renamed or replaced.
+- id: O7
+  text: Take the working directory as given, and resolve only the keys
+  chosen: false
+  rejectedBecause: Going up a working directory spelled through a link finds the repository holding the link; chosen in D-C6A6VBXSAGSD.
+claims:
+- id: C1
+  text: TestRootOutlivesTheLinkItWasMetThrough, TestRootIsTheDirectoryNotItsSpelling and TestARepositoryUnderADirectoryThatCannotBeListedIsChecked pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/state_root_test.go and internal/claudecode/spelling_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:50cc7ce
+- id: C2
+  text: TestTheWorkingDirectoryIsWhereItLeads and TestTheCorpusOfADirectoryIsFoundWhereItIs pass at d3da564 and fail at 5e7a07b, the latter for four of the random directories reached through links.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/spelling_test.go and internal/corpus/paths_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d3da564
+- id: C3
+  text: TestRootOutlivesTheLinkItWasMetThrough, with a key's directory replaced by a link to another, fails at 6772844 and passes at 0fe8491.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/state_root_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:0fe8491
+- id: C4
+  text: TestTheCorpusOfADirectoryIsFoundWhereItIs failed on windows-latest at 6772844, where corpus.Workdir resolved links.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'GitHub Actions run of PR #21 at 6772844'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6772844
+consequences:
+  expected:
+  - A repository under a directory that cannot be listed is checked and watched.
+  acceptedTradeoffs:
+  - A directory on a key's path renamed, removed or made again is not told apart from the one met.
+  - Each new path to a repository stats every key the state keeps.
+  - A working directory that cannot be resolved fails the hook's check of it and the command's search for a repository.
+reconsiderWhen:
+- text: A file system gives one directory two identities, or two directories one, so that os.SameFile errs.
+- text: The CLI keeps state per repository.
+supersedes:
+- D-7GMDEXC0SZA1
+recorded:
+  at: '2026-12-07T08:53:17Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 0fe84910438857472eb64fd9e2e6b162713d1a7b
