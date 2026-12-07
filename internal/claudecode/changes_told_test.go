@@ -276,3 +276,38 @@ func TestWhatIsToldOnceGoesBeforeWhatComesBack(t *testing.T) {
 		}
 	}
 }
+
+// The list of unobserved trees comes back at every check until the trees
+// are settled, so it takes at most half of what is left of the notice,
+// however long the reasons or many the trees: the rest is room for the
+// decisions, whose telling in full settles the trees (a check without that
+// room settles nothing: TestACheckWithoutRoomRecordsNothing).
+func TestTheUnobservedTreesLeaveRoomForTheDecisions(t *testing.T) {
+	t.Parallel()
+	// A line that fits the notice, and more names than fit half of it.
+	long := strings.Repeat("x", newNotice().limit*3/4)
+	for name, gaps := range map[string]map[string]string{
+		"one long reason": {"/r/a": long},
+		"many trees":      manyTrees(HookBudget / 8),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &session.Work{Trees: map[string]*session.Tree{}}
+			for root, why := range gaps {
+				w.Trees[root] = &session.Tree{Met: true, Gap: why}
+			}
+			n := newNotice()
+			_, reached := unobserved(n, w)
+			if n.b.Len() > n.limit/2 || len(reached) == 0 {
+				t.Fatalf("took %d of %d, reached %d of %d", n.b.Len(), n.limit, len(reached), len(gaps))
+			}
+		})
+	}
+}
+
+func manyTrees(k int) map[string]string {
+	out := map[string]string{}
+	for i := range k {
+		out[fmt.Sprintf("/r/%03d", i)] = "Git failed"
+	}
+	return out
+}

@@ -697,6 +697,7 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
+	write(t, root, "src/ast/Node.java", "x")
 	session.Update(sessionID(t), false, func(s *session.State) error {
 		for i := range HookBudget / 64 { // their lines alone exceed the budget
 			s.Turn.Roots = append(s.Turn.Roots, fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i))
@@ -704,10 +705,19 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 		s.Turn.Edited = true
 		return nil
 	})
+	// Review of PR #22, fourth round: where records belong is told at
+	// every end of a turn, so it goes after the decisions and does not keep
+	// the changes from being told and settled.
 	o := stop(t, root)
-	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") {
+	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") || !strings.Contains(o.Reason, preferredID) {
 		t.Fatalf("len %d:\n%.400s", len(o.Reason), o.Reason)
 	}
+	session.Update(sessionID(t), false, func(s *session.State) error {
+		if changed := s.Work.Changed(s.Root(root)); len(changed) != 0 {
+			t.Errorf("not settled: %v", changed)
+		}
+		return nil
+	})
 }
 
 // On Windows commands may run through the PowerShell tool.
@@ -893,10 +903,6 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 		{"checked to the end", nil, true},
 		{"a record cannot be read", func(t *testing.T, root string) {
 			os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
-		}, false},
-		{"decisions not reaching the agent", func(t *testing.T, root string) {
-			binding(t, root, 1)
-			fillNotice(t)
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

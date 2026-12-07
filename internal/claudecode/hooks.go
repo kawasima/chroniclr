@@ -589,24 +589,13 @@ func (h *handler) beforeStop(s *session.State) *output {
 			}
 		}
 	}
-	// Where records of a corpus are written, if the question is asked.
-	hints := func() {
-		if !s.Turn.Edited {
-			return
-		}
-		for _, root := range s.Turn.Roots {
-			if inv := h.invocationFor(root); inv.Rooted() {
-				n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
-			}
-		}
-	}
 	for _, root := range h.checkChanges(s, n, observed, audience{
 		told:      session.EndOfTurn,
 		ctx:       &s.Context,
 		read:      s.ExplainedByAnyone,
 		heading:   StopChangeHeading,
 		howToRead: "and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
-	}, hints) {
+	}, nil) {
 		// Settling drops a gap in what was observed, which must have been
 		// told first.
 		if _, gap := s.Work.Unobserved()[root]; !gap || reached[root] {
@@ -619,6 +608,14 @@ func (h *handler) beforeStop(s *session.State) *output {
 		return told("Stop", nil, n, person)
 	}
 	s.Turn.Prompted = true
+	// Where records of a corpus are written comes after the decisions: it is
+	// told at every end of a turn that edited code, and the changes it would
+	// otherwise take the room of stay until told (checkChanges).
+	for _, root := range s.Turn.Roots {
+		if inv := h.invocationFor(root); inv.Rooted() {
+			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
+		}
+	}
 	reason := n.String()
 	if reason != "" {
 		reason += "\n"
@@ -948,6 +945,11 @@ const UnobservedHeading = "Chroniclr could not observe all the work in these wor
 // than with the edit tools is not checked against their decisions, and
 // work going on unchecked must not go on unnoticed. It returns the text
 // it added, for the person too, and the roots it reached.
+//
+// The list comes back at every check until the trees are settled, which
+// takes their decisions told in full, so it takes at most half of what is
+// left of n: a reason of any length, or many trees, then never leaves the
+// decisions without room, and the trees it does not show are named.
 func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
 	why := w.Unobserved()
 	var roots, lines, names []string
@@ -958,13 +960,16 @@ func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
 			names = append(names, render.PathWord(root))
 		}
 	}
-	before := n.b.Len()
-	_, k := n.list(UnobservedHeading, lines, names, "", "")
+	half := &notice{limit: (n.limit - n.b.Len()) / 2}
+	_, k := half.list(UnobservedHeading, lines, names, "", "")
 	reached := map[string]bool{}
+	if k == 0 || !n.add(half.String()) {
+		return "", reached
+	}
 	for _, root := range roots[:k] {
 		reached[root] = true
 	}
-	return strings.TrimSpace(n.b.String()[before:]), reached
+	return strings.TrimSpace(half.String()), reached
 }
 
 // appendProblems tells the agent about errors in a corpus it has not been

@@ -161,14 +161,18 @@ type audience struct {
 // tells it. Shell commands and the end of a turn both check this way; they
 // differ only in a.
 //
-// What is told once, the record files that could not be read and news, a
-// function that adds the caller's own, goes before the decisions: they can
-// come back with every change and take the room of what follows them,
-// whereas what is told once leaves room for them once told.
+// Before the decisions goes only what a delivery takes out of later
+// notices: the record files that could not be read, which the context
+// records as shown, and once, a function that adds the caller's own of the
+// same kind. The decisions can come back with every change and take the
+// room of what follows them, whereas what a delivery takes out leaves room
+// for them once told. What no delivery takes out, told again at every
+// check, goes after them, or it would take their room at every check and
+// the changes would never be settled.
 //
 // It returns the roots whose changes it checked to the end: observed,
 // resolved completely and everything found told.
-func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]bool, a audience, news func()) (done []string) {
+func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]bool, a audience, once func()) (done []string) {
 	w := &s.Work
 	var groups []corpusChanges
 	for _, root := range w.Roots() {
@@ -196,8 +200,8 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 	for _, g := range groups {
 		tellUnreadable(n, a.ctx, g.root, a.ctx.Unshown(g.root, g.unreadable), g.inv, several)
 	}
-	if news != nil {
-		news()
+	if once != nil {
+		once()
 	}
 	for _, g := range groups {
 		told := tellChanges(n, a.ctx, a.heading, a.howToRead, g, several)
