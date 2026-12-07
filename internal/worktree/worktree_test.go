@@ -327,6 +327,16 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		{name: "rm --cached", compared: true, during: git("rm", "-q", "--cached", "sub/a")},
 		{name: "rm --cached, then changed", compared: true, during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
 		{name: "staged, then restored in the working tree", compared: true, during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
+		// Review of PR #19: Git takes a file the index marks as assumed
+		// unchanged or to be skipped to hold what the index does.
+		{name: "assumed unchanged, then changed", before: git("update-index", "--assume-unchanged", "sub/a"), during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
+		{name: "assumed unchanged as it is changed", compared: true, during: steps(git("update-index", "--assume-unchanged", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "assumed unchanged, then removed", before: git("update-index", "--assume-unchanged", "sub/a"), during: remove("sub/a"), want: []string{"sub/a"}},
+		{name: "skipped, then changed", before: git("update-index", "--skip-worktree", "sub/a"), during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
+		{name: "skipped and not there, then put back as it was", compared: true, before: steps(git("update-index", "--skip-worktree", "sub/a"), remove("sub/a")),
+			during: edit("sub/a", "a\n")},
+		{name: "skipped and not there, then put back changed", compared: true, before: steps(git("update-index", "--skip-worktree", "sub/a"), remove("sub/a")),
+			during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
 		{name: "an edit staged", during: steps(edit("sub/a", "x\n"), git("add", "sub/a")), want: []string{"sub/a"}},
 		{name: "a new file staged, then deleted", during: steps(edit("sub/n", "n\n"), git("add", "sub/n"), remove("sub/n"))},
 		{name: "a new file", during: edit("sub/n", "n\n"), want: []string{"sub/n"}},
@@ -679,8 +689,24 @@ func TestSubmodulesAreSeenWhenClean(t *testing.T) {
 	step("checked out at the earlier commit", "mod/sub/a")
 	run(t, top, "submodule", "--quiet", "deinit", "-f", "mod")
 	step("taken away", "mod/")
+	// Review of PR #19: Git does not look into a submodule's directory
+	// that is not a repository.
+	put(t, filepath.Join(top, "mod", "new"), "new\n")
+	step("a file put in its directory", "mod/new")
+	put(t, filepath.Join(top, "mod", "new"), "changed\n")
+	step("that file changed", "mod/new")
+	os.Remove(filepath.Join(top, "mod", "new"))
+	step("that file removed", "mod/new")
 	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
 	step("checked out again", "mod/other", "mod/sub/a", "mod/sub/b")
+	os.Remove(filepath.Join(top, "mod", ".git"))
+	step("its .git taken away, its files kept", "mod/", "mod/other", "mod/sub/a", "mod/sub/b")
+	put(t, filepath.Join(top, "mod", "other"), "changed\n")
+	step("one of them changed", "mod/other")
+	os.RemoveAll(filepath.Join(top, "mod"))
+	step("they are removed", "mod/other", "mod/sub/a", "mod/sub/b")
+	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
+	step("checked out after that", "mod/other", "mod/sub/a", "mod/sub/b")
 	os.RemoveAll(filepath.Join(top, "mod"))
 	step("its directory removed", "mod/")
 	// A path holds a file at one moment and a repository at another: each
