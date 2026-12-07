@@ -93,8 +93,10 @@ type Snapshot struct {
 	// something other than HEAD does. It is not kept: it is only true of
 	// this HEAD.
 	differs map[string]bool
-	// tracked holds the paths the index holds (holds). It is not kept.
-	tracked map[string]bool
+	// tracked holds the paths the index holds under the directory observed
+	// (holds), and indexed every path it holds, as it spells them. They are
+	// not kept.
+	tracked, indexed map[string]bool
 	// dirs caches which paths, relative to Top, are directories of the
 	// tree (stat).
 	dirs map[string]bool
@@ -112,8 +114,10 @@ type Snapshot struct {
 	// headed holds every name HEAD may hold: those in the index and those
 	// staged to be removed from it.
 	headed map[string]bool
-	// prefix is the directory observed. It is not kept.
+	// prefix is the directory observed, and in tells what is under it
+	// (under). They are not kept.
 	prefix string
+	in     func(string) (string, bool)
 }
 
 // Incomplete is the error of an observation that could not read part of
@@ -583,7 +587,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // which it takes to hold what the index does, nor into a submodule's
 // directory, which may hold a repository, files, or nothing.
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}}
 	// Where the directory above top holds the separator of a list of paths,
 	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
 	// which top it found.
@@ -600,27 +604,16 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.prefix = prefix
+	s.prefix, s.in = prefix, within
 	out, warning, err := gitWarned(top, nil, nil, status("--branch")...)
 	if err != nil {
 		return nil, err
 	}
 	// Git lists what it could read and names on stderr each place it could
-	// not (account). Git is asked about the whole tree, so what it could
-	// not read may be outside the directory observed, or on the way to it,
-	// which hides what is below: Git is asked again about the directory
-	// alone, which it reaches by its path, reading what it needs above it,
-	// and what it finds is added, with what it says it could not read then.
-	// A file Git cannot read it takes for one that differs from the index,
-	// and says nothing: its metadata tells whether it changed.
-	if warning != "" && prefix != "" {
-		more, again, err := gitWarned(top, nil, nil, status("--", prefix)...)
-		if err != nil {
-			return nil, err
-		}
-		out = append(append(out, 0), more...)
-		warning = again
-	}
+	// not (account), once, for the whole tree: a place it could not read
+	// is a fact that nothing asked later takes back. A file Git cannot read
+	// it takes for one that differs from the index, and says nothing: its
+	// metadata tells whether it changed.
 	// unseen holds the paths to look at, true for those Git names nothing
 	// under, which are submodules: what is in a submodule's directory is not
 	// the outer repository's to name.
@@ -694,6 +687,9 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	for _, e := range strings.Split(string(out), "\x00") {
 		// tag SP mode SP object SP stage TAB path
 		meta, rel, ok := strings.Cut(e, "\t")
+		if ok {
+			s.indexed[rel] = true
+		}
 		if _, in := within(rel); !ok || !in {
 			continue
 		}
@@ -722,12 +718,13 @@ func status(more ...string) []string {
 }
 
 // account records in Unknown the places Git said, in said, it could not
-// read; one that holds the directory observed makes all of it unknown. Git
-// is asked about the directory observed (take), so it names no place
-// elsewhere. Git names each place on a line of its own, relative to the
-// top, in one of a few forms (unread); a line of another form, or naming a
-// place the file system does not show as one that cannot be read, may
-// concern any part of the directory, which is then not known at all.
+// read: one under the directory observed as itself, one that holds that
+// directory as all of it, and none elsewhere, each found as under finds
+// a path, by what the file system says, never by how Git spells it. Git
+// names each place on a line of its own, relative to the top, in one of a
+// few forms (unread); a line of another form, or naming a place the file
+// system does not show as one that cannot be read, may concern any part
+// of the directory, which is then not known at all.
 func (s *Snapshot) account(said string) {
 	for _, line := range strings.Split(said, "\n") {
 		if line = strings.TrimSuffix(line, "\r"); line == "" {
@@ -736,10 +733,13 @@ func (s *Snapshot) account(said string) {
 		if s.refused(line) {
 			continue
 		}
-		if place, ok := s.unread(line); ok && !s.within(place, s.prefix) {
-			s.hide(place, errors.New(line))
-		} else {
+		place, ok := s.unread(line)
+		_, in := s.in(place)
+		switch {
+		case !ok || s.within(place, s.prefix):
 			s.hide(s.prefix, errors.New(line))
+		case in:
+			s.hide(place, errors.New(line))
 		}
 	}
 }
@@ -747,7 +747,8 @@ func (s *Snapshot) account(said string) {
 // unread returns the place a line Git wrote on stderr says it could not
 // read, and whether the line is one of the forms that name one and the
 // file system confirms it: a directory it could not open below the top, or
-// a file of the index it could not examine. A file of rules it could
+// a file of the index, as the index spells it, that it could not examine,
+// which the file system cannot examine either, wherever it is. A file of rules it could
 // not read names no place: which files Git's rules hold for is Git's to
 // know, so the line stays one of another form. A name may hold "': " or
 // ": ", so the path ends at the last one.
@@ -771,7 +772,7 @@ func (s *Snapshot) unread(line string) (string, bool) {
 		return dir, cannot(err)
 	}
 	end := strings.LastIndex(line, ": ")
-	if end < 0 || !s.tracked[line[:end]] {
+	if end < 0 || !s.indexed[line[:end]] {
 		return "", false
 	}
 	_, err := s.stat(line[:end])

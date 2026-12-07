@@ -1,0 +1,50 @@
+id: D-QC1VNH0K6S35
+question: Q-AWH14X3Q2AWP
+statement: 'Ask Git about the whole working tree, the status, the index and the diff between commits alike, and keep a path Git names as the corpus''s when its first names are directories of the tree, read following no link (Snapshot.stat), that are the corpus''s directory, as the file system says (os.SameFile), before anything there is looked at; which nested repository holds a path is decided the same way. No pathspec is given: Git''s status is asked for once, about the whole tree, and each place Git says it could not read is sorted by the corpus''s directory the same way, by directory identity, as itself under it, as the whole directory when it holds it, and not at all elsewhere; a later, narrower question never takes back what Git said. Whether the key the session keeps for a corpus still leads to its directory is the session''s to check, before it observes anything there; a corpus that is not a directory of the tree fails the observation; two snapshots are compared only when their tops are one directory, and otherwise the whole tree is reported.'
+rationale: 'Git''s status was asked again with the corpus''s directory as pathspec when it warned, and what it said then replaced what it said of the whole tree. A pathspec is matched against Git''s spellings as a string, so an entry of the index spelled otherwise than the corpus''s directory falls outside it: the second answer could leave out a place the first named, and the observation took the corpus as read. The second question only ever narrowed what Git said; asking once and sorting each place by what the file system says leaves nothing to take back.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/worktree.go
+  - internal/gitcmd/gitcmd.go
+context: 'A review of 5c86f90 on PR #21 (F28) showed with Git 2.47.3 that status of the whole tree names ''MODULE/locked/a: Permission denied'' and status with the pathspec module/ says nothing. The person asked again for causes that reach behind findings that recur. A subagent''s review of the fix found that a line of no known form could pass as a file Git could not examine once the check against the index covered only the corpus''s directory, and the file is now checked against the whole index.'
+options:
+- id: O1
+  text: Ask once about the whole tree and sort each place by directory identity
+  chosen: true
+- id: O2
+  text: Ask again with the corpus's directory as pathspec and join both answers
+  chosen: false
+  rejectedBecause: What the first answer says of a directory holding the corpus can only be dropped by trusting the narrower one, which can miss entries spelled otherwise; joined in full, the second adds nothing.
+claims:
+- id: C1
+  text: 'git status of the whole tree names ''MODULE/locked/a: Permission denied'' for an index entry under an ignored directory that cannot be searched, and git status -- module/ says nothing, on a file system that folds case.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of 5c86f90 on PR #21 (F28), pasted into session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: TestWhatGitCouldNotReadIsSortedByTheDirectoryObserved passes for a place under the directory, elsewhere, both, one holding it, and one spelled otherwise by the index.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  acceptedTradeoffs:
+  - A directory above the corpus that Git can search but not list leaves the corpus unknown while it stays so, where asking again could have read it.
+  - A file of rules Git cannot read anywhere in the tree leaves the corpus unknown, even where its rules hold only for another directory.
+reconsiderWhen:
+- text: Git gives a pathspec that matches by directory identity, or reports which pathspec entries it could not read.
+supersedes:
+- D-F7W289RMJ2WQ
+recorded:
+  at: '2026-12-07T14:31:36Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 5c86f90c6097dff33cf35cb7ec5939addccaa8bf

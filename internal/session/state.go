@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/filelock"
 	"github.com/kawasima/chroniclr/internal/render"
@@ -614,13 +615,18 @@ func (s *Context) Reached(root string, d corpus.Diagnostic, r Reach) {
 	}
 }
 
-// Loaded drops, in every context, the problems of the corpus at root that
-// it no longer has. A fixed problem is fixed for every agent, whichever
-// hook read the corpus, so it is told again if it comes back.
-func (s *State) Loaded(root string, current []corpus.Diagnostic) {
-	s.Context.Forget(root, current)
-	for _, c := range s.Agents {
-		c.Forget(root, current)
+// Loaded drops, in every context, the problems corpus c no longer has. A
+// fixed problem is fixed for every agent, whichever hook read the corpus,
+// so it is told again if it comes back. While a record file cannot be
+// read, a problem missing may be one it holds, not one fixed, and none is
+// dropped.
+func (s *State) Loaded(c *corpus.Corpus) {
+	if len(c.Unreadable(decision.KindQuestion, decision.KindDecision, decision.KindReframing, decision.KindWithdrawal, decision.KindAnnotation)) > 0 {
+		return
+	}
+	s.Context.Forget(c.Root, c.Diagnostics)
+	for _, a := range s.Agents {
+		a.Forget(c.Root, c.Diagnostics)
 	}
 }
 

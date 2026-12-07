@@ -1,0 +1,14 @@
+id: A-V5EA40VAYG15
+target:
+  decision: D-V5MG3DD4JZ31
+text: 'A problem is now forgotten only once it is known to be fixed: while any record file of the corpus cannot be read, a problem missing from the corpus may be one that file holds, so session.State.Loaded forgets nothing until every record file can be read again (TestAProblemIsNotTakenForFixedWhileARecordCannotBeRead). Before, a problem told and then hidden by an unreadable file was forgotten and told again once the file could be read. A problem fixed and broken again while a record file cannot be read is not told again.'
+provenance:
+  source: code:internal/session/state.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-07T14:31:36Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 5c86f90c6097dff33cf35cb7ec5939addccaa8bf

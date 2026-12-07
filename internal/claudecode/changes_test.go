@@ -945,3 +945,26 @@ func section(out, heading string) []string {
 	slices.Sort(ids)
 	return slices.Compact(ids) // a line can name an ID twice
 }
+
+// A problem told is forgotten only once it is known to be fixed: while a
+// record file cannot be read, a problem missing may be in it, and is not
+// told again when the file can be read.
+func TestAProblemIsNotTakenForFixedWhileARecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	rival := newDecision("D-0000000000P2", decision.ForcePreferred, "src/ast/**")
+	rival.Relations = []decision.Relation{{Type: "conflicts_with", Target: preferredID}}
+	mustCreate(t, root, rival.ID, rival)
+	read(t, root, "src/x.java")
+	file := filepath.Join(root, ".chroniclr", "decisions", rival.ID+".yaml")
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(file, []byte(": : :"), 0o644)
+	read(t, root, "src/y.java")
+	os.WriteFile(file, text, 0o644)
+	if o, _ := read(t, root, "src/z.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, rival.ID) {
+		t.Fatalf("told again:\n%s", o.HookSpecificOutput.AdditionalContext)
+	}
+}

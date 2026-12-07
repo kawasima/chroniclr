@@ -367,12 +367,15 @@ func TestEachLineGitWritesNamesWhatItCouldNotRead(t *testing.T) {
 		{"warning: unable to access 'open/.gitignore': Too many levels of symbolic links", none},
 		{"warning: unable to access 'rules/.gitignore': Too many levels of symbolic links", whole},
 		{"locked/f: Permission denied", "locked/f"},
-		{"locked/g: Permission denied", whole},
+		{"locked/g: Permission denied", "locked/g"},
 		{"open/f: Permission denied", whole},
+		{"locked/h: Permission denied", whole}, // no file of the index
+		{"hint: " + strings.Repeat("x", 300) + ": too long", whole},
 		{"warning: the hook could not run: no such file", whole},
 		{"hint: something", whole},
 	} {
-		s := &Snapshot{Top: top, tracked: map[string]bool{"locked/f": true, "open/f": true}}
+		s := observing(t, top, "")
+		s.indexed = map[string]bool{"locked/f": true, "locked/g": true, "open/f": true}
 		s.account(c.line + "\r\n")
 		want := []string{c.unknown}
 		if c.unknown == none {
@@ -382,11 +385,85 @@ func TestEachLineGitWritesNamesWhatItCouldNotRead(t *testing.T) {
 			t.Errorf("%q: unknown %q, want %q", c.line, got, want)
 		}
 	}
-	// A place that holds the directory observed stands for all of it.
-	s := &Snapshot{Top: top, prefix: "locked/in/"}
-	s.account("warning: could not open directory 'locked/': Permission denied")
-	if got := slices.Sorted(maps.Keys(s.Unknown)); !slices.Equal(got, []string{"locked/in/"}) {
-		t.Errorf("unknown %q, want the directory observed", got)
+}
+
+// observing returns a snapshot of the tree at top that observes prefix, as
+// take starts one.
+func observing(t *testing.T, top, prefix string) *Snapshot {
+	t.Helper()
+	s := &Snapshot{Top: top, prefix: prefix}
+	in, err := s.under(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.in = in
+	return s
+}
+
+// Git is asked once about the whole tree, and each place it could not read
+// is sorted by the directory observed, as the file system says: one under
+// it is a place of its own, one that holds it stands for all of it, and one
+// elsewhere is none of its concern, however Git spells them.
+func TestWhatGitCouldNotReadIsSortedByTheDirectoryObserved(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	_, err := os.Lstat(filepath.Join(t.TempDir(), "..", strings.ToUpper(filepath.Base(t.TempDir()))))
+	folds := err == nil
+	for _, c := range []struct {
+		name, observed string
+		tracked        []string // added under the names the index keeps
+		locked         []string
+		want           []string
+		folding        bool
+	}{
+		// Git ignores the places locked, so it names only the files it
+		// could not examine there.
+		{"elsewhere", "sub/", []string{"far/locked/a"}, []string{"far/locked"}, nil, false},
+		{"under it", "sub/", []string{"sub/locked/a"}, []string{"sub/locked"}, []string{"sub/locked/a"}, false},
+		{"under it and elsewhere", "sub/", []string{"sub/locked/a", "far/locked/a"}, []string{"sub/locked", "far/locked"}, []string{"sub/locked/a"}, false},
+		{"holding it", "sub/in/", []string{"sub/in/a"}, []string{"sub"}, []string{"sub/in/"}, false},
+		// The index spells the directory otherwise than the corpus, and
+		// Git names the file in the index's spelling.
+		{"spelled otherwise", "module/", []string{"MODULE/locked/a"}, []string{"module/locked"}, []string{"MODULE/locked/a"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if c.folding && !folds {
+				t.Skip("the file system tells case apart")
+			}
+			top := repo(t)
+			put(t, filepath.Join(top, ".gitignore"), "locked/\n")
+			put(t, filepath.Join(top, filepath.FromSlash(c.observed), "keep"), "k\n")
+			for _, f := range c.tracked {
+				full := filepath.Join(top, filepath.FromSlash(strings.ToLower(f)))
+				put(t, full, "a\n")
+				blob, err := exec.Command("git", "-C", top, "hash-object", "-w", full).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				run(t, top, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(string(blob))+","+f)
+			}
+			run(t, top, "add", ".gitignore", filepath.FromSlash(c.observed+"keep"))
+			run(t, top, "commit", "-qm", "files")
+			for _, d := range c.locked {
+				d := filepath.Join(top, filepath.FromSlash(d))
+				mode := os.FileMode(0)
+				if d == filepath.Join(top, "sub") {
+					mode = 0o311 // its way stays open, its listing not
+				}
+				os.Chmod(d, mode)
+				t.Cleanup(func() { os.Chmod(d, 0o755) })
+			}
+			s, err := take(top, c.observed, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(maps.Keys(s.Unknown)); !slices.Equal(got, c.want) {
+				t.Errorf("unknown %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 

@@ -61,7 +61,7 @@ const maxFilesNamed = 3
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) corpusChanges {
 	g := corpusChanges{root: root, inv: h.invocationFor(root), complete: true}
 	c := h.corpus(root)
-	s.Loaded(root, c.Diagnostics)
+	s.Loaded(c)
 	byID := map[string]*unreadChange{}
 	beyond := map[string]pendingDecision{}
 	hashes := map[string]string{} // many files share decisions

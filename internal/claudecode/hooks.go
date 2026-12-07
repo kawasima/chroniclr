@@ -287,7 +287,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget, *notice) bool) *o
 		stop := false
 		for _, p := range keyed(s, places) {
 			t := h.target(p)
-			s.Loaded(t.corpus.Root, t.corpus.Diagnostics)
+			s.Loaded(t.corpus)
 			s.Work.Meet(t.corpus.Root)
 			switch {
 			case len(t.rels) > 0:
@@ -391,7 +391,7 @@ func (h *handler) sessionStart() *output {
 		c := h.corpus(root)
 		// What is told is told to the context of the agent that starts.
 		ctx := h.ctx(s)
-		s.Loaded(c.Root, c.Diagnostics)
+		s.Loaded(c)
 		inv := h.invocationFor(root)
 		current := 0
 		var repoWide []pendingDecision
@@ -672,7 +672,7 @@ func (h *handler) afterRead(s *session.State, t fileTarget, n *notice) bool {
 // problems. hint goes with the list of decisions. It reports whether it
 // listed a decision.
 func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget, hint string) bool {
-	s.Loaded(t.corpus.Root, t.corpus.Diagnostics)
+	s.Loaded(t.corpus)
 	s.Work.Meet(t.corpus.Root)
 	shown := tellCovering(n, c, t, hint)
 	appendProblems(n, c, t.corpus, t.inv)
