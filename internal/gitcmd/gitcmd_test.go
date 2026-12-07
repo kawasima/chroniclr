@@ -21,7 +21,7 @@ func TestEnvironKeepsNoGitVariableButWhereGitIsInstalled(t *testing.T) {
 	want := []string{
 		"HOME=/h", "PATH=/p", "GITHUB_TOKEN=t",
 		"GIT_EXEC_PATH=/x", "GIT_CONFIG_GLOBAL=/g", "GIT_CONFIG_NOSYSTEM=1",
-		"GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_TRACE2=0", "GIT_TRACE2_PERF=0", "GIT_TRACE2_EVENT=0", "GIT_ADVICE=0",
+		"GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "GIT_TRACE2=0", "GIT_TRACE2_PERF=0", "GIT_TRACE2_EVENT=0", "GIT_ADVICE=0", "LC_ALL=C",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)

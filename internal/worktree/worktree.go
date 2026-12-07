@@ -112,6 +112,8 @@ type Snapshot struct {
 	// headed holds every name HEAD may hold: those in the index and those
 	// staged to be removed from it.
 	headed map[string]bool
+	// prefix is the directory observed. It is not kept.
+	prefix string
 }
 
 // Incomplete is the error of an observation that could not read part of
@@ -152,7 +154,8 @@ func (s *Snapshot) holes() map[string]string {
 }
 
 // hide records that what is at rel, or under it with a trailing slash,
-// could not be read, for why, unless it is in a place already recorded.
+// could not be read, for why, unless it is in a place already recorded:
+// Unknown holds no place inside another.
 func (s *Snapshot) hide(rel string, why error) {
 	if s.unknown(rel) {
 		return
@@ -162,6 +165,12 @@ func (s *Snapshot) hide(rel string, why error) {
 	}
 	if s.Unknown == nil {
 		s.Unknown = map[string]string{}
+	}
+	// The places it holds are no longer places of their own.
+	for hole := range s.Unknown {
+		if s.within(rel, hole) {
+			delete(s.Unknown, hole)
+		}
 	}
 	s.Unknown[rel] = why.Error()
 }
@@ -575,53 +584,42 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // directory, which may hold a repository, files, or nothing.
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}}
+	// Where the directory above top holds the separator of a list of paths,
+	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
+	// which top it found.
+	if strings.ContainsRune(filepath.Dir(top), os.PathListSeparator) {
+		cdup, err := git(top, "rev-parse", "--show-cdup")
+		if err != nil {
+			return nil, err
+		}
+		if c := strings.TrimSpace(string(cdup)); c != "" {
+			return nil, fmt.Errorf("git takes %s for part of the repository at %s", top, c)
+		}
+	}
 	within, err := s.under(prefix)
 	if err != nil {
 		return nil, err
 	}
-	out, warning, err := gitWarned(top, nil, nil, "status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none")
+	s.prefix = prefix
+	out, warning, err := gitWarned(top, nil, nil, status("--branch")...)
 	if err != nil {
 		return nil, err
 	}
-	// Git lists what it could read and says on stderr what it could not,
-	// such as a directory it may not open, in words of no fixed form. Git
-	// is asked about the whole tree, so what it could not read may be
-	// outside the directory observed, or on the way to it, which hides
-	// what is below: Git is asked again about the directory alone, which
-	// it reaches by its path, reading what it needs above it, and what it
-	// finds is added. Where in the directory Git could not read, when it
-	// says it could not, is then found on the file system (unreadable), and
-	// is the whole directory when nothing there, nor in a repository
-	// nested there, explains what Git said, or when Git could not read a
-	// file of rules it reads from outside the tree (rulesUnread), which
-	// changes what it lists anywhere. Git's
-	// words have no fixed form, and a submodule's are relative to it, so
-	// they are not read. A file Git cannot read it takes for one that
-	// differs from the index, and says nothing: its metadata tells whether
-	// it changed.
+	// Git lists what it could read and names on stderr each place it could
+	// not (account). Git is asked about the whole tree, so what it could
+	// not read may be outside the directory observed, or on the way to it,
+	// which hides what is below: Git is asked again about the directory
+	// alone, which it reaches by its path, reading what it needs above it,
+	// and what it finds is added, with what it says it could not read then.
+	// A file Git cannot read it takes for one that differs from the index,
+	// and says nothing: its metadata tells whether it changed.
 	if warning != "" && prefix != "" {
-		more, again, err := gitWarned(top, nil, nil, "status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none", "--", prefix)
+		more, again, err := gitWarned(top, nil, nil, status("--", prefix)...)
 		if err != nil {
 			return nil, err
 		}
 		out = append(append(out, 0), more...)
 		warning = again
-	}
-	if warning != "" {
-		// Git does not read a directory it ignores, so nothing there is
-		// a place it could not read. Git failing to list them leaves none
-		// to skip, which only walks more.
-		listed, _ := git(top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
-		ignored := map[string][]string{}
-		for _, rel := range strings.Split(string(listed), "\x00") {
-			if dir, ok := strings.CutSuffix(rel, "/"); ok {
-				ignored[fold(dir)] = append(ignored[fold(dir)], dir)
-			}
-		}
-		s.unreadable(prefix, ignored)
-		if err := rulesUnread(top, prefix); err != nil {
-			s.hide(prefix, err)
-		}
 	}
 	// unseen holds the paths to look at, true for those Git names nothing
 	// under, which are submodules: what is in a submodule's directory is not
@@ -708,122 +706,93 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	for rel, gitlinked := range unseen {
 		s.look(rel, prev, gitlinked)
 	}
-	// What Git said it could not read, when no place found here or in a
-	// nested repository, whose Git speaks through this one's, explains
-	// it, may be anywhere in the directory.
-	if warning != "" && len(s.holes()) == 0 {
-		s.hide(prefix, errors.New("git status: "+warning))
-	}
+	s.account(warning)
 	return s, nil
 }
 
-// ignores reports whether rel, a directory of the tree as it stores it, is
-// one Git ignores: one of ignored, as Git spells them by their fold, that
-// the file system says is the same directory. One it misses is walked.
-func (s *Snapshot) ignores(ignored map[string][]string, rel string) bool {
-	for _, g := range ignored[fold(rel)] {
-		if g == rel {
-			return true
-		}
-		a, err1 := s.stat(g)
-		b, err2 := s.stat(rel)
-		if err1 == nil && err2 == nil && os.SameFile(a, b) {
-			return true
-		}
-	}
-	return false
+// status returns the arguments of a status of the whole tree, with more.
+// Git reads every directory and every file of rules it needs, keeping no
+// cache of what it found before (core.untrackedCache, core.fsmonitor), so
+// that what it could not read it says it could not (account). It does not
+// go into a submodule: each nested repository is observed by a snapshot of
+// its own, whose Git speaks of it alone, relative to its own top.
+func status(more ...string) []string {
+	return append([]string{"-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false",
+		"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"}, more...)
 }
 
-// rulesUnread returns why a file of rules that Git reads for prefix, a
-// directory of the tree at top, from outside it, of what to ignore or of
-// attributes, cannot be read, or nil: one in a directory above prefix,
-// in the repository's own directory, or one the settings name or Git
-// looks for by default in the user's configuration. Those in prefix are
-// the walk's (unreadable).
-func rulesUnread(top, prefix string) error {
-	out, err := git(top, "rev-parse", "--git-path", "info/exclude", "--git-path", "info/attributes")
-	if err != nil {
-		return err
-	}
-	files := strings.Split(strings.TrimSpace(string(out)), "\n")
-	for dir := path.Dir(strings.TrimSuffix(prefix, "/")); prefix != ""; dir = path.Dir(dir) {
-		files = append(files, path.Join(dir, ".gitignore"), path.Join(dir, ".gitattributes"))
-		if dir == "." {
-			break
-		}
-	}
-	byDefault := map[string]string{"core.excludesfile": "ignore", "core.attributesfile": "attributes"}
-	// Git exits with 1 when neither is set.
-	set, _ := git(top, "config", "--path", "--get-regexp", `^core\.(excludesfile|attributesfile)$`)
-	for _, line := range strings.Split(strings.TrimSpace(string(set)), "\n") {
-		if key, value, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
-			delete(byDefault, key)
-			files = append(files, value)
-		}
-	}
-	config := os.Getenv("XDG_CONFIG_HOME")
-	if home, err := os.UserHomeDir(); config == "" && err == nil {
-		config = filepath.Join(home, ".config")
-	}
-	for _, name := range byDefault {
-		if config != "" {
-			files = append(files, filepath.Join(config, "git", name))
-		}
-	}
-	for _, f := range files {
-		if f = strings.TrimSpace(f); f == "" {
+// account records in Unknown the places Git said, in said, it could not
+// read; one that holds the directory observed makes all of it unknown. Git
+// is asked about the directory observed (take), so it names no place
+// elsewhere. Git names each place on a line of its own, relative to the
+// top, in one of a few forms (unread); a line of another form, or naming a
+// place the file system does not show as one that cannot be read, may
+// concern any part of the directory, which is then not known at all.
+func (s *Snapshot) account(said string) {
+	for _, line := range strings.Split(said, "\n") {
+		if line = strings.TrimSuffix(line, "\r"); line == "" {
 			continue
 		}
-		if !filepath.IsAbs(f) {
-			f = filepath.Join(top, f)
+		if s.refused(line) {
+			continue
 		}
-		r, err := os.Open(f)
-		if err == nil {
-			r.Close()
-		} else if !absent(err) {
-			return err
+		if place, ok := s.unread(line); ok && !s.within(place, s.prefix) {
+			s.hide(place, errors.New(line))
+		} else {
+			s.hide(s.prefix, errors.New(line))
 		}
 	}
-	return nil
 }
 
-// unreadable records in Unknown every directory at or under dir, a path
-// of the tree with a trailing slash or "" for the top, of which Git cannot
-// read all it needs: one it cannot list or look into, or whose rules of
-// what to ignore or attributes it cannot read. A repository nested there
-// is its own to read, and a directory Git ignores, among ignored, is not
-// read.
-func (s *Snapshot) unreadable(dir string, ignored map[string][]string) {
-	full := filepath.Join(s.Top, filepath.FromSlash(dir))
-	entries, err := os.ReadDir(full)
-	if err == nil && len(entries) > 0 {
-		// Listing a directory takes reading it, and examining what is in
-		// it looking into it.
-		_, err = os.Lstat(filepath.Join(full, entries[0].Name()))
-	}
-	for _, e := range entries {
-		switch {
-		case err != nil:
-		case e.Name() == ".git" && dir != "":
-			return
-		case e.Name() == ".gitignore" || e.Name() == ".gitattributes":
-			var f *os.File
-			if f, err = os.Open(filepath.Join(full, e.Name())); err == nil {
-				f.Close()
-			}
+// unread returns the place a line Git wrote on stderr says it could not
+// read, and whether the line is one of the forms that name one and the
+// file system confirms it: a directory it could not open below the top, or
+// a file of the index it could not examine. A file of rules it could
+// not read names no place: which files Git's rules hold for is Git's to
+// know, so the line stays one of another form. A name may hold "': " or
+// ": ", so the path ends at the last one.
+func (s *Snapshot) unread(line string) (string, bool) {
+	const opened = "warning: could not open directory '"
+	cannot := func(err error) bool { return err != nil && !absent(err) }
+	if dir, ok := strings.CutPrefix(line, opened); ok {
+		end := strings.LastIndex(dir, "': ")
+		if end < 0 {
+			return "", false
 		}
-	}
-	if err != nil {
-		if !absent(err) {
-			s.hide(dir, err)
+		// The top is the whole tree, no place in it.
+		if dir = dir[:end]; path.Clean(dir) == "." {
+			return "", false
 		}
-		return
-	}
-	for _, e := range entries {
-		if e.IsDir() && e.Name() != ".git" && !s.ignores(ignored, dir+e.Name()) {
-			s.unreadable(dir+e.Name()+"/", ignored)
+		fi, err := s.stat(strings.TrimSuffix(dir, "/"))
+		if err != nil || !fi.IsDir() || !strings.HasSuffix(dir, "/") {
+			return "", false
 		}
+		_, err = os.ReadDir(filepath.Join(s.Top, filepath.FromSlash(dir)))
+		return dir, cannot(err)
 	}
+	end := strings.LastIndex(line, ": ")
+	if end < 0 || !s.tracked[line[:end]] {
+		return "", false
+	}
+	_, err := s.stat(line[:end])
+	return line[:end], cannot(err)
+}
+
+// refused reports whether line is Git saying it does not read a file of
+// rules in the tree that is a symbolic link, which it never follows: it
+// reads every time what it reads, and nothing there is unread.
+func (s *Snapshot) refused(line string) bool {
+	const accessed, loop = "warning: unable to access '", "': Too many levels of symbolic links"
+	file, named := strings.CutPrefix(line, accessed)
+	file, looped := strings.CutSuffix(file, loop)
+	if !named || !looped {
+		return false
+	}
+	if base := path.Base(file); base != ".gitignore" && base != ".gitattributes" {
+		return false
+	}
+	fi, err := s.stat(file)
+	return err == nil && fi.Mode()&os.ModeSymlink != 0
 }
 
 // look records what rel holds, from the file system alone, in place of
@@ -1175,9 +1144,11 @@ func fold(name string) string {
 // files never compared (core.fsmonitor, core.untrackedCache, index.sparse).
 // The settings that say what a file holds, such as core.fileMode,
 // core.symlinks, line endings and filters, stay the repository's: they are
-// what Git compares by.
+// what Git compares by. Whether Git warns of line endings it would change
+// (core.safecrlf) changes nothing compared, and a warning is a place Git
+// could not read (account).
 var ownIndex = []string{"-c", "core.ignoreStat=false", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
-	"-c", "core.untrackedCache=false", "-c", "index.sparse=false"}
+	"-c", "core.untrackedCache=false", "-c", "index.sparse=false", "-c", "core.safecrlf=false"}
 
 // differFrom returns those of rels, relative to Top, whose file in the
 // working tree differs from what the commit from holds, as Git compares
@@ -1258,10 +1229,12 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), update...); err != nil {
 		return nil, err
 	}
-	diff, err := gitWith(s.Top, []string{index}, nil, append(slices.Clone(ownIndex), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")...)
+	diff, said, err := gitWarned(s.Top, []string{index}, nil, append(slices.Clone(ownIndex), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")...)
 	if err != nil {
 		return nil, err
 	}
+	// Git reads the files of rules in the working tree to compare.
+	s.account(said)
 	for _, k := range strings.Split(string(diff), "\x00") {
 		if rels, ok := asked[k]; ok {
 			out = append(out, rels...)
@@ -1414,7 +1387,10 @@ func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte,
 // succeeded.
 func gitWarned(dir string, env []string, stdin io.Reader, args ...string) ([]byte, string, error) {
 	cmd := gitcmd.Command(dir, args...)
-	cmd.Env = append(cmd.Env, env...)
+	// Git finds the repository at dir or nowhere: where dir holds no
+	// repository Git takes for one, such as an empty .git, Git fails rather
+	// than answer of one above, whose paths are not relative to dir.
+	cmd.Env = append(append(cmd.Env, "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir)), env...)
 	cmd.Stdin = stdin
 	var stderr strings.Builder
 	cmd.Stderr = &stderr

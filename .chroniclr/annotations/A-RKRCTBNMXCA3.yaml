@@ -1,0 +1,15 @@
+id: A-RKRCTBNMXCA3
+target:
+  decision: D-VJ8JYKR4R5H9
+  claim: C2
+text: 'This claim was recorded as confirmed, but it is a hypothesis: the review of 6baee91 offered the Kelvin sign as a likely cause of the Windows failure, and it was not reproduced on Windows. What was observed is only that the Windows job failed before the random test was removed and passed after (CI run of 9a0efee).'
+provenance:
+  source: 'review of 9a0efee on PR #21, pasted into session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: summary
+recorded:
+  at: '2026-12-07T13:29:07Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 9a0efee4000b066ce67e1c1ae4d70f6b29ba3e31

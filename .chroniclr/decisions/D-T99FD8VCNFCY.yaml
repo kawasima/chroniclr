@@ -1,0 +1,28 @@
+id: D-T99FD8VCNFCY
+question: Q-67JKAK11RTWD
+statement: Every Git command of Chroniclr is built by gitcmd.Command, which runs it with no Git variable of the environment Chroniclr was started in except those naming where Git and the user's own settings are installed (GIT_EXEC_PATH, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM), and with GIT_OPTIONAL_LOCKS=0, GIT_LITERAL_PATHSPECS=1, the three trace2 targets set to 0, GIT_ADVICE=0 and LC_ALL=C, so that what Git writes on stderr is only what it could not do, in its own words.
+rationale: The observation reads which places Git could not read from Git's own words on stderr, which a translation would change.
+force: precedent
+scope:
+  include:
+  - internal/gitcmd/**
+context: 'The design of D-X4FKHMTKYEPZ''s successor on PR #21 takes the places Git could not read from Git''s messages.'
+claims:
+- id: C1
+  text: Under LC_ALL=C Git's messages are not translated, whatever LANG or LANGUAGE says.
+  kind: fact
+  status: unverified
+  provenance:
+    source: gettext's documented rule that the C locale disables translation
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+reconsiderWhen:
+- text: Git takes paths or pathspecs otherwise under the C locale.
+supersedes:
+- D-RJZ6VX0RJDKK
+recorded:
+  at: '2026-12-07T14:06:57Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 9a0efee4000b066ce67e1c1ae4d70f6b29ba3e31
