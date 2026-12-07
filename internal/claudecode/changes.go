@@ -166,6 +166,17 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 	return done
 }
 
+// A check after a change asks for the explanations of the decisions that
+// bear on what changed and of those whose bearing the agent cannot tell,
+// not of every decision listed: each line shows a decision's statement,
+// which is enough to judge most of them. An edit with the edit tools still
+// requires its reading before it runs (beforeEdit). Nothing records a
+// decision judged not to bear on a change: it stays unread.
+const (
+	ChangeReadingWhich = "for each one that bears on what changed, or that you cannot tell does not,"
+	ChangeReadingLeft  = "A decision named only by its ID cannot be judged from this notice. Leaving one unread because it does not bear on the change does not count as reading it."
+)
+
 // tellChanges lists the decisions of g under heading, followed by how to
 // read them, records what reached context c, and returns how many reached
 // it: g.unread[:k].
@@ -185,7 +196,7 @@ func tellChanges(n *notice, c *session.Context, heading, howToRead string, g cor
 		lines[i] = fmt.Sprintf("%s (changed: %s%s)", u.line(), strings.Join(named, ", "), more)
 	}
 	ds := pendingOf(g.unread)
-	shown, reached := n.list(heading+inCorpus(g.root, g.inv, several)+":", lines, ids(ds), "", "Run "+explainCommand(g.inv, "for each one")+" "+howToRead)
+	shown, reached := n.list(heading+inCorpus(g.root, g.inv, several)+":", lines, ids(ds), "", "Run "+explainCommand(g.inv, ChangeReadingWhich)+" "+howToRead+" "+ChangeReadingLeft)
 	delivered(c, ds, shown, reached)
 	return reached
 }

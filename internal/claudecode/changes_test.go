@@ -271,6 +271,35 @@ func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
 	fire(t, cwd, f)
 }
 
+// Issue #6: a check after a change asks for the reading of the decisions
+// that bear on it or whose bearing the agent cannot tell, and a decision
+// left unread is still unread at the end of the turn; an edit with the
+// edit tools still requires every summary it lists.
+func TestOnlyChecksAfterAChangeAskTheAgentToJudgeWhatBearsOnIt(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	start(t, root)
+	refusal := edit(t, root, "src/ast/Node.java").HookSpecificOutput.PermissionDecisionReason
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	after := shell(t, root, nil, "true", "")
+	end := stop(t, root).Reason
+	for _, c := range []struct {
+		name, out string
+		judged    bool
+	}{
+		{"edit refusal", refusal, false},
+		{"after a shell command", after, true},
+		{"end of turn", end, true},
+	} {
+		if !strings.Contains(c.out, preferredID) {
+			t.Fatalf("%s does not name %s:\n%s", c.name, preferredID, c.out)
+		}
+		if got := strings.Contains(c.out, ChangeReadingWhich) && strings.Contains(c.out, ChangeReadingLeft); got != c.judged {
+			t.Errorf("%s asks the agent to judge what bears on the change: %v, want %v:\n%s", c.name, got, c.judged, c.out)
+		}
+	}
+}
+
 // Review of PR #10, P1-1: a change observed by one agent's command is still
 // checked against the agent that has not read the decision.
 func TestAChangeObservedByAnotherAgentIsStillCheckedForEach(t *testing.T) {
@@ -732,7 +761,7 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	// the agent, and settles only once all of it has.
 	told := map[string]int{}
 	for checks := 0; len(told) < render.MaxRequired; checks++ {
-		out, done := check(250)
+		out, done := check(250 + len(ChangeReadingWhich+ChangeReadingLeft))
 		ids := section(out, "Heading")
 		if checks == render.MaxRequired || len(ids) == 0 || len(done) != 0 {
 			t.Fatalf("no progress, or settled with decisions untold (%v):\n%s", done, out)

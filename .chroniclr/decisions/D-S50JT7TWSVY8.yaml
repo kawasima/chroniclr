@@ -1,0 +1,114 @@
+id: D-S50JT7TWSVY8
+question: Q-8622B5A7KAYN
+statement: A check after a change, after a shell command or at the end of a turn, asks the agent to read the decisions it lists that bear on what changed or whose bearing it cannot tell, a decision named only by its ID among them, and to check the change against them; nothing records a decision judged not to bear on the change, which stays unread. The edit tools' reading before an edit, its bound of eight, scope resolution, receipts and what the session records are unchanged.
+rationale: 'A check comes after the change, so the reading it asks for serves to check the change, and each line already shows the decision''s statement, which is enough to judge most of them. Both dogfooding cases in issue #6 arose in such checks and read summaries that told nothing about the change. Before an edit nothing has changed yet and the reading is a precondition, which the cases give no ground to weaken. Recording a judgment of irrelevance would let it stand for later changes it was not made for.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/changes.go
+  - plugin/skills/chroniclr/SKILL.md
+  - spec/semantics.md
+context: 'The person decided, after reviewing a proposal to replace the edit''s required reading with briefing and the agent''s judgment, to keep the edit''s precondition as it is and change only the checks after a change. They also rejected splitting the reading by force: required and preferred differ in what departing from a decision takes, not in whether its explanation must be read. Issue #6 stays open to collect dogfooding cases.'
+criteria:
+- id: K1
+  text: The reading required before an edit with the edit tools does not change
+  priority: must
+- id: K2
+  text: A check after a change does not ask for summaries that tell nothing about the change
+  priority: high
+- id: K3
+  text: A decision the agent did not read is never counted as read
+  priority: must
+options:
+- id: O1
+  text: Checks after a change ask for the decisions that bear on the change or whose bearing is unknown; the edit's reading stays
+  chosen: true
+- id: O2
+  text: Keep asking for every decision listed
+  chosen: false
+  rejectedBecause: 'Both cases in issue #6 read summaries unrelated to the change.'
+- id: O3
+  text: Replace the edit's required reading with the statement and the agent's judgment
+  chosen: false
+  rejectedBecause: The cases arose after a change and give no ground to weaken the precondition before an edit.
+- id: O4
+  text: Enforce reading only for required decisions and leave preferred ones to judgment
+  chosen: false
+  rejectedBecause: Force says what departing from a decision takes, not whether its explanation bears on a change.
+- id: O5
+  text: Let the agent record that a decision does not bear on a change
+  chosen: false
+  rejectedBecause: A judgment made for one change would stand for later ones.
+arguments:
+- option: O1
+  criterion: K2
+  stance: pro
+  text: 'Of the eight decisions listed after the change in PR #13, one bore on it.'
+  claims:
+  - C1
+- option: O3
+  criterion: K1
+  stance: con
+  text: It removes the reading before an edit.
+  claims:
+  - C3
+- option: O5
+  criterion: K3
+  stance: con
+  text: A recorded judgment would be taken as knowledge of the decision.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: 'After the shell command of PR #13, eight decisions were listed for reading and only D-6QGZ1V538ZYT bore on the change.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: https://github.com/kawasima/chroniclr/issues/6#issuecomment-7457474875
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: A throwaway test file under internal/corpus/ brought up D-XJDEZP3D2RVF at the end of a turn, though the test only read a corpus.
+  kind: fact
+  status: unverified
+  provenance:
+    source: https://github.com/kawasima/chroniclr/issues/6#issuecomment-7457688246
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: 'The person working on issue #6 asked to keep the edit''s reading, D-XQ5RFGRCW410, D-YPX0HXVBKTY8, scope resolution, receipts, the session''s knowledge and the observation of changes, to change only the checks after a change, and not to record a judgment of irrelevance as read.'
+  kind: requirement
+  status: unverified
+  provenance:
+    source: Claude Code session on feature/issue-6 (local, not in Git)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    excerpt: PreToolUseの事前条件と、Bash・Stopの事後確認を区別してください。前者は現行のままとし、後者では、今回の変更に関係する意思決定と、関係するか判断できない意思決定についてのみExplanationを読むように指示してください。
+- id: C4
+  text: Whether agents read the decisions that do bear on a change, when told to judge, is not known.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Record in dogfooding, apart from each other, unneeded reading, important decisions missed by ranking, unneeded refusals and needed reading that was skipped.
+consequences:
+  expected:
+  - Fewer summaries read after a change that do not bear on it.
+  acceptedTradeoffs:
+  - An agent may judge a decision unrelated that bears on the change and leave it unread; the end of the turn still lists it as unread.
+reconsiderWhen:
+- text: Dogfooding shows agents leaving unread decisions that bore on the change.
+  claims:
+  - C4
+- text: Cases of unneeded reading appear before an edit, not only after a change.
+recorded:
+  at: '2026-12-07T21:28:16Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: 184c8ad0a9f0ba0b140f3741f1032dd111cc10bc

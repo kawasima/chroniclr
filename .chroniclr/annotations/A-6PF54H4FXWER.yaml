@@ -1,0 +1,14 @@
+id: A-6PF54H4FXWER
+target:
+  decision: D-XQ5RFGRCW410
+text: 'The two dogfooding cases in issue #6 arose in checks after a change, a shell command and the end of a turn, not before an edit, and the second involved fewer than eight decisions. The person working on issue #6 kept this decision as it is; D-S50JT7TWSVY8 changed only what checks after a change ask to read. The condition in reconsiderWhen is not yet shown for edits; issue #6 stays open to collect cases.'
+provenance:
+  source: https://github.com/kawasima/chroniclr/issues/6
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-07T21:28:20Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: 184c8ad0a9f0ba0b140f3741f1032dd111cc10bc

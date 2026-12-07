@@ -1,0 +1,8 @@
+id: Q-8622B5A7KAYN
+text: What does a check after a change ask the agent to read of the decisions it lists?
+background: 'After a shell command and at the end of a turn, the hooks list the required reading of files observed to change that the agent has not read. Until now the notice asked to run explain for each one listed. Issue #6 collected two dogfooding cases where most of what was read did not bear on the change.'
+recorded:
+  at: '2026-12-07T21:27:37Z'
+  by: agent:claude-code
+  session: 7ea782e7-bd67-4342-8161-f76e1837a171
+  baseCommit: 184c8ad0a9f0ba0b140f3741f1032dd111cc10bc
