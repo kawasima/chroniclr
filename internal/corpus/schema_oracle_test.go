@@ -198,9 +198,15 @@ func TestRecordsAreCheckedAsJSONSchemaSays(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := rand.New(rand.NewPCG(5, 6))
+	// Enough mutations to meet every rule; CHRONICLR_LONG, which CI sets,
+	// makes ten times as many.
+	n := 300
+	if os.Getenv("CHRONICLR_LONG") != "" {
+		n *= 10
+	}
 	valid, invalid := 0, 0
 	for k, vs := range seeds(t) {
-		for i := range 3000 {
+		for i := range n {
 			v := clone(vs[i%len(vs)])
 			for range 1 + r.IntN(3) {
 				v = mutate(r, v)
@@ -217,7 +223,7 @@ func TestRecordsAreCheckedAsJSONSchemaSays(t *testing.T) {
 			}
 		}
 	}
-	if valid < 1000 || invalid < 1000 {
+	if valid < n/3 || invalid < n/3 {
 		t.Fatalf("too few of one: %d valid, %d invalid", valid, invalid)
 	}
 }

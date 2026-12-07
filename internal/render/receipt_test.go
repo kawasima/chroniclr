@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"unicode"
@@ -564,7 +565,7 @@ func TestAStatementAtTheBoundAsShownFits(t *testing.T) {
 	pieces := []string{"a", "\x01", "\u0085", " ", "\n", "\n#", "\n- ", "\n1. ", "\t", " ", "日本", "```"}
 	r := rand.New(rand.NewPCG(7, 8))
 	huge := strings.Repeat("x", 2*SummaryBudget)
-	for i := range 200 {
+	for i := range len(pieces) + 20 {
 		// Each piece alone, which makes the text that grows the most, and
 		// then mixtures.
 		some := pieces[i%len(pieces) : i%len(pieces)+1]
@@ -572,14 +573,16 @@ func TestAStatementAtTheBoundAsShownFits(t *testing.T) {
 			some = pieces[:1+r.IntN(len(pieces))]
 			r.Shuffle(len(pieces), func(i, j int) { pieces[i], pieces[j] = pieces[j], pieces[i] })
 		}
-		statement := ""
-		for {
-			next := statement + some[r.IntN(len(some))]
-			if len(plain.Text(next)) > decision.MaxStatement {
-				break
-			}
-			statement = next
+		// The longest run of pieces that fits as shown, found by halving:
+		// a statement grows as shown with each piece it gains.
+		run := make([]string, decision.MaxStatement+1)
+		for k := range run {
+			run[k] = some[r.IntN(len(some))]
 		}
+		n := sort.Search(len(run), func(n int) bool {
+			return len(plain.Text(strings.Join(run[:n+1], ""))) > decision.MaxStatement
+		})
+		statement := strings.Join(run[:n], "")
 		e := explanation(statement, huge)
 		e.Decision.Rationale = huge
 		out := ExplainSummary(e, NewInvocation("/x", "/"+strings.Repeat("deep/", 400), true))

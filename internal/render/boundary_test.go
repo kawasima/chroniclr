@@ -2,6 +2,7 @@ package render
 
 import (
 	"math/rand/v2"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -99,8 +100,13 @@ func shapeOf(s string, seen map[string]string) string {
 func TestRecordTextIsOnlyText(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewPCG(3, 4))
+	// CHRONICLR_LONG, which CI sets, makes ten times as many.
+	n := 60
+	if os.Getenv("CHRONICLR_LONG") != "" {
+		n *= 10
+	}
 	whole := 0
-	for range 300 {
+	for range n {
 		nasty, shaped := pair[query.Explanation](r)
 		// Both show the decisions now in effect instead, whatever their IDs.
 		nasty.Status.SupersededBy, shaped.Status.SupersededBy = nil, nil
@@ -127,7 +133,7 @@ func TestRecordTextIsOnlyText(t *testing.T) {
 		}
 		sameShape(t, "challenge", page(cn), page(cs))
 	}
-	if whole < 30 {
+	if whole < n/10 {
 		t.Fatalf("only %d summaries showed everything", whole)
 	}
 }

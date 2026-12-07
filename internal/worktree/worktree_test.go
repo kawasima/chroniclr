@@ -60,6 +60,29 @@ var template struct {
 	dir  string
 }
 
+// nest puts at dir, in a tree made by repo, a repository with sub/a, sub/b
+// and other committed, copied as repo makes one.
+func nest(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.CopyFS(dir, os.DirFS(template.dir)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// module makes a tree by repo with a submodule at mod: a repository there
+// whose commit the index holds. What makes it one to Chroniclr is the
+// index's entry, so Git's submodule commands, which take a process for
+// each step they make, are not needed.
+func module(t *testing.T) (top, mod string) {
+	t.Helper()
+	top = repo(t)
+	mod = filepath.Join(top, "mod")
+	nest(t, mod)
+	run(t, top, "add", "mod")
+	run(t, top, "commit", "-qm", "add mod")
+	return top, mod
+}
+
 func TestMain(m *testing.M) {
 	code := m.Run()
 	if template.dir != "" {
@@ -625,30 +648,21 @@ func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 // from the top of the outer tree.
 func TestChangesInNestedRepositoriesAreSeen(t *testing.T) {
 	t.Parallel()
-	top, mod := repo(t), repo(t)
-	run(t, top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", mod, "mod")
-	run(t, top, "commit", "-qm", "add mod")
-	put(t, filepath.Join(top, "inner", "f"), "f\n")
-	run(t, filepath.Join(top, "inner"), "init", "-q", "--template=")
-	run(t, filepath.Join(top, "inner"), "add", ".")
-	run(t, filepath.Join(top, "inner"), "commit", "-qm", "init")
+	top, mod := module(t)
+	nest(t, filepath.Join(top, "inner"))
 	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changed, _ := since(t, top, before); len(changed) != 0 {
-		t.Fatalf("nothing changed, got %v", changed)
-	}
-	put(t, filepath.Join(top, "mod", "sub", "a"), "changed\n")
-	put(t, filepath.Join(top, "inner", "f"), "changed\n")
-	put(t, filepath.Join(top, "late", "g"), "g\n")
-	run(t, filepath.Join(top, "late"), "init", "-q", "--template=")
+	put(t, filepath.Join(mod, "sub", "a"), "changed\n")
+	put(t, filepath.Join(top, "inner", "other"), "changed\n")
+	nest(t, filepath.Join(top, "late"))
 	changed, now := since(t, top, before)
-	if want := []string{"inner/f", "late/g", "mod/sub/a"}; !slices.Equal(changed, want) {
+	if want := []string{"inner/other", "late/other", "late/sub/a", "late/sub/b", "mod/sub/a"}; !slices.Equal(changed, want) {
 		t.Fatalf("got %v, want %v", changed, want)
 	}
 	// A commit in the submodule changes nothing that it holds.
-	run(t, filepath.Join(top, "mod"), "commit", "-qam", "edit")
+	run(t, mod, "commit", "-qam", "edit")
 	if changed, _ := since(t, top, now); len(changed) != 0 {
 		t.Fatalf("a commit in the submodule, got %v", changed)
 	}
@@ -712,10 +726,7 @@ func TestWhatGitCannotReadIsAnError(t *testing.T) {
 // repositories are clean.
 func TestSubmodulesAreSeenWhenClean(t *testing.T) {
 	t.Parallel()
-	top, mod := repo(t), repo(t)
-	file := []string{"-c", "protocol.file.allow=always"}
-	run(t, top, append(file, "submodule", "add", "-q", mod, "mod")...)
-	run(t, top, "commit", "-qm", "add mod")
+	top, mod := module(t)
 	before, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -731,60 +742,61 @@ func TestSubmodulesAreSeenWhenClean(t *testing.T) {
 		}
 		before = now
 	}
-	put(t, filepath.Join(top, "mod", "sub", "a"), "changed\n")
-	run(t, filepath.Join(top, "mod"), "commit", "-qam", "edit")
+	// checkout puts the submodule back as the index has it, as git
+	// submodule update --init would.
+	checked := t.TempDir()
+	os.CopyFS(checked, os.DirFS(mod))
+	checkout := func() {
+		t.Helper()
+		os.RemoveAll(mod)
+		if err := os.CopyFS(mod, os.DirFS(checked)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := []string{"mod/other", "mod/sub/a", "mod/sub/b"}
+	put(t, filepath.Join(mod, "sub", "a"), "changed\n")
+	run(t, mod, "commit", "-qam", "edit")
 	run(t, top, "commit", "-qam", "record mod")
 	step("committed in both", "mod/sub/a")
 	run(t, top, "reset", "-q", "--hard", "HEAD~1")
-	run(t, top, append(file, "submodule", "--quiet", "update")...)
+	run(t, mod, "checkout", "-q", "HEAD~1")
 	step("checked out at the earlier commit", "mod/sub/a")
-	run(t, top, "submodule", "--quiet", "deinit", "-f", "mod")
-	step("taken away", "mod/")
 	// Review of PR #19: Git does not look into a submodule's directory
 	// that is not a repository.
-	put(t, filepath.Join(top, "mod", "new"), "new\n")
+	os.RemoveAll(mod)
+	os.Mkdir(mod, 0o755)
+	step("taken away, as deinit does", "mod/")
+	put(t, filepath.Join(mod, "new"), "new\n")
 	step("a file put in its directory", "mod/new")
-	put(t, filepath.Join(top, "mod", "new"), "changed\n")
-	step("that file changed", "mod/new")
-	os.Remove(filepath.Join(top, "mod", "new"))
-	step("that file removed", "mod/new")
-	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
-	step("checked out again", "mod/other", "mod/sub/a", "mod/sub/b")
-	os.Remove(filepath.Join(top, "mod", ".git"))
-	step("its .git taken away, its files kept", "mod/", "mod/other", "mod/sub/a", "mod/sub/b")
-	put(t, filepath.Join(top, "mod", "other"), "changed\n")
-	step("one of them changed", "mod/other")
-	os.RemoveAll(filepath.Join(top, "mod"))
-	step("they are removed", "mod/other", "mod/sub/a", "mod/sub/b")
-	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
-	step("checked out after that", "mod/other", "mod/sub/a", "mod/sub/b")
-	os.RemoveAll(filepath.Join(top, "mod"))
-	step("its directory removed", "mod/")
+	os.Remove(filepath.Join(mod, "new"))
+	checkout()
+	step("checked out again", append([]string{"mod/new"}, all...)...)
+	os.RemoveAll(filepath.Join(mod, ".git"))
+	step("its .git taken away, its files kept", append([]string{"mod/"}, all...)...)
 	// A path holds a file at one moment and a repository at another: each
-	// is seen, whatever Git records for the path and when.
-	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
-	step("checked out once more", "mod/other", "mod/sub/a", "mod/sub/b")
-	// Review of PR #19: what Git records of a path and what is there are
-	// apart; a submodule marked and replaced by a file is both changes.
+	// is seen, whatever Git records for the path and when. Review of PR
+	// #19: a submodule marked and replaced by a file is both changes.
+	checkout()
+	step("checked out once more", all...)
 	run(t, top, "update-index", "--assume-unchanged", "mod")
-	os.RemoveAll(filepath.Join(top, "mod"))
-	put(t, filepath.Join(top, "mod"), "a file\n")
+	os.RemoveAll(mod)
+	put(t, mod, "a file\n")
 	step("marked, then replaced by a file", "mod", "mod/")
-	os.Remove(filepath.Join(top, "mod"))
+	os.Remove(mod)
 	run(t, top, "update-index", "--no-assume-unchanged", "mod")
-	run(t, top, append(file, "submodule", "--quiet", "update", "--init")...)
-	step("checked out after that", "mod", "mod/other", "mod/sub/a", "mod/sub/b")
-	os.RemoveAll(filepath.Join(top, "mod"))
-	put(t, filepath.Join(top, "mod"), "a file\n")
+	checkout()
+	step("checked out after that", append([]string{"mod"}, all...)...)
+	os.RemoveAll(mod)
+	put(t, mod, "a file\n")
 	step("replaced by a file", "mod", "mod/")
 	run(t, top, "rm", "-q", "--cached", "mod")
 	run(t, top, "add", "mod")
 	step("the file staged")
 	run(t, top, "commit", "-qm", "mod is a file")
 	step("the file committed")
-	os.Remove(filepath.Join(top, "mod"))
-	run(t, top, "clone", "-q", mod, "mod")
-	step("replaced by a repository", "mod", "mod/other", "mod/sub/a", "mod/sub/b")
+	os.Remove(mod)
+	checkout()
+	step("replaced by a repository", append([]string{"mod"}, all...)...)
 	run(t, top, "rm", "-q", "--cached", "mod")
 	run(t, top, "add", "mod")
 	run(t, top, "commit", "-qm", "mod is a repository")

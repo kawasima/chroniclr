@@ -21,6 +21,8 @@ jobs:
       CHRONICLR_MODEL_RUNS: 6x30
       # Each file system tells a path that is not there its own way.
       CHRONICLR_WORKTREE_RUNS: 20x10
+      # Ten times as many cases in the other random tests.
+      CHRONICLR_LONG: 1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

@@ -3,6 +3,7 @@ package corpus
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -56,7 +57,12 @@ func TestEveryRecordReadsBackAsWritten(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewPCG(1, 2))
 	kinds := []Record{&decision.Decision{}, &decision.Question{}, &decision.Annotation{}, &decision.Withdrawal{}, &decision.Reframing{}}
-	for i := range 2000 {
+	// CHRONICLR_LONG, which CI sets, makes ten times as many.
+	n := 200
+	if os.Getenv("CHRONICLR_LONG") != "" {
+		n *= 10
+	}
+	for i := range n {
 		rec := reflect.New(reflect.TypeOf(kinds[i%len(kinds)]).Elem())
 		fill(r, rec)
 		data, err := EncodeYAML(rec.Interface())
