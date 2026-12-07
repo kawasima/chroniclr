@@ -2,6 +2,8 @@ package claudecode
 
 import (
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -111,5 +113,74 @@ func TestACheckTellsADecisionAgainForEachChangeItCovers(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Review of PR #22, second round: a decision never told comes before one
+// told for an earlier change, whatever their force and IDs, so a list cut
+// short goes on to what it left out even while the file keeps changing:
+// each check delivers at least its first line, and what it delivered then
+// waits behind everything else (unreadChange.before).
+func TestADecisionNeverToldGoesBeforeOneToldAgain(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	ids := binding(t, root, 3)
+	e, err := query.Explain(corpus.Load(root), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hot = "src/hot/A.java"
+	h := &handler{input: &Input{Cwd: root}}
+	for _, who := range []string{"", session.EndOfTurn} {
+		t.Run(who, func(t *testing.T) {
+			tree := &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{hot: 1}}
+			s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{root: tree}}}
+			s.Context.Decisions = map[string]session.Seen{}
+			s.Work.TellOf(root, who, ids[0], e.ContentHash(), []string{hot})
+			tree.Seq++
+			tree.Changed[hot] = tree.Seq
+			aud := audience{told: who, ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}
+			n := &notice{limit: HookBudget}
+			h.checkChanges(s, n, map[string]bool{root: true}, aud)
+			var got []string
+			for _, m := range listedLine.FindAllStringSubmatch(n.String(), -1) {
+				got = append(got, m[1])
+			}
+			if !slices.Equal(got, []string{ids[1], ids[2], ids[0]}) {
+				t.Fatalf("listed %v, want the decisions never told first", got)
+			}
+		})
+	}
+}
+
+// Review of PR #22, second round: a corpus whose list starts with what
+// waited longer goes first, so that a corpus whose decisions come back
+// with each change does not take the room of another's never told.
+func TestACorpusNeverToldGoesBeforeOneToldAgain(t *testing.T) {
+	t.Parallel()
+	busy, quiet := fixture(t), fixture(t)
+	if quiet < busy {
+		busy, quiet = quiet, busy // busy comes first by path
+	}
+	binding(t, busy, 1)
+	const hot, node = "src/hot/A.java", "src/ast/Node.java"
+	tree := &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{hot: 1}}
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{busy: tree}}}
+	s.Context.Decisions = map[string]session.Seen{}
+	h := &handler{input: &Input{Cwd: busy}}
+	aud := audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}
+	check := func() string {
+		n := &notice{limit: HookBudget}
+		h.checkChanges(s, n, map[string]bool{busy: true, quiet: true}, aud)
+		return n.String()
+	}
+	check()
+	s.Work.Trees[quiet] = &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{node: 1}}
+	tree.Seq++
+	tree.Changed[hot] = tree.Seq
+	out := check()
+	q, b := strings.Index(out, render.PathWord(quiet)+")"), strings.Index(out, render.PathWord(busy)+")")
+	if q < 0 || b < 0 || q > b {
+		t.Fatalf("the corpus never told is not first:\n%s", out)
 	}
 }

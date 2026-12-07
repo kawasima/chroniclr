@@ -33,8 +33,30 @@ type unreadChange struct {
 	pendingDecision
 	files, rels []string
 	// required is whether an edit of one of the files would require its
-	// reading (requiredReading); those come first.
+	// reading (requiredReading).
 	required bool
+	// last is the number of the oldest change among the files that the
+	// agent was last told of for this decision, 0 when one of them was
+	// never told (session.Work.ToldAt). What waited longest comes first.
+	last uint64
+}
+
+// before orders what a check lists: what waited longest since the agent
+// was last told of it first, then the reading an edit would require, then
+// strongest force first, then by ID. A list cut short goes on from there
+// at the next check; ordering by force alone let decisions told again for
+// each new change take the room of those never told, as long as changes
+// went on.
+func (u unreadChange) before(v unreadChange) bool {
+	switch {
+	case u.last != v.last:
+		return u.last < v.last
+	case u.required != v.required:
+		return u.required
+	case u.Decision.Force != v.Decision.Force:
+		return u.Decision.Force.Stronger(v.Decision.Force)
+	}
+	return u.Decision.ID < v.Decision.ID
 }
 
 // corpusChanges is what has not reached the agent of the changed files of
@@ -55,14 +77,14 @@ type corpusChanges struct {
 const maxFilesNamed = 3
 
 // unreadChanges returns the binding decisions of the corpus at root that
-// cover the files rels (relative to the corpus root), each with the files
-// for which skip does not hold: those whose reading an edit of one of the
-// files would require first, then the others, each strongest force first,
-// then by ID. A decision required for one file and beyond the required
-// ones for another is one entry with both files: what is asked after a
-// change is the same of both, and what reached the agent is recorded per
-// file. Files under .chroniclr/ are not code.
-func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip func(rel, id, hash string) bool) corpusChanges {
+// cover the files rels (relative to the corpus root) and are not read,
+// each with the files whose latest change told does not report, in the
+// order of before. told gives the change of a file the agent was last told
+// of for a decision, and whether it is the latest. A decision required for
+// one file and beyond the required ones for another is one entry with both
+// files: what is asked after a change is the same of both, and what reached
+// the agent is recorded per file. Files under .chroniclr/ are not code.
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, read func(id, hash string) bool, told func(rel, id, hash string) (uint64, bool)) corpusChanges {
 	g := corpusChanges{root: root, inv: h.invocationFor(root), complete: true}
 	c := h.corpus(root)
 	s.Loaded(c)
@@ -79,14 +101,19 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 		g.complete = g.complete && ok && res.Complete
 		required, beyond := requiredReading(ds, render.MaxRequired)
 		add := func(d pendingDecision, req bool) {
-			if skip(rel, d.Decision.ID, d.hash) {
+			if read(d.Decision.ID, d.hash) {
+				return
+			}
+			last, latest := told(rel, d.Decision.ID, d.hash)
+			if latest {
 				return
 			}
 			u := byID[d.Decision.ID]
 			if u == nil {
-				u = &unreadChange{pendingDecision: d}
+				u = &unreadChange{pendingDecision: d, last: last}
 				byID[d.Decision.ID] = u
 			}
+			u.last = min(u.last, last)
 			u.files = append(u.files, t.display())
 			u.rels = append(u.rels, rel)
 			u.required = u.required || req
@@ -101,16 +128,7 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, sk
 	for _, u := range byID {
 		g.unread = append(g.unread, *u)
 	}
-	sort.Slice(g.unread, func(i, j int) bool {
-		if g.unread[i].required != g.unread[j].required {
-			return g.unread[i].required
-		}
-		a, b := g.unread[i].Decision, g.unread[j].Decision
-		if a.Force != b.Force {
-			return a.Force.Stronger(b.Force)
-		}
-		return a.ID < b.ID
-	})
+	sort.Slice(g.unread, func(i, j int) bool { return g.unread[i].before(g.unread[j]) })
 	return g
 }
 
@@ -152,11 +170,17 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 			}
 			continue
 		}
-		skip := func(rel, id, hash string) bool {
-			return a.read(root, id, hash) || w.ToldOf(root, a.told, id, hash, rel)
-		}
-		groups = append(groups, h.unreadChanges(s, root, rels, skip))
+		read := func(id, hash string) bool { return a.read(root, id, hash) }
+		told := func(rel, id, hash string) (uint64, bool) { return w.ToldAt(root, a.told, id, hash, rel) }
+		groups = append(groups, h.unreadChanges(s, root, rels, read, told))
 	}
+	// A corpus whose list starts with what waited longest goes first, so
+	// that one whose decisions come back with each change does not keep
+	// another's from being told.
+	sort.SliceStable(groups, func(i, j int) bool {
+		gi, gj := groups[i].unread, groups[j].unread
+		return len(gi) > 0 && (len(gj) == 0 || gi[0].before(gj[0]))
+	})
 	several := len(groups) > 1
 	for _, g := range groups {
 		told := tellChanges(n, a.ctx, a.heading, a.howToRead, g, several)

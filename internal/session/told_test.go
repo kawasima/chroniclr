@@ -76,28 +76,19 @@ func TestWhatWasToldConcernsOneChangeOfOneFile(t *testing.T) {
 // finds it gives the file a higher number, and one that finds nothing
 // leaves every number as it was.
 func TestEachObservedChangeOfAFileHasItsOwnNumber(t *testing.T) {
-	root := gitTree(t, "a", "b")
-	w := &Work{}
-	w.Meet(root)
-	numbers := func() (uint64, uint64) {
-		t.Helper()
-		if err := w.Observe(root); err != nil {
-			t.Fatal(err)
-		}
-		return w.Trees[root].Changed["a"], w.Trees[root].Changed["b"]
-	}
-	os.WriteFile(filepath.Join(root, "a"), []byte("one\n"), 0o644)
-	os.WriteFile(filepath.Join(root, "b"), []byte("one\n"), 0o644)
-	a1, b1 := numbers()
+	tree := &Tree{}
+	tree.change([]string{"a", "b"})
+	a1, b1 := tree.Changed["a"], tree.Changed["b"]
 	if a1 == 0 || b1 != a1 {
 		t.Fatalf("first changes numbered %d and %d", a1, b1)
 	}
-	if a, b := numbers(); a != a1 || b != b1 {
-		t.Fatalf("an observation that found nothing renumbered: %d %d", a, b)
+	tree.change(nil)
+	if tree.Changed["a"] != a1 || tree.Changed["b"] != b1 {
+		t.Fatalf("an observation that found nothing renumbered: %v", tree.Changed)
 	}
-	os.WriteFile(filepath.Join(root, "a"), []byte("second\n"), 0o644)
-	if a, b := numbers(); a <= a1 || b != b1 {
-		t.Fatalf("second change of a numbered %d after %d, b %d after %d", a, a1, b, b1)
+	tree.change([]string{"a"})
+	if tree.Changed["a"] <= a1 || tree.Changed["b"] != b1 {
+		t.Fatalf("second change of a: %v after %d", tree.Changed, a1)
 	}
 }
 
@@ -117,10 +108,13 @@ func TestAStateOfTheFormerFormIsStartedOverAndTold(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := stateDir(t)
 			os.WriteFile(filepath.Join(dir, "s1.json"), []byte(`{"context":{"decisions":{}},"work":{"trees":{"/r":`+c.tree+`}}}`), 0o644)
-			var kept int
-			err := Update("s1", false, func(s *State) error { kept = len(s.Work.Trees); return nil })
-			if errors.Is(err, ErrLost) != c.lost || (kept == 0) != c.lost {
-				t.Fatalf("err %v, trees kept %d", err, kept)
+			var told bool
+			err := Update("s1", false, func(s *State) error {
+				told = s.Work.ToldOf("/r", "", "D-1", "h", "x")
+				return nil
+			})
+			if errors.Is(err, ErrLost) != c.lost || told == c.lost {
+				t.Fatalf("err %v, the change told read back: %v", err, told)
 			}
 		})
 	}

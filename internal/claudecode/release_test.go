@@ -167,17 +167,25 @@ func TestThePluginRegistersWhatTheHooksHandle(t *testing.T) {
 
 // A state that cannot be read is started over, and the hook that finds it
 // says so and does its work: a refusal from it stands, since the new state
-// is saved and can lift it.
+// is saved and can lift it. A state kept by an earlier release in a form
+// this one does not read is one of them, its changes not settled lost.
 func TestALostStateIsToldAndTheHookStillDecides(t *testing.T) {
-	t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
-	root := repo(t)
-	mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "src/ast/**"))
-	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
-	dir, _ := session.Dir()
-	os.WriteFile(filepath.Join(dir, sessionID(t)+".json"), []byte("{"), 0o644)
-	o := edit(t, root, "src/ast/Node.java")
-	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "started over") {
-		t.Fatalf("got %+v", o)
+	for name, state := range map[string]string{
+		"corrupt":                      `{`,
+		"changes kept without numbers": `{"work":{"trees":{"/r":{"met":true,"changed":{"x":true}}}}}`,
+		"told kept without changes":    `{"work":{"trees":{"/r":{"met":true,"told":{"":{"D-1":["h"]}}}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CHRONICLR_STATE_DIR", t.TempDir())
+			root := repo(t)
+			mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "src/ast/**"))
+			dir, _ := session.Dir()
+			os.WriteFile(filepath.Join(dir, sessionID(t)+".json"), []byte(state), 0o644)
+			o := edit(t, root, "src/ast/Node.java")
+			if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "started over") {
+				t.Fatalf("got %+v", o)
+			}
+		})
 	}
 }
 

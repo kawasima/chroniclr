@@ -271,42 +271,51 @@ func preShell(t *testing.T, cwd string, fields map[string]any, command string) {
 	fire(t, cwd, f)
 }
 
-// Issue #6: a check after a change asks for the reading of the decisions
-// that bear on it or that the agent cannot rule out, and a decision left
-// unread is still unread: the next turn's edit still requires it until its
-// summary is read. An edit with the edit tools asks nothing of the kind.
-func TestOnlyChecksAfterAChangeAskTheAgentToJudgeWhatBearsOnIt(t *testing.T) {
+// Issue #6, reviews of PR #22: across hooks, with the working tree
+// observed and the session's state kept between them, a check after a
+// change tells a decision for each change of a file it covers and asks the
+// agent to judge whether it bears on it; a command that changed nothing
+// tells nothing; a decision told is still unread, so the next turn's edit
+// requires it until its summary is read; and once read, it is not told for
+// later changes. An edit asks nothing of the kind.
+func TestAChecksToldDecisionsFollowTheChangesAcrossHooks(t *testing.T) {
 	t.Parallel()
 	root := gitFixture(t)
 	start(t, root)
-	refusal := edit(t, root, "src/ast/Node.java").HookSpecificOutput.PermissionDecisionReason
-	write(t, root, "src/ast/Node.java", "class Changed {}\n")
-	after := shell(t, root, nil, "true", "")
-	end := stop(t, root).Reason
-	for _, c := range []struct {
-		name, out string
-		judged    bool
-	}{
-		{"edit refusal", refusal, false},
-		{"after a shell command", after, true},
-		{"end of turn", end, true},
-	} {
-		if !strings.Contains(c.out, preferredID) {
-			t.Fatalf("%s does not name %s:\n%s", c.name, preferredID, c.out)
+	const node = "src/ast/Node.java"
+	judged := func(out string) bool {
+		return strings.Contains(out, ChangeReadingWhich) && strings.Contains(out, ChangeReadingLeft)
+	}
+	if out := edit(t, root, node).HookSpecificOutput.PermissionDecisionReason; !strings.Contains(out, preferredID) ||
+		strings.Contains(out, ChangeReadingWhich) || strings.Contains(out, ChangeReadingLeft) {
+		t.Fatalf("the edit's refusal:\n%s", out)
+	}
+	for i, step := range []struct {
+		change string
+		told   bool
+	}{{"class A {}\n", true}, {"", false}, {"class B {}\n", true}} {
+		if step.change != "" {
+			write(t, root, node, step.change)
 		}
-		for _, text := range []string{ChangeReadingWhich, ChangeReadingLeft} {
-			if got := strings.Contains(c.out, text); got != c.judged {
-				t.Errorf("%s holds %q: %v, want %v:\n%s", c.name, text, got, c.judged, c.out)
-			}
+		out := shell(t, root, nil, "true", "")
+		if strings.Contains(out, "- "+preferredID) != step.told || step.told && !judged(out) {
+			t.Fatalf("command %d told %s: %v, want %v:\n%s", i, preferredID, !step.told, step.told, out)
 		}
 	}
+	if out := stop(t, root).Reason; !strings.Contains(out, "- "+preferredID) || !judged(out) {
+		t.Fatalf("the end of the turn:\n%s", out)
+	}
 	prompt(t, root)
-	if o := edit(t, root, "src/ast/Node.java"); !denied(o) {
+	if !denied(edit(t, root, node)) {
 		t.Fatal("a decision told after a change counted as read")
 	}
 	explainAll(t, root, preferredID)
-	if o := edit(t, root, "src/ast/Node.java"); denied(o) {
+	if o := edit(t, root, node); denied(o) {
 		t.Fatalf("the edit is still refused once the summary was read: %s", o.HookSpecificOutput.PermissionDecisionReason)
+	}
+	write(t, root, node, "class C {}\n")
+	if out := shell(t, root, nil, "true", ""); strings.Contains(out, "- "+preferredID) {
+		t.Fatalf("a decision read was told for a later change:\n%s", out)
 	}
 }
 
@@ -540,21 +549,23 @@ func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
 	}
 }
 
-// After a shell change, the agent is told every binding decision that
-// covers the changed file, those an edit would not require included, and
-// record files that could not be read.
-func TestAShellChangeTellsEveryBindingDecisionCoveringIt(t *testing.T) {
+// After a change, the agent is told of record files that could not be
+// read with the decisions, since a decision may cover the change without
+// being listed.
+func TestACheckAfterAChangeTellsRecordFilesThatCannotBeRead(t *testing.T) {
 	t.Parallel()
-	root := gitFixture(t)
-	ids := binding(t, root, render.MaxRequired+2)
-	start(t, root)
-	// Broken after the session was told of the records' problems.
+	root := fixture(t)
 	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
-	write(t, root, "src/hot/A.java", "x")
-	ctx := shell(t, root, nil, "gen", "")
-	for _, want := range []string{"- " + ids[0], "- " + ids[render.MaxRequired+1], "could not read 1 decision or withdrawal file"} {
-		if !strings.Contains(ctx, want) {
-			t.Fatalf("missing %q:\n%s", want, ctx)
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+		root: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+	}}}
+	s.Context.Decisions = map[string]session.Seen{}
+	n := &notice{limit: HookBudget}
+	h := &handler{input: &Input{Cwd: root}}
+	h.checkChanges(s, n, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."})
+	for _, want := range []string{"- " + preferredID, "could not read 1 decision or withdrawal file"} {
+		if !strings.Contains(n.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, n.String())
 		}
 	}
 }
@@ -710,23 +721,27 @@ func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
 	}
 }
 
-// Review of PR #10, third round: decisions, beyond the required ones too,
-// that cover changes in another corpus are told with that corpus and the
-// command that reads them, once.
+// Review of PR #10, third round: decisions that cover changes in another
+// corpus are told with that corpus and the command that reads them, once.
 func TestDecisionsCoveringChangesInAnotherCorpusAreToldWithIt(t *testing.T) {
 	t.Parallel()
-	here := canonicalTemp(t)
-	there := gitFixture(t)
-	ids := binding(t, there, render.MaxRequired+2)
-	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
-	write(t, there, "src/hot/A.java", "x")
-	ctx := shell(t, here, nil, "gen", "")
-	if !strings.Contains(ctx, ShellChangeHeading+" (decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(ctx, "- "+ids[render.MaxRequired+1]) ||
-		!strings.Contains(ctx, "Run "+explainCommand(rooted(here, there), ChangeReadingWhich)) {
-		t.Fatalf("not told with its corpus:\n%s", ctx)
+	here, there := canonicalTemp(t), fixture(t)
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+		there: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+	}}}
+	s.Context.Decisions = map[string]session.Seen{}
+	h := &handler{input: &Input{Cwd: here}}
+	check := func() string {
+		n := &notice{limit: HookBudget}
+		h.checkChanges(s, n, map[string]bool{there: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: ShellChangeHeading, howToRead: "and check."})
+		return n.String()
 	}
-	if ctx := shell(t, here, nil, "ls", ""); ctx != "" {
-		t.Fatalf("told again:\n%s", ctx)
+	if out := check(); !strings.Contains(out, ShellChangeHeading+" (decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(out, "- "+preferredID) ||
+		!strings.Contains(out, "Run "+explainCommand(rooted(here, there), ChangeReadingWhich)) {
+		t.Fatalf("not told with its corpus:\n%s", out)
+	}
+	if out := check(); out != "" {
+		t.Fatalf("told again:\n%s", out)
 	}
 }
 

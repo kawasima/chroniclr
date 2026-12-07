@@ -300,17 +300,25 @@ func (w *Work) Observe(root string) error {
 		return err
 	}
 	tree.Failed = ""
-	if len(changed) > 0 {
-		tree.Seq++
-	}
-	for _, rel := range changed {
-		if tree.Changed == nil {
-			tree.Changed = map[string]uint64{}
-		}
-		tree.Changed[rel] = tree.Seq
-	}
+	tree.change(changed)
 	tree.Last = now
 	return nil
+}
+
+// change records the files one observation found changed: the observation
+// gets the next number, and each file that number, which names its latest
+// change. An observation that found nothing leaves every number as it is.
+func (t *Tree) change(rels []string) {
+	if len(rels) == 0 {
+		return
+	}
+	t.Seq++
+	if t.Changed == nil {
+		t.Changed = map[string]uint64{}
+	}
+	for _, rel := range rels {
+		t.Changed[rel] = t.Seq
+	}
 }
 
 // ObserveAll observes every tree and returns the roots of those observed.
@@ -404,26 +412,30 @@ func (w *Work) TellOf(root, agent, id, hash string, rels []string) {
 	tree.Told[agent][id] = versions
 }
 
-// ToldOf reports whether agent was told that the latest change of the file
-// rel of the tree at root falls under the decision with this hash. Being
-// told of another file's change, or of an earlier change of rel, does not
-// count: what was told concerned that change.
-func (w *Work) ToldOf(root, agent, id, hash, rel string) bool {
+// ToldAt returns the number of the change of the file rel of the tree at
+// root that agent was last told falls under the decision with this hash, 0
+// if none, and whether that is the file's latest change. Being told of
+// another file's change counts for none of rel's: what was told concerned
+// that change.
+func (w *Work) ToldAt(root, agent, id, hash, rel string) (at uint64, latest bool) {
 	tree := w.Trees[root]
 	if tree == nil {
-		return false
-	}
-	seq, ok := tree.Changed[rel]
-	if !ok {
-		return false
+		return 0, false
 	}
 	for _, t := range tree.Told[agent][id] {
 		if t.Hash == hash {
-			told, ok := t.Changes[rel]
-			return ok && told == seq
+			at = t.Changes[rel]
 		}
 	}
-	return false
+	seq, ok := tree.Changed[rel]
+	return at, ok && at != 0 && at == seq
+}
+
+// ToldOf reports whether agent was told that the latest change of the file
+// rel of the tree at root falls under the decision with this hash.
+func (w *Work) ToldOf(root, agent, id, hash, rel string) bool {
+	_, latest := w.ToldAt(root, agent, id, hash, rel)
+	return latest
 }
 
 // forget drops what agent was told in every tree. The end of a turn tells
