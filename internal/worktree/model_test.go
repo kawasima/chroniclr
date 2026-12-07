@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -20,11 +21,13 @@ import (
 // Git reads a tree, following no symbolic link: the content of every file,
 // a link's being its target, with what the file system keeps of it, and
 // the directories that are repositories, by their path relative to the
-// top.
+// top; and which files are files of the tree, which is apart from what is
+// there: Git says so, by its index and its rules of what to ignore.
 type view struct {
-	files map[string]string
-	infos map[string]fs.FileInfo
-	repos map[string]bool
+	files   map[string]string
+	infos   map[string]fs.FileInfo
+	repos   map[string]bool
+	members map[string]bool
 }
 
 // touched reports whether rel, which holds the same at a and b, may have
@@ -78,20 +81,92 @@ func viewOf(t *testing.T, top string) view {
 	if err != nil {
 		t.Fatal(err)
 	}
+	v.members = membersOf(top, v)
 	return v
 }
 
-// changed is what a change is, as the spec defines it: a file holding
-// something else than it did, its absence included.
+// membersOf returns the files of v that are files of the tree, as Git
+// lists them for each repository it reaches from the top: those in HEAD or
+// its index and those it does not ignore, every file in a submodule's
+// directory without a repository, which Git does not look into, and the
+// same in each repository so listed. A repository Git cannot list is
+// taken to hold files of the tree only.
+func membersOf(top string, v view) map[string]bool {
+	listed := map[string]bool{}
+	open := map[string]bool{} // directories whose every file counts
+	reached := map[string]bool{".": true}
+	dirs := append([]string{"."}, slices.Sorted(maps.Keys(v.repos))...)
+	slices.SortFunc(dirs, func(x, y string) int { return strings.Count(x, "/") - strings.Count(y, "/") })
+	within := func(rel string, set map[string]bool) bool {
+		for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+			if set[d] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, dir := range dirs {
+		if !reached[dir] && !listed[dir] && !within(dir, open) {
+			continue
+		}
+		reached[dir] = true
+		prefix := ""
+		if dir != "." {
+			prefix = dir + "/"
+		}
+		in := filepath.Join(top, filepath.FromSlash(dir))
+		out, err := exec.Command("git", "-C", in, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+		stage, err2 := exec.Command("git", "-C", in, "ls-files", "-z", "--stage").Output()
+		if err != nil || err2 != nil {
+			open[strings.TrimSuffix(prefix, "/")] = true
+			continue
+		}
+		// A file HEAD holds is one too, though the index may have let go
+		// of it; with no HEAD there is none.
+		head, _ := exec.Command("git", "-C", in, "ls-tree", "-r", "-z", "HEAD").Output()
+		for _, rel := range strings.Split(string(out), "\x00") {
+			if rel != "" {
+				listed[prefix+strings.TrimSuffix(rel, "/")] = true
+			}
+		}
+		// mode SP type SP object TAB path, in HEAD and the index alike
+		for _, e := range strings.Split(string(stage)+"\x00"+string(head), "\x00") {
+			meta, rel, ok := strings.Cut(e, "\t")
+			if !ok {
+				continue
+			}
+			listed[prefix+rel] = true
+			if strings.Fields(meta)[0] == gitlink && !v.repos[prefix+rel] {
+				open[prefix+rel] = true
+			}
+		}
+	}
+	// A file is the nearest repository's reached, or open directory's,
+	// above it.
+	members := map[string]bool{}
+	for rel := range v.files {
+		d := path.Dir(rel)
+		for d != "." && !open[d] && !reached[d] {
+			d = path.Dir(d)
+		}
+		if open[d] || listed[rel] {
+			members[rel] = true
+		}
+	}
+	return members
+}
+
+// changed is what a change is, as the spec defines it: a file of the tree
+// holding something else than it did, its absence included.
 func changed(a, b view) []string {
 	var out []string
 	for rel, sum := range b.files {
-		if a.files[rel] != sum {
+		if a.files[rel] != sum && (a.members[rel] || b.members[rel]) {
 			out = append(out, rel)
 		}
 	}
 	for rel := range a.files {
-		if _, ok := b.files[rel]; !ok {
+		if _, ok := b.files[rel]; !ok && a.members[rel] {
 			out = append(out, rel)
 		}
 	}
@@ -136,6 +211,13 @@ func nested(s *Snapshot) map[string]bool {
 	return out
 }
 
+// treeState is what Git says of the tree at top, to tell a failure.
+func treeState(top string) string {
+	status, _ := exec.Command("git", "-C", top, "status", "--porcelain=v2", "--untracked-files=all", "--ignored").CombinedOutput()
+	index, _ := exec.Command("git", "-C", top, "ls-files", "--stage", "-v").CombinedOutput()
+	return "status:\n" + string(status) + "index:\n" + string(index)
+}
+
 // try runs git in dir, as a person might, whether or not it can succeed.
 func try(dir string, args ...string) {
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
@@ -152,9 +234,11 @@ func try(dir string, args ...string) {
 // reported of a file that holds what it held and was not written to.
 func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 	t.Parallel()
-	runs, steps := 6, 8
-	if n, err := fmt.Sscanf(os.Getenv("CHRONICLR_WORKTREE_RUNS"), "%dx%d", &runs, &steps); n == 2 && err == nil {
-		t.Logf("%d runs of %d steps", runs, steps)
+	// Each run takes seconds of Git processes, which an ordinary test run
+	// should not wait for; CI runs it on every platform.
+	var runs, steps int
+	if n, err := fmt.Sscanf(os.Getenv("CHRONICLR_WORKTREE_RUNS"), "%dx%d", &runs, &steps); n != 2 || err != nil {
+		t.Skip("CHRONICLR_WORKTREE_RUNS=<runs>x<steps> runs it")
 	}
 	// Few paths, each of which can be a file, a directory or a
 	// repository, or under one, so that what Git records about a path and
@@ -239,6 +323,18 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				func() string { os.RemoveAll(at("m/.git")); return "remove m/.git" },
 				func() string { try(at("m"), "commit", "-qam", "c"); return "commit -a in m" },
 				func() string { try(top, "init", "-q", "r"); return "init r" },
+				// What Git ignores is no file of the tree, wherever it is.
+				func() string {
+					var ps []string
+					for _, p := range []string{"sub/", "a", "r/", "x", "m/", "sub", "r"} {
+						if r.IntN(3) == 0 {
+							ps = append(ps, p)
+						}
+					}
+					os.WriteFile(at(".gitignore"), []byte(strings.Join(ps, "\n")+"\n"), 0o644)
+					return fmt.Sprintf("ignore %q", ps)
+				},
+				func() string { os.Remove(at(".gitignore")); return "remove .gitignore" },
 				// The commit an observation was taken at may go: with the
 				// objects collected, or another repository in its place.
 				func() string {
@@ -288,12 +384,14 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				want := changed(a, b)
 				for _, rel := range want {
 					if !covers(got, rel) {
-						t.Fatalf("after %q: %s changed and is not reported (got %v, want %v)", did, rel, got, want)
+						t.Fatalf("after %q: %s changed and is not reported (got %v, want %v)\n%s", did, rel, got, want, treeState(top))
 					}
 				}
 				was, is := nested(before), nested(now)
 				for _, rel := range got {
-					// A repository gone, or whose commit may be, stands for
+					// A file of the tree, at either observation, may be
+					// reported when it joined or left the tree. A repository
+					// gone, or whose commit may be, stands for
 					// its files, and the tree for all of them; the files
 					// of one that appeared or went may be reported, since
 					// they cannot be compared with themselves. A file
@@ -308,8 +406,8 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 					for d := path.Dir(rel); d != "." && there; d = path.Dir(d) {
 						moved = moved || was[d] != is[d]
 					}
-					if !slices.Contains(want, rel) && !(isDir && (a.repos[dir] && !b.repos[dir] || was[dir] && !is[dir] || lost(dir, b))) && !moved && !(there && touched(rel, a, b)) {
-						t.Fatalf("after %q: %s is reported and did not change (got %v, want %v)", did, rel, got, want)
+					if !slices.Contains(want, rel) && !(isDir && (a.repos[dir] && !b.repos[dir] || was[dir] && !is[dir] || lost(dir, b))) && !moved && !(there && (a.members[rel] || b.members[rel]) && (touched(rel, a, b) || a.members[rel] != b.members[rel])) {
+						t.Fatalf("after %q: %s is reported and did not change (got %v, want %v)\nrepositories then %v, now %v; held then %v, now %v; of the tree then %v, now %v\n%s", did, rel, got, want, a.repos, b.repos, was, is, a.members[rel], b.members[rel], treeState(top))
 					}
 				}
 				before, a = now, b

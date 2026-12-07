@@ -79,6 +79,8 @@ type Snapshot struct {
 	// something other than HEAD does. It is not kept: it is only true of
 	// this HEAD.
 	differs map[string]bool
+	// tracked holds the paths the index holds (holds). It is not kept.
+	tracked map[string]bool
 	// dirs caches which paths, relative to Top, are directories of the
 	// tree (stat).
 	dirs map[string]bool
@@ -175,9 +177,14 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 // before to s, in the nested working trees too.
 func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, error) {
 	changed := map[string]bool{}
-	// A file dirty before is compared by what it holds.
+	// A file dirty before is compared by what it holds now: what is at a
+	// path that is no longer a file of the tree, which Git ignores, is not
+	// one, and the file is gone.
 	for rel, f := range before.Dirty {
 		g, ok := s.Dirty[rel]
+		if !ok && !s.holds(rel) {
+			g, ok = File{Sum: "absent"}, true
+		}
 		if !ok {
 			var err error
 			if g, err = s.file(rel); err != nil {
@@ -312,8 +319,12 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	if warning != "" {
 		return nil, fmt.Errorf("git status could not read all of %s: %s", top, warning)
 	}
-	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}}
+	// unseen holds the paths to look at, true for those Git names nothing
+	// under, which are submodules: what is in a submodule's directory is not
+	// the outer repository's to name.
 	removed, unseen := map[string]bool{}, map[string]bool{}
+	name := func(rel string, gitlinked bool) { unseen[rel] = unseen[rel] || gitlinked }
 	for _, e := range strings.Split(string(out), "\x00") {
 		var rel string
 		var modes []string
@@ -340,7 +351,7 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 			rel, modes = e[2:], []string{"100644"}
 			if dir, ok := strings.CutSuffix(rel, "/"); ok {
 				// Git lists a repository it does not track as one entry.
-				unseen[dir] = true
+				name(dir, false)
 				continue
 			}
 			s.differs[rel] = true
@@ -348,17 +359,17 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		switch {
 		case rel == "":
 		case slices.Contains(modes, gitlink):
-			unseen[rel] = true
+			name(rel, true)
 		default:
-			// Where Git found no file, a directory or a repository may be,
-			// whose files it does not name.
+			// Where Git found no file, a repository may be, which Git does
+			// not name where its index holds a file.
 			f, err := s.file(rel)
 			if err != nil {
 				return nil, err
 			}
 			s.Dirty[rel] = f
 			if f.Sum == "absent" {
-				unseen[rel] = true
+				name(rel, false)
 			}
 		}
 	}
@@ -367,7 +378,8 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		delete(s.differs, rel)
 	}
 	// The index names the submodules, which the status shows only while
-	// they differ, and the files Git does not look at.
+	// they differ, and the files Git does not look at, and holds what is a
+	// file of the tree without being dirty.
 	out, err = git(top, "ls-files", "--stage", "-v", "-z", "--", spec)
 	if err != nil {
 		return nil, err
@@ -375,14 +387,15 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	for _, e := range strings.Split(string(out), "\x00") {
 		// tag SP mode SP object SP stage TAB path
 		if meta, rel, ok := strings.Cut(e, "\t"); ok {
+			s.tracked[rel] = true
 			f := strings.Fields(meta)
 			if f[1] == gitlink || f[0] == "S" || strings.ToUpper(f[0]) != f[0] {
-				unseen[rel] = true
+				name(rel, f[1] == gitlink)
 			}
 		}
 	}
-	for rel := range unseen {
-		if err := s.look(rel, prev); err != nil {
+	for rel, gitlinked := range unseen {
+		if err := s.look(rel, prev, gitlinked); err != nil {
 			return nil, err
 		}
 	}
@@ -394,8 +407,13 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 // so that the snapshot never takes the path to hold what HEAD does, and
 // whether it differs from HEAD is left to Git comparing files; a directory
 // holds no file there, and is a repository while it holds .git, as the
-// tree itself is (locate), or else holds what each of its entries does.
-func (s *Snapshot) look(rel string, prev *Snapshot) error {
+// tree itself is (locate).
+//
+// Which files of a directory are files of the tree is Git's to say, by
+// its index and its rules of what to ignore, and the status names them;
+// look goes into a directory only within a submodule's, gitlinked, where
+// Git names nothing and every file counts.
+func (s *Snapshot) look(rel string, prev *Snapshot, gitlinked bool) error {
 	f, err := s.file(rel)
 	if err != nil {
 		return err
@@ -427,16 +445,34 @@ func (s *Snapshot) look(rel string, prev *Snapshot) error {
 	case !absent(err):
 		return err
 	}
+	if !gitlinked {
+		return nil
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 	for _, e := range entries {
-		if err := s.look(rel+"/"+e.Name(), prev); err != nil {
+		if err := s.look(rel+"/"+e.Name(), prev, true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// holds reports whether rel is a file of the tree, which Git says: one
+// that is dirty, one the index holds, or one a nested repository holds by
+// its own index and rules. What else is there Git ignores.
+func (s *Snapshot) holds(rel string) bool {
+	if _, ok := s.Dirty[rel]; ok || s.tracked[rel] {
+		return true
+	}
+	for dir, n := range s.Nested {
+		if inner, ok := strings.CutPrefix(rel, dir); ok {
+			return n.holds(inner)
+		}
+	}
+	return false
 }
 
 // stat describes what is at rel in the tree, as os.Lstat does, except that

@@ -838,3 +838,20 @@ func TestSinceLooksWhereTheStatusFoundNoFile(t *testing.T) {
 		t.Fatalf("got %v", changed)
 	}
 }
+
+// Review of PR #19: which files of a directory put in place of a tracked
+// file are files of the tree is Git's to say, by what it ignores.
+func TestSinceTakesNothingGitIgnoresInADirectoryPutInPlaceOfAFile(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, ".git", "info", "exclude"), "other/\n")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(top, "other"))
+	put(t, filepath.Join(top, "other", "cache"), "c\n")
+	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"other"}) {
+		t.Fatalf("got %v", changed)
+	}
+}
