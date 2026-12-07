@@ -241,7 +241,7 @@ func TestPlacesAreEveryRepositoryAPathReaches(t *testing.T) {
 	}{
 		{filepath.Join(a, "vendor", "x.go"), []Place{{a, []string{"vendor/x.go"}}, {b, []string{"src/x.go"}}}, false},
 		{filepath.Join(a, "new", "dir", "x.go"), []Place{{a, []string{"new/dir/x.go"}}}, false},
-		{filepath.Join(a, "file", "x.go"), []Place{{a, []string{"file/x.go"}}}, runtime.GOOS != "windows"},
+		{filepath.Join(a, "file", "x.go"), []Place{{a, []string{"file/x.go"}}}, true},
 		{filepath.Join(t.TempDir(), "x.go"), nil, false},
 	}
 	for _, c := range cases {
@@ -295,7 +295,9 @@ func TestSpellingsReachTheFileWritingCreates(t *testing.T) {
 		rels, err := new(Names).RelPaths(root, path)
 		before := files(root)
 		if werr := os.WriteFile(path, nil, 0o644); werr != nil {
-			if errors.Is(werr, syscall.ENOTDIR) {
+			// Windows reports a missing directory as ENOTDIR too, so only
+			// elsewhere does it say that the path goes through a file.
+			if runtime.GOOS != "windows" && errors.Is(werr, syscall.ENOTDIR) {
 				refused++
 				if err == nil {
 					t.Errorf("%s: the system refuses it (%v), but it was spelled %q", rel, werr, rels)
