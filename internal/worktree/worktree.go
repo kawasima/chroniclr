@@ -107,10 +107,8 @@ type Snapshot struct {
 	Unknown map[string]string `json:"unknown,omitempty"`
 	// folds index the names of Dirty and tracked by how they fold (named).
 	folds map[string]map[string][]string
-	// caseFolds is whether the file system folds case, once found; listed
-	// the names each directory holds, once read (entry).
-	caseFolds *bool
-	listed    map[string]map[string]bool
+	// listed holds the names each directory holds, once read (entry).
+	listed map[string]map[string]bool
 	// headed holds every name HEAD may hold: those in the index and those
 	// staged to be removed from it.
 	headed map[string]bool
@@ -192,11 +190,16 @@ func (s *Snapshot) within(hole, rel string) bool {
 		return false
 	}
 	lead := strings.Join(names[:depth], "/")
-	if lead == h {
+	switch {
+	case lead == h:
 		return true
-	}
-	if fold(lead) != fold(h) {
+	case fold(lead) != fold(h):
+		// A name folded otherwise is taken for another, which at most
+		// compares what is there.
 		return false
+	case !dir:
+		// Two names of one file, hard links, are two files of the tree.
+		return s.oneEntry(lead, h)
 	}
 	a, err1 := s.stat(lead)
 	b, err2 := s.stat(h)
@@ -405,7 +408,9 @@ func (s *Snapshot) under(prefix string) (func(rel string) (string, bool), error)
 func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 	changed := map[string]bool{}
 	// What either snapshot could not read is compared with nothing: Git
-	// may not have listed a file there, or listed one it ignores.
+	// may not have listed a file there, or listed one it ignores. That
+	// holds where the result leaves (known, below); skipping such a place
+	// here only keeps Git and the file system from being asked about it.
 	unknown := func(rel string) bool { return before.unknown(rel) || s.unknown(rel) }
 	// A file dirty before is compared by what it holds now: what is at a
 	// path that is no longer a file of the tree, which Git ignores, is not
@@ -518,11 +523,11 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 		}
 	}
 	for path, n := range s.Nested {
+		if unknown(path) {
+			continue
+		}
 		b := before.Nested[path]
 		if b == nil {
-			if unknown(path) {
-				continue
-			}
 			b = &Snapshot{Top: n.Top}
 		}
 		// Git failing in a nested repository leaves that part of the
@@ -534,6 +539,14 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 		}
 		for rel := range inner {
 			changed[path+rel] = true
+		}
+	}
+	// known: nothing in a place either snapshot could not read, including
+	// one found while comparing, is reported; a place only one of them
+	// could read is reported as itself (unsure).
+	for rel := range changed {
+		if unknown(rel) {
+			delete(changed, rel)
 		}
 	}
 	s.unsure(before, changed)
@@ -601,10 +614,10 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		// a place it could not read. Git failing to list them leaves none
 		// to skip, which only walks more.
 		listed, _ := git(top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
-		ignored := map[string]bool{}
+		ignored := map[string][]string{}
 		for _, rel := range strings.Split(string(listed), "\x00") {
 			if dir, ok := strings.CutSuffix(rel, "/"); ok {
-				ignored[s.caseKey(dir)] = true
+				ignored[fold(dir)] = append(ignored[fold(dir)], dir)
 			}
 		}
 		s.unreadable(prefix, ignored)
@@ -706,6 +719,23 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	return s, nil
 }
 
+// ignores reports whether rel, a directory of the tree as it stores it, is
+// one Git ignores: one of ignored, as Git spells them by their fold, that
+// the file system says is the same directory. One it misses is walked.
+func (s *Snapshot) ignores(ignored map[string][]string, rel string) bool {
+	for _, g := range ignored[fold(rel)] {
+		if g == rel {
+			return true
+		}
+		a, err1 := s.stat(g)
+		b, err2 := s.stat(rel)
+		if err1 == nil && err2 == nil && os.SameFile(a, b) {
+			return true
+		}
+	}
+	return false
+}
+
 // rulesUnread returns why a file of rules that Git reads for prefix, a
 // directory of the tree at top, from outside it, of what to ignore or of
 // attributes, cannot be read, or nil: one in a directory above prefix,
@@ -765,7 +795,7 @@ func rulesUnread(top, prefix string) error {
 // what to ignore or attributes it cannot read. A repository nested there
 // is its own to read, and a directory Git ignores, among ignored, is not
 // read.
-func (s *Snapshot) unreadable(dir string, ignored map[string]bool) {
+func (s *Snapshot) unreadable(dir string, ignored map[string][]string) {
 	full := filepath.Join(s.Top, filepath.FromSlash(dir))
 	entries, err := os.ReadDir(full)
 	if err == nil && len(entries) > 0 {
@@ -792,7 +822,7 @@ func (s *Snapshot) unreadable(dir string, ignored map[string]bool) {
 		return
 	}
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != ".git" && !ignored[s.caseKey(dir+e.Name())] {
+		if e.IsDir() && e.Name() != ".git" && !s.ignores(ignored, dir+e.Name()) {
 			s.unreadable(dir+e.Name()+"/", ignored)
 		}
 	}
@@ -1035,17 +1065,13 @@ func others[V any](s, of *Snapshot, kind string, m map[string]V, rel string) []s
 		for k := range m {
 			f := fold(k)
 			index[f] = append(index[f], k)
-			if !ascii(k) {
-				index[unasked] = nil
-			}
 		}
 		of.folds[kind] = index
 	}
-	// Two names all ASCII spell one entry only where the file system
-	// folds case; asked either way, the answer is the same.
-	if _, other := of.folds[kind][unasked]; !other && ascii(rel) && !s.foldsCase() {
-		return nil
-	}
+	// Folding only finds the names to ask the file system about, in every
+	// directory alike, since a file system may fold case in one directory
+	// and not another; a name it misses is taken for another file, which
+	// at most reports a change that did not happen.
 	var out []string
 	for _, k := range of.folds[kind][fold(rel)] {
 		if k != rel && s.oneEntry(rel, k) {
@@ -1053,31 +1079,6 @@ func others[V any](s, of *Snapshot, kind string, m map[string]V, rel string) []s
 		}
 	}
 	return out
-}
-
-// caseKey writes rel as the file system tells names apart: folded where
-// it folds case.
-func (s *Snapshot) caseKey(rel string) string {
-	if s.foldsCase() {
-		return fold(rel)
-	}
-	return rel
-}
-
-// unasked is a key no fold gives, marking an index that holds a name not
-// all ASCII.
-const unasked = "\x00"
-
-// foldsCase reports whether the file system folds case, as the top's .git
-// spelled in capitals shows.
-func (s *Snapshot) foldsCase() bool {
-	if s.caseFolds == nil {
-		a, err1 := os.Lstat(filepath.Join(s.Top, ".git"))
-		b, err2 := os.Lstat(filepath.Join(s.Top, ".GIT"))
-		folds := err1 == nil && err2 == nil && os.SameFile(a, b)
-		s.caseFolds = &folds
-	}
-	return *s.caseFolds
 }
 
 func ascii(name string) bool {

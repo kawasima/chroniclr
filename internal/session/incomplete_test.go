@@ -302,3 +302,24 @@ func TestUnreadRulesAboveTheDirectoryLeaveNothingKnown(t *testing.T) {
 		t.Errorf("changed %v, want the whole directory, ./", got)
 	}
 }
+
+// A repository nested in a place that could not be read at either
+// observation is not compared either: whether it is part of the tree is
+// not known, as when the rules that would have Git ignore it cannot be
+// read.
+func TestARepositoryInAPlaceNotReadIsNotCompared(t *testing.T) {
+	stateDir(t)
+	root := gitTree(t, ".gitignore", "a")
+	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("nested/\n"), 0o644)
+	nested := filepath.Join(root, "nested")
+	os.Mkdir(nested, 0o755)
+	os.WriteFile(filepath.Join(nested, "f"), []byte("x\n"), 0o644)
+	exec.Command("git", "-C", nested, "init", "-q", "--template=").Run()
+	lock(t, filepath.Join(root, ".gitignore"))
+	hook(t, func(w *Work) { w.Meet(root) })
+	os.WriteFile(filepath.Join(nested, "f"), []byte("y\n"), 0o644)
+	w := hook(t, func(w *Work) { w.Observe(root) })
+	if got := w.Changed(root); len(got) > 0 {
+		t.Errorf("changed %v, want none: the tree was not known at either observation", got)
+	}
+}
