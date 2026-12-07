@@ -1,7 +1,9 @@
 package claudecode
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -254,7 +256,15 @@ func (h *handler) namedPlaces() [][]corpus.Place {
 			continue
 		}
 		path := corpus.Abs(h.input.Cwd, w)
-		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || slices.Contains(named, path) {
+		fi, err := os.Stat(path)
+		if errors.Is(err, fs.ErrPermission) {
+			// A word is only taken for a path; one that cannot be one
+			// fails as nothing there, and only one that may be a file the
+			// system will not show leaves whether the command names a
+			// file unknown.
+			h.fail(unspelled(path, err))
+		}
+		if err != nil || !fi.Mode().IsRegular() || slices.Contains(named, path) {
 			continue
 		}
 		named = append(named, path)

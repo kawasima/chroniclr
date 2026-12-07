@@ -271,7 +271,7 @@ func TestFindRoot(t *testing.T) {
 	// records cannot be read, not a directory without one.
 	broken := t.TempDir()
 	os.WriteFile(filepath.Join(broken, DirName), nil, 0o644)
-	if got, err := FindRoot(broken); err != nil || got != broken {
+	if got, err := FindRoot(broken); err != nil || !SameDir(got, broken) {
 		t.Fatalf("FindRoot = %q, %v", got, err)
 	}
 	if c := Load(broken); len(c.Errors()) == 0 {

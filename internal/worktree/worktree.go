@@ -86,6 +86,9 @@ type Snapshot struct {
 	// dirs caches which paths, relative to Top, are directories of the
 	// tree (stat).
 	dirs map[string]bool
+	// inside caches, for each nested repository, which paths are in it
+	// (under).
+	inside map[string]func(string) (string, bool)
 }
 
 // File identifies what a file held when a snapshot was taken. Two Files
@@ -122,7 +125,18 @@ func Take(dir string, prev *Snapshot) (*Snapshot, error) {
 // its directory, and dir may be spelled otherwise. dir has its symbolic
 // links resolved, so its parents are the directories above it.
 func locate(dir string) (top, prefix string, err error) {
-	abs, err := filepath.Abs(dir)
+	// The tree is found up from where dir leads, never up the names dir is
+	// spelled with (corpus.Workdir).
+	var wd string
+	if !filepath.IsAbs(dir) {
+		if wd, err = os.Getwd(); err != nil {
+			return "", "", err
+		}
+		if wd, err = corpus.Workdir(wd); err != nil {
+			return "", "", err
+		}
+	}
+	abs, err := corpus.Workdir(corpus.Abs(wd, dir))
 	if err != nil {
 		return "", "", err
 	}
@@ -162,6 +176,12 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 	now, err := take(top, prefix, before)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Paths of two trees are not paths of one: the directory found to be
+	// the tree's top may have changed, as when its .git was removed and
+	// the tree above is found instead.
+	if !corpus.SameDir(now.Top, before.Top) {
+		return []string{"./"}, now, nil
 	}
 	changed, err := now.since(before)
 	if err != nil {
@@ -546,8 +566,22 @@ func (s *Snapshot) holds(rel string) bool {
 	if _, ok := s.Dirty[rel]; ok || s.tracked[rel] {
 		return true
 	}
+	// Which repository a path is in is the file system's to say, as for
+	// the corpus (under): Git names the repository as the directory gives
+	// it and a path as the index may, in another case or normalization.
 	for dir, n := range s.Nested {
-		if inner, ok := strings.CutPrefix(rel, dir); ok {
+		in, ok := s.inside[dir]
+		if !ok {
+			in, _ = s.under(dir)
+			if s.inside == nil {
+				s.inside = map[string]func(string) (string, bool){}
+			}
+			s.inside[dir] = in
+		}
+		if in == nil {
+			continue
+		}
+		if inner, ok := in(rel); ok {
 			return n.holds(inner)
 		}
 	}
@@ -586,9 +620,7 @@ func (s *Snapshot) stat(rel string) (fs.FileInfo, error) {
 // absent reports whether err says that nothing is at a path: the path, or
 // a directory on the way to it, is not there or is not a directory. Any
 // other error leaves what is there unknown.
-func absent(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
-}
+func absent(err error) bool { return corpus.Absent(err) }
 
 // gitlink is the mode of a submodule's entry, which holds a commit of
 // another repository rather than a file.

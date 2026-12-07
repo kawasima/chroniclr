@@ -456,3 +456,97 @@ func TestPlacesAreEveryRepositoryOnTheWay(t *testing.T) {
 		t.Errorf("past a link, unresolved: got %v %v, want places in %s and %s, with an error", got, err, a, blocked)
 	}
 }
+
+// The corpus of a working directory is the one the system finds going up
+// from where the directory is, whatever names lead there: the oracle asks
+// the system itself, which takes each .. after the directory reached, for
+// the nearest of dir, dir/.., dir/../.. that holds .chroniclr. The
+// directories are reached through links into the same repository, into
+// another one, to a root and out of every repository.
+func TestTheCorpusOfADirectoryIsFoundWhereItIs(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := []string{"a", "a/x", "a/x/y", "b", "b/x", "b/x/y", "out", "out/x"}
+	for _, d := range dirs {
+		os.MkdirAll(filepath.Join(base, d), 0o755)
+	}
+	os.Mkdir(filepath.Join(base, "a", DirName), 0o755)
+	os.Mkdir(filepath.Join(base, "b", DirName), 0o755)
+	links := map[string]string{"a/x/l1": "../../b/x", "a/l2": "../b", "b/x/l3": "../../a/x/y", "out/l4": "../a/x", "a/x/y/l5": "../../../out/x"}
+	for l, target := range links {
+		if err := os.Symlink(filepath.FromSlash(target), filepath.Join(base, filepath.FromSlash(l))); err != nil {
+			t.Skip(err)
+		}
+	}
+	names := []string{"x", "y", "l1", "l2", "l3", "l4", "l5", ".."}
+	rnd := rand.New(rand.NewPCG(3, 4))
+	for range 300 {
+		p := filepath.Join(base, []string{"a", "b", "out"}[rnd.IntN(3)])
+		for range 1 + rnd.IntN(5) {
+			p += string(filepath.Separator) + names[rnd.IntN(len(names))]
+		}
+		here, err := os.Stat(p)
+		if err != nil || !here.IsDir() {
+			continue
+		}
+		// Paths are joined by hand: filepath.Join cleans, taking .. by
+		// the name before it.
+		sep := string(filepath.Separator)
+		var want os.FileInfo
+		above := mustStatDir(t, filepath.Dir(base))
+		for up := p; ; up += sep + ".." {
+			at, err := os.Stat(up)
+			if err != nil || os.SameFile(at, above) {
+				break
+			}
+			if _, err := os.Lstat(up + sep + DirName); err == nil {
+				want = at
+				break
+			}
+		}
+		got, err := FindRoot(p)
+		switch {
+		case want == nil:
+			if !errors.Is(err, ErrNoCorpus) && strings.HasPrefix(got, base+sep) {
+				t.Errorf("%s: got %s %v, want none", p, got, err)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", p, err)
+		default:
+			if fi, serr := os.Stat(got); serr != nil || !os.SameFile(fi, want) {
+				t.Errorf("%s: got %s, which is not the directory the system finds", p, got)
+			}
+		}
+	}
+}
+
+func mustStatDir(t *testing.T, p string) os.FileInfo {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi
+}
+
+// Where a directory cannot be resolved, where it is is not known: finding
+// its repository fails rather than take one above it.
+func TestARepositoryIsNotFoundFromADirectoryThatCannotBeResolved(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being searched")
+	}
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	os.MkdirAll(filepath.Join(root, DirName), 0o755)
+	inner := filepath.Join(root, "a", "b")
+	os.MkdirAll(filepath.Join(inner, DirName), 0o755)
+	a := filepath.Join(root, "a")
+	os.Chmod(a, 0o600)
+	t.Cleanup(func() { os.Chmod(a, 0o755) })
+	if got, err := FindRoot(inner); err == nil {
+		t.Errorf("got %s and no error", got)
+	}
+}

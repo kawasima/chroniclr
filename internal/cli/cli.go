@@ -34,6 +34,11 @@ type Env struct {
 // OSEnv returns an Env bound to the real process.
 func OSEnv() Env {
 	wd, _ := os.Getwd()
+	if wd != "" {
+		// Getwd may return $PWD, which can be spelled through links.
+		// One that cannot be resolved fails what needs it (FindRoot).
+		wd, _ = corpus.Workdir(wd)
+	}
 	return Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Dir: wd, Getenv: os.Getenv, Now: time.Now, Git: gitOutput}
 }
 

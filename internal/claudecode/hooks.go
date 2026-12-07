@@ -49,6 +49,16 @@ func Handle(in io.Reader, out io.Writer) error {
 		return nil
 	default:
 		h := &handler{input: &input}
+		if filepath.IsAbs(input.Cwd) {
+			// Claude Code gives the directory as the session spelled it,
+			// which can go through links; the system, and Git, resolve
+			// from where it is (corpus.Workdir).
+			cwd, err := corpus.Workdir(input.Cwd)
+			if err != nil {
+				h.fail(fmt.Errorf("could not tell where the working directory %s is: %w", render.PathWord(input.Cwd), err))
+			}
+			input.Cwd = cwd
+		}
 		result = h.dispatch()
 		err = errors.Join(h.failures...)
 		if h.lost {

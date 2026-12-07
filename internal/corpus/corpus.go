@@ -67,11 +67,18 @@ type Corpus struct {
 
 // FindRoot walks up from start to the nearest directory that is the root
 // of a corpus (IsRoot). start need not exist: a file about to be created
-// is in the corpus above it.
+// is in the corpus above it. It walks up from where start leads, with its
+// symbolic links resolved (Workdir), as the system goes up by .., never
+// up the names start is spelled with: going up a path through a link goes
+// up the directory holding the link instead.
 func FindRoot(start string) (string, error) {
-	dir, err := filepath.Abs(start)
+	abs, err := absolute(start)
 	if err != nil {
 		return "", err
+	}
+	dir, err := Workdir(abs)
+	if err != nil {
+		return "", fmt.Errorf("could not tell where the directory to find a repository from is: %w", err)
 	}
 	for !IsRoot(dir) {
 		parent := filepath.Dir(dir)

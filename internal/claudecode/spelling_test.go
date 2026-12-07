@@ -317,3 +317,55 @@ func TestChangesUnderACorpusBelowTheTopAreSeenInAnyCase(t *testing.T) {
 		})
 	}
 }
+
+// The working directory is where it leads: a session started in a link to
+// another repository's directory watches that repository, the one the
+// system and Git find there, not the one holding the link.
+func TestTheWorkingDirectoryIsWhereItLeads(t *testing.T) {
+	t.Parallel()
+	a, b := repo(t), repo(t)
+	write(t, b, "src/ast/Node.java", "class Node {}\n")
+	git(t, b, "init", "-q", "--template=")
+	git(t, b, "add", ".")
+	git(t, b, "commit", "-qm", "init")
+	cwd := filepath.Join(a, "vendor")
+	if err := os.Symlink(filepath.Join(b, "src"), cwd); err != nil {
+		t.Skip(err)
+	}
+	start(t, cwd)
+	write(t, b, "src/ast/Node.java", "class Changed {}\n")
+	if ctx := shell(t, cwd, nil, "true", ""); !strings.Contains(ctx, preferredID) {
+		t.Errorf("the change where the working directory is was not told: %s", ctx)
+	}
+}
+
+// A path a command names that cannot be examined may be a file the command
+// changes, so the check is told as not made.
+func TestAPathACommandNamesThatCannotBeExaminedIsTold(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being searched")
+	}
+	root := repo(t)
+	write(t, root, "src/ast/Node.java", "class Node {}\n")
+	dir := filepath.Join(root, "src", "ast")
+	os.Chmod(dir, 0o600)
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	_, raw, _ := fireFailing(t, root, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "cat src/ast/Node.java"}})
+	if !strings.Contains(raw, "could not tell") {
+		t.Errorf("not told: %s", raw)
+	}
+}
+
+// A word of a command that cannot name a file, such as one longer than a
+// name may be, is not a check that failed.
+func TestAWordThatCannotBeAPathIsNotAFailure(t *testing.T) {
+	t.Parallel()
+	root := repo(t)
+	_, raw, err := fireFailing(t, root, map[string]any{"hook_event_name": "PostToolUse", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "echo " + strings.Repeat("x", 300)}})
+	if err != nil || strings.Contains(raw, "could not") {
+		t.Errorf("told as a failure: %v %s", err, raw)
+	}
+}

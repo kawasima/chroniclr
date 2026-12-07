@@ -139,9 +139,11 @@ func unique(names []string) []string {
 	return out
 }
 
-// Where the directory watched is gone, or another thing is in its place, a
-// link to a directory included, which files Git names are in it is not
-// known: the observation fails rather than find nothing changed.
+// Where the directory watched is gone, which files Git names are in it is
+// not known: the observation fails rather than find nothing changed. A
+// link put at its path leads to where the directory went, which is
+// observed: the path is the session's, resolved as the system does, and
+// the files Git still names at the old path are gone from there.
 func TestSinceFailsWhereTheDirectoryIsGone(t *testing.T) {
 	t.Parallel()
 	for _, then := range []string{"removed", "linked"} {
@@ -159,9 +161,35 @@ func TestSinceFailsWhereTheDirectoryIsGone(t *testing.T) {
 					t.Skip(err)
 				}
 			}
-			if changed, _, err := Since(sub, before); err == nil {
+			changed, _, err := Since(sub, before)
+			switch {
+			case then == "removed" && err == nil:
 				t.Errorf("got %q and no error", changed)
+			case then == "linked" && (err != nil || !slices.Equal(changed, []string{"a", "b"})):
+				t.Errorf("got %q, %v, want a and b", changed, err)
 			}
 		})
+	}
+}
+
+// Two snapshots are compared only when they are of one tree: where the
+// tree's top is found elsewhere, as when a nested repository's .git is
+// removed and the tree above holds the directory, the paths of the two
+// are not paths of one tree, and the whole is reported.
+func TestSinceComparesOnlySnapshotsOfOneTree(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, ".gitignore"), "n/\n")
+	n := filepath.Join(top, "n")
+	nest(t, n)
+	put(t, filepath.Join(n, "sub", "a"), "dirty\n")
+	before, err := Take(n, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(n, ".git"))
+	put(t, filepath.Join(n, "sub", "a"), "dirty again\n")
+	if changed, _ := since(t, n, before); !slices.Equal(changed, []string{"./"}) {
+		t.Errorf("got %q, want the whole tree", changed)
 	}
 }

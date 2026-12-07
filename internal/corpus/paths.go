@@ -281,6 +281,22 @@ func Path(dir, p string) (string, error) {
 	return forms[0], nil
 }
 
+// Workdir returns the directory the absolute path dir leads to, as the
+// system takes it, with its symbolic links resolved. A working directory
+// is taken in this way, since the system resolves a relative path from
+// where the working directory is, not from how it was spelled, and every
+// path worked out from it, joined, made relative or walked up, is then
+// worked out on names that are directories. Where dir cannot be resolved,
+// where it is is not known, which is an error, naming no path, and dir is
+// returned as given.
+func Workdir(dir string) (string, error) {
+	resolved, _, _, err := walk(dir)
+	if err != nil {
+		return dir, bare(err)
+	}
+	return resolved, nil
+}
+
 // Resolve returns the absolute path p with its symbolic links resolved,
 // as the system resolves it when p is opened (resolve).
 func Resolve(p string) (string, error) { return resolve(p) }
@@ -535,9 +551,12 @@ func (n *Names) entryOf(dir, name string, target fs.FileInfo) (string, error) {
 	return found, nil
 }
 
-// absent reports whether err says that nothing is at a path: the path, or
+// Absent reports whether err says that nothing is at a path: the path, or
 // a directory on the way to it, is not there or is not a directory. Any
-// other error leaves what is there unknown.
+// other error leaves what is there unknown, which is a failure to tell,
+// never an answer.
+func Absent(err error) bool { return absent(err) }
+
 func absent(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
