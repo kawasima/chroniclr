@@ -1,0 +1,104 @@
+id: D-27SGN26YZKR9
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path given to it and read from it relative to the top. What a path holds is decided for each moment Git records apart, never from one of them: a moment (HEAD, the index, the working tree, a commit compared) holds a file at a path when its mode there is a file''s, and a repository is nested at a path while its directory holds .git, looked for wherever any moment has a submodule or Git lists a repository it does not track. Git''s status settles a file only where Git looks: a file the index marks as assumed unchanged or to be skipped, and every file in a submodule''s directory that is not a repository, are examined by Chroniclr in place of what the status says of them, nothing of it kept, and a marked file that is not there is recorded as absent, so that its going and its coming back, a sparse checkout''s included, are changes. Every nested repository, clean or not, is recorded and compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, and one that is gone changed every file under its directory, kept as the directory with a trailing slash, which concerns every scope that could hold a file under it. A file replaced by a repository, or the reverse, is both changes. Anything Git could not do there, by failing or by a warning on stderr while succeeding, fails the observation.'
+rationale: 'A snapshot rests on one rule: a file it does not list holds what HEAD does, and what the status says of a listed file is true of it. For a path Git does not look at, neither holds unless Chroniclr''s own examination replaces the status: left out when it is not there, a marked file was taken to hold HEAD''s, so a file marked and removed in one command was not seen; and a file the status called different from HEAD, from an index Git compared with nothing, stayed called so after its content was examined. So an examined path is listed whatever it holds, absent included, and whether it differs from HEAD is left to Git comparing files. A file that is not there holds something else than one that is, so a sparse checkout bringing a file in or taking it away is a change like any other. Whether a directory is in a working tree, or is a repository, is a fact of the file system, and each moment Git records is decided by its own mode. Listing the index once per observation finds the marked files and the submodules. A submodule''s entry holds a commit of another repository, not its files, so each nested repository is compared with itself, and the files of one that is gone are stood for by its directory.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'D-ZHFESKVENW4J examined the files Git does not look at as an addition to the status. A further review of PR #19, pasted into the session without an author, showed with Git 2.47.3 that a file marked assume-unchanged or skip-worktree and removed in one command was not seen, and that a change staged, marked assume-unchanged and put back was reported, and asked that sparse checkouts be defined. Both came from keeping what the status said of a path Chroniclr examined.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, in nested repositories too, whatever state Git shows them in
+  priority: must
+- id: K2
+  text: What cannot be observed is a failure, and what cannot be listed is not shown as a complete list
+  priority: must
+- id: K3
+  text: No setting of how Git shows its output changes what is found
+  priority: high
+- id: K4
+  text: An ordinary observation costs little next to git status
+  priority: high
+options:
+- id: O1
+  text: Examine the paths Git does not look at in place of the status, listing each whatever it holds, absent included
+  chosen: true
+- id: O2
+  text: Examine those paths in addition to the status, listing only files that are there
+  chosen: false
+  rejectedBecause: A marked file removed was taken to hold HEAD's, and the status's verdict on a marked file outlived its examination. Chosen in D-ZHFESKVENW4J.
+- id: O3
+  text: Take a submodule not checked out to hold no files, and trust the status for every other file
+  chosen: false
+  rejectedBecause: Git does not look into a submodule's directory without .git, nor at a marked file. Chosen in D-HHAS4YR4B3YB.
+- id: O4
+  text: Leave a sparse checkout's files that are not there out of the snapshot
+  chosen: false
+  rejectedBecause: A file that is not there would be taken to hold HEAD's, so one removed while marked would be missed, which is the same fault.
+- id: O5
+  text: Fail the observation where Git does not look and files are there
+  chosen: false
+  rejectedBecause: It would fail at every hook while a person keeps such a file on purpose, as a local file marked skip-worktree.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: For a file not marked, marked assumed unchanged and marked skip-worktree alike, a change, a removal, a mark set as the file changes or goes, and a file absent and put back are reported, and a file left alone, a change staged and put back, and a mark taken off are not.
+  claims:
+  - C1
+- option: O2
+  criterion: K1
+  stance: con
+  text: With the earlier code, removing a file as it is marked is not reported and a change staged, marked and put back is.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: con
+  text: In a sparse checkout every file outside it is in every snapshot, which the session state keeps and writes at every hook.
+claims:
+- id: C1
+  text: TestSinceReportsWhatFilesHoldNotWhatGitSays passes with the table of marks and changes, and TestSubmodulesAreSeenWhenClean passes.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7d91b98
+- id: C2
+  text: With internal/worktree/worktree.go as at git:4edd5f0, the table's cases of a file marked as it is removed, a change staged, marked and put back, and a marked file absent and put back as HEAD has it fail.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/worktree_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7d91b98
+consequences:
+  expected:
+  - Widening a sparse checkout reports the files it brings in, and narrowing it the files it takes away.
+  acceptedTradeoffs:
+  - A repository whose .git is somewhere else, through GIT_DIR or core.worktree, is not found.
+  - A removed nested repository concerns every decision whose scope could hold a file under it, including some that held none of its files.
+  - A pattern with a brace is taken to reach into any directory.
+  - A nested repository inside an ignored directory is not seen.
+  - Every file in a submodule's directory without .git is examined at every observation, ignored or not.
+  - Every observation costs one more Git process.
+  - In a sparse checkout the session state holds every file outside it as absent.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Sparse checkouts large enough that the session state's size slows hooks.
+- text: Git gains another way to take a file as unchanged without looking at it.
+supersedes:
+- D-ZHFESKVENW4J
+recorded:
+  at: '2026-12-07T00:54:43Z'
+  by: agent:claude-code
+  session: d4ffd31d-165b-4481-b689-565b69821c2a
+  baseCommit: 7d91b98ef668f5fefb1b25c1f7f6f69b6a7a04de
