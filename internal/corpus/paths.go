@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -41,7 +42,7 @@ type Place struct {
 // was found is returned with an error for what could not be; an error
 // names no path.
 func (n *Names) Places(path string) ([]Place, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := absolute(path)
 	if err != nil {
 		return nil, bare(err)
 	}
@@ -83,7 +84,7 @@ func (n *Names) Places(path string) ([]Place, error) {
 // are spellings of the file all the same. An error names no path: the
 // caller shows the one it was given.
 func (n *Names) RelPaths(root, path string) ([]string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := absolute(path)
 	if err != nil {
 		return nil, bare(err)
 	}
@@ -95,7 +96,7 @@ func (n *Names) RelPaths(root, path string) ([]string, error) {
 // below returns the spellings below root of the file whose absolute forms,
 // as written and resolved (linked), are forms.
 func (n *Names) below(root string, forms []string) ([]string, error) {
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := absolute(root)
 	if err != nil {
 		return nil, bare(err)
 	}
@@ -175,43 +176,74 @@ func meet(roots []string, p string) (string, string, error) {
 	}
 }
 
-// Canonical returns one spelling for an existing directory, whichever path
-// reached it: symbolic links resolved, and names as the file system stores
-// them. State kept per repository is keyed by it, so that two paths to the
-// same repository are one repository. An error names no path.
-func (n *Names) Canonical(dir string) (string, error) {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return "", bare(err)
+// linked returns the forms of the absolute path abs, without duplicates:
+// as written, cleaned, and with symbolic links resolved (resolve). Cleaning
+// takes .. by the name before it, which after a symbolic link names
+// another directory than the system reaches, so the written form is one
+// only when it reaches the file: when it has no .., or resolves where abs
+// does. When abs cannot be resolved, the written form if it is one, and
+// why.
+func linked(abs string) ([]string, error) {
+	written := filepath.Clean(abs)
+	plain := !slices.Contains(strings.Split(abs, string(filepath.Separator)), "..")
+	resolved, err := resolve(abs)
+	switch {
+	case err != nil && plain:
+		return []string{written}, bare(err)
+	case err != nil:
+		return nil, bare(err)
+	case written == resolved:
+		return []string{resolved}, nil
+	case plain:
+		return []string{written, resolved}, nil
 	}
-	r, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", bare(err)
+	if r, err := resolve(written); err == nil && r == resolved {
+		return []string{written, resolved}, nil
 	}
-	if s, ok := storedResolved(r); ok {
-		return s, nil
-	}
-	vol := filepath.VolumeName(r)
-	top := vol + string(filepath.Separator)
-	below, err := n.storedBelow(top, strings.TrimPrefix(r[len(vol):], string(filepath.Separator)))
-	if err != nil {
-		return "", bare(err)
-	}
-	return filepath.Join(top, below), nil
+	return []string{resolved}, nil
 }
 
-// linked returns the absolute path abs as written and with symbolic links
-// resolved, without duplicates; when the links cannot be resolved, abs
-// alone and why.
-func linked(abs string) ([]string, error) {
-	resolved, err := evalExisting(abs)
-	if err != nil {
-		return []string{abs}, bare(err)
+// Abs returns the path p names from the directory dir as the system
+// resolves it. On Windows, which takes .. by the name before it, that is
+// the joined path cleaned; elsewhere .. leaves whatever directory a
+// symbolic link before it led to, so p is joined as written, since
+// cleaning first could name another file (resolve).
+func Abs(dir, p string) string {
+	switch {
+	case dotDotByName && filepath.IsAbs(p):
+		return filepath.Clean(p)
+	case dotDotByName:
+		return filepath.Join(dir, p)
+	case filepath.IsAbs(p) || dir == "":
+		return p
 	}
-	if resolved == abs {
-		return []string{abs}, nil
+	return dir + string(filepath.Separator) + p
+}
+
+// Path returns the absolute path p names from the directory dir (Abs),
+// spelled so that cleaning it or joining names to it keeps it where it
+// leads: as written and cleaned when that reaches where p does, else with
+// its symbolic links resolved (linked). A path taken in from outside goes
+// through it once, and is then joined and cleaned freely.
+func Path(dir, p string) (string, error) {
+	forms, err := linked(Abs(dir, p))
+	if len(forms) == 0 {
+		return "", err
 	}
-	return []string{abs, resolved}, nil
+	return forms[0], nil
+}
+
+// dotDotByName is whether the system takes .. by the name before it, as
+// Windows does, rather than by the directory reached.
+const dotDotByName = runtime.GOOS == "windows"
+
+// absolute returns p from the working directory (Abs).
+func absolute(p string) (string, error) {
+	if filepath.IsAbs(p) {
+		return Abs("", p), nil
+	}
+	wd, err := os.Getwd()
+	return Abs(wd, p), err
 }
 
 // under returns the part of p below dir, when p is spelled under dir.
@@ -235,59 +267,72 @@ func bare(err error) error {
 // allows (filepath.EvalSymlinks allows 255).
 const maxLinks = 40
 
-// evalExisting resolves the symbolic links of p, so a file that is about to
-// be created still maps where it will be: the longest existing prefix is
-// resolved and the rest kept as written, and a link whose target is not
-// there yet, such as alias.java -> src/New.java, is followed to its target,
-// where writing through it creates the file. Only a path that is not there
-// is taken as one to be created: any other failure, such as a loop of links
-// or a directory that cannot be searched, is returned.
-func evalExisting(p string) (string, error) {
-	return evalLinks(p, 0)
+// resolve returns the absolute path p with its symbolic links resolved, as
+// the system resolves it when p is opened or created: each name in turn,
+// a .. leaving the directory reached so far, whatever names led there. A
+// file about to be created maps where it will be: from the first name
+// that is not there the rest is kept as written, and a link whose target
+// is not there yet, such as alias.java -> src/New.java, is followed to
+// its target, where writing through it creates the file. A .. after a name
+// that is not there names nothing the system could create, and is an
+// error, as is any failure other than a name not being there, such as a
+// loop of links or a directory that cannot be searched.
+func resolve(p string) (string, error) {
+	if dotDotByName {
+		p = filepath.Clean(p)
+	}
+	if r, err := filepath.EvalSymlinks(p); !absent(err) {
+		return r, err
+	}
+	sep := string(filepath.Separator)
+	vol := filepath.VolumeName(p)
+	done, rest := vol+sep, strings.Split(p[len(vol):], sep)
+	for links := 0; len(rest) > 0; {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			done = filepath.Dir(done)
+			continue
+		}
+		at := filepath.Join(done, name)
+		fi, err := os.Lstat(at)
+		switch {
+		case absent(err) && slices.Contains(rest, ".."):
+			return "", errPastMissing
+		case absent(err):
+			return filepath.Join(append([]string{at}, rest...)...), nil
+		case err != nil:
+			return "", err
+		case fi.Mode()&fs.ModeSymlink == 0:
+			done = at
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", errTooManyLinks
+		}
+		target, err := os.Readlink(at)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			v := filepath.VolumeName(target)
+			done, target = v+sep, target[len(v):]
+		}
+		rest = append(strings.Split(target, sep), rest...)
+		if dotDotByName {
+			// The target is taken from the link's directory by name too.
+			q := filepath.Clean(done + sep + strings.Join(rest, sep))
+			v := filepath.VolumeName(q)
+			done, rest = v+sep, strings.Split(q[len(v):], sep)
+		}
+	}
+	return done, nil
 }
 
-func evalLinks(p string, links int) (string, error) {
-	r, err := filepath.EvalSymlinks(p)
-	if err == nil {
-		return r, nil
-	}
-	if !absent(err) {
-		return "", err
-	}
-	// EvalSymlinks says that something on the way is not there: p itself,
-	// a directory above it, or the target of a link among them.
-	parent := filepath.Dir(p)
-	if parent == p {
-		return "", err
-	}
-	dir, err := evalLinks(parent, links)
-	if err != nil {
-		return "", err
-	}
-	at := filepath.Join(dir, filepath.Base(p))
-	fi, err := os.Lstat(at)
-	switch {
-	case absent(err):
-		return at, nil
-	case err != nil:
-		return "", err
-	case fi.Mode()&fs.ModeSymlink == 0:
-		// It is there now, though EvalSymlinks did not find it: it came
-		// while p was being resolved.
-		return at, nil
-	}
-	if links++; links > maxLinks {
-		return "", errTooManyLinks
-	}
-	target, err := os.Readlink(at)
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dir, target)
-	}
-	return evalLinks(target, links)
-}
+var errPastMissing = errors.New("a .. follows a directory that is not there, so the path names nothing that could be created")
 
 var errTooManyLinks = errors.New("too many levels of symbolic links")
 

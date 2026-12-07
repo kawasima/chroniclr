@@ -18,9 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -335,6 +337,34 @@ type State struct {
 	Agents map[string]*Context `json:"agents,omitempty"`
 	Turn   Turn                `json:"turn"`
 	Work   Work                `json:"work"`
+}
+
+// Root returns the path under which s keeps what concerns the repository at
+// dir: the one it already keeps that is the same directory, whichever path
+// reached it, through a symbolic link or in another case, or else dir.
+// Sameness is the file system's (os.SameFile), not a spelling, so it needs
+// no name to be read, and a directory that cannot be looked at is kept
+// under the path given, which is at worst a second key for it.
+func (s *State) Root(dir string) string {
+	known := slices.Collect(maps.Keys(s.Work.Trees))
+	known = append(known, s.Turn.Roots...)
+	for _, c := range append([]*Context{&s.Context}, slices.Collect(maps.Values(s.Agents))...) {
+		known = slices.AppendSeq(known, maps.Keys(c.Problems))
+	}
+	if slices.Contains(known, dir) {
+		return dir
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return dir
+	}
+	slices.Sort(known)
+	for _, k := range slices.Compact(known) {
+		if ki, err := os.Stat(k); err == nil && os.SameFile(fi, ki) {
+			return k
+		}
+	}
+	return dir
 }
 
 // Agent returns the context of the subagent id, or the main one for "".

@@ -220,7 +220,7 @@ func (h *handler) spellings(root, rel string) ([]string, bool) {
 	}
 	stored, err := h.names.Stored(root, name)
 	if err != nil {
-		h.fail(fmt.Errorf("could not tell every spelling of %s: %w", render.PathWord(filepath.Join(root, name)), err))
+		h.fail(unspelled(filepath.Join(root, name), err))
 	} else if stored != name {
 		if dir {
 			stored += "/"
@@ -253,11 +253,7 @@ func (h *handler) namedPlaces() []corpus.Place {
 		if strings.HasPrefix(w, "-") {
 			continue
 		}
-		path := w
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(h.input.Cwd, path)
-		}
-		path = filepath.Clean(path)
+		path := corpus.Abs(h.input.Cwd, w)
 		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || slices.Contains(named, path) {
 			continue
 		}

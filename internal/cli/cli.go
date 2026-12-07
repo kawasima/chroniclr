@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -110,14 +109,11 @@ func corpusRoot(env Env) (string, error) {
 	if env.Root == "" {
 		return corpus.FindRoot(env.Dir)
 	}
-	root := env.Root
-	if !filepath.IsAbs(root) {
-		root = filepath.Join(env.Dir, root)
-	}
-	if !corpus.IsRoot(root) {
+	root, err := corpus.Path(env.Dir, env.Root)
+	if err != nil || !corpus.IsRoot(root) {
 		return "", fmt.Errorf("--root %s: no %s there", render.Word(env.Root), corpus.DirName)
 	}
-	return filepath.Clean(root), nil
+	return root, nil
 }
 
 func loadCorpus(env Env) (*corpus.Corpus, error) {

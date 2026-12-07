@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -50,7 +49,9 @@ func TestAnEditWhoseSpellingCannotBeFoundIsToldUnchecked(t *testing.T) {
 	}
 	var o hookOut
 	json.Unmarshal(out.Bytes(), &o)
-	if hs := o.HookSpecificOutput; denied(o) || !strings.Contains(hs.AdditionalContext, "could not finish its PreToolUse hook") {
+	// The decisions told are what the spellings found suggest, which a
+	// spelling not found could add to or exclude the file from.
+	if hs := o.HookSpecificOutput; denied(o) || !strings.Contains(hs.AdditionalContext, "could not finish its PreToolUse hook") || !strings.Contains(hs.AdditionalContext, "add to or exclude") {
 		t.Errorf("got %s", out.String())
 	}
 }
@@ -86,32 +87,19 @@ func unspellable(t *testing.T, root string) {
 }
 
 // A context reset is a fact of the session, not of a corpus: compaction
-// and clear forget what was read even when the working directory's corpus
-// cannot be resolved.
-func TestAResetForgetsReadingWhenTheRootCannotBeResolved(t *testing.T) {
+// and clear forget what was read even when the working directory has no
+// corpus.
+func TestAResetForgetsReadingWithoutACorpus(t *testing.T) {
 	t.Parallel()
 	for _, source := range []string{"compact", "clear"} {
 		t.Run(source, func(t *testing.T) {
 			t.Parallel()
 			root := fixture(t)
-			loop := filepath.Join(root, "loop")
-			if err := os.Symlink("loop", loop); err != nil {
-				t.Skip(err)
-			}
-			if r, err := corpus.FindRoot(filepath.Join(loop, "x")); err == nil {
-				if _, err := new(corpus.Names).Canonical(r); err == nil {
-					t.Skip("a loop of links does not keep the root from being spelled here")
-				}
-			}
 			explainAll(t, root, preferredID)
 			if denied(edit(t, root, "src/ast/Node.java")) {
 				t.Fatal("refused after reading")
 			}
-			// The corpus found from inside the loop cannot be spelled.
-			_, raw, err := fireFailing(t, filepath.Join(loop, "x"), map[string]any{"hook_event_name": "SessionStart", "source": source})
-			if err == nil || !strings.Contains(raw, "could not finish its SessionStart hook") {
-				t.Fatalf("not told: %v %s", err, raw)
-			}
+			fire(t, t.TempDir(), map[string]any{"hook_event_name": "SessionStart", "source": source})
 			if !denied(edit(t, root, "src/ast/Node.java")) {
 				t.Errorf("what was read survived %s", source)
 			}
@@ -231,5 +219,26 @@ func TestAChangeGitNamesInAnotherCaseIsInTheScopesOfTheStoredName(t *testing.T) 
 	write(t, root, "src/ast/Node.java", "class Changed {}\n")
 	if ctx := shell(t, root, nil, "true", ""); !strings.Contains(ctx, preferredID) {
 		t.Errorf("src/ast/** was not told: %s", ctx)
+	}
+}
+
+// A repository is told apart from others by the file system, not by the
+// names above it: one under a directory that can be searched but not
+// listed is checked and watched as any other.
+func TestARepositoryUnderADirectoryThatCannotBeListedIsChecked(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being listed")
+	}
+	parent := canonicalTemp(t)
+	root := filepath.Join(parent, "repo")
+	os.Mkdir(root, 0o755)
+	writeFixture(t, root)
+	os.Chmod(parent, 0o311)
+	t.Cleanup(func() { os.Chmod(parent, 0o755) })
+	o, raw, err := fireFailing(t, root, map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "ast", "Node.java")}})
+	if err != nil || !denied(o) {
+		t.Errorf("not checked: %v %s", err, raw)
 	}
 }

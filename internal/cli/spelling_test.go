@@ -32,7 +32,7 @@ func TestResolveListsWhatItFoundWhenASpellingCannotBeFound(t *testing.T) {
 	os.Chmod(ast, 0o311)
 	t.Cleanup(func() { os.Chmod(ast, 0o755) })
 	r := run(t, dir, "", nil, "resolve", "--path", "src/ast/Node.java")
-	if r.code != 0 || !strings.Contains(r.stdout, "Incomplete: not every spelling") || !strings.Contains(r.stdout, id) {
+	if r.code != 0 || !strings.Contains(r.stdout, "Incomplete: not every spelling") || !strings.Contains(r.stdout, "in an exclusion of one listed") || !strings.Contains(r.stdout, id) {
 		t.Errorf("code %d: %s%s", r.code, r.stdout, r.stderr)
 	}
 	r = run(t, dir, "", nil, "resolve", "--path", "src/ast/Node.java", "--json")

@@ -2,10 +2,13 @@ package corpus
 
 import (
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/decision"
@@ -178,19 +181,6 @@ func TestRelPathsComposeCaseAndLinks(t *testing.T) {
 	}
 }
 
-// Two spellings of one directory are one canonical spelling.
-func TestCanonicalIsOneSpellingOfADirectory(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "Repo")
-	os.Mkdir(dir, 0o755)
-	other := insensitive(t, filepath.Dir(dir), "rEPO")
-	a, err1 := new(Names).Canonical(dir)
-	b, err2 := new(Names).Canonical(other)
-	if err1 != nil || err2 != nil || a != b || filepath.Base(a) != "Repo" {
-		t.Errorf("Canonical: %q %v, %q %v", a, err1, b, err2)
-	}
-}
-
 // Where case and normalization tell names apart, the names are files of
 // their own: each is its own spelling, while scopes, compared in NFC, hold
 // both names that differ only in normalization.
@@ -257,4 +247,72 @@ func TestPlacesAreEveryRepositoryAPathReaches(t *testing.T) {
 			t.Errorf("%s: got %v %v, want %v", c.path, got, err, c.want)
 		}
 	}
+}
+
+// Every spelling found for a file not yet created reaches the file that
+// writing through the path creates, whatever links and .. it goes through:
+// the file system, not the string, says where a path leads. The paths are
+// the reviewed cases and random ones over links whose targets climb with
+// .. from where they lead.
+func TestSpellingsReachTheFileWritingCreates(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "src", "deep"), 0o755)
+	links := map[string]string{
+		"jump":        "src/deep",
+		"alias.java":  "jump/../New.java",
+		"abs.java":    root + "/jump/../Abs.java",
+		"chain.java":  "alias2.java",
+		"alias2.java": "jump/../../Chain.java",
+		"up":          "src/deep/..",
+	}
+	for name, target := range links {
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Skip(err)
+		}
+	}
+	paths := []string{"alias.java", "abs.java", "chain.java", "jump/../Written.java", "up/deep/../W2.java", "jump/./../../W3.java"}
+	words := []string{"jump", "up", "src", "deep", "..", ".", "jump/..", "up/.."}
+	rnd := rand.New(rand.NewPCG(1, 2))
+	for i := range 200 {
+		var p []string
+		for range 1 + rnd.IntN(4) {
+			p = append(p, words[rnd.IntN(len(words))])
+		}
+		paths = append(paths, strings.Join(append(p, fmt.Sprintf("R%d.java", i)), "/"))
+	}
+	created := 0
+	for _, rel := range paths {
+		path := root + string(filepath.Separator) + filepath.FromSlash(rel)
+		rels, err := new(Names).RelPaths(root, path)
+		if os.WriteFile(path, nil, 0o644) != nil {
+			continue // nothing can be created there
+		}
+		created++
+		file, _ := os.Stat(path)
+		if err != nil {
+			t.Errorf("%s: %v", rel, err)
+		}
+		inside := false
+		for _, r := range rels {
+			fi, serr := os.Stat(filepath.Join(root, filepath.FromSlash(r)))
+			if serr != nil || !os.SameFile(fi, file) {
+				t.Errorf("%s: spelling %s does not reach the file created", rel, r)
+			}
+			inside = true
+		}
+		if !inside && strings.HasPrefix(evalOrSelf(path), evalOrSelf(root)+string(filepath.Separator)) {
+			t.Errorf("%s: the file created is in the repository, with no spelling", rel)
+		}
+	}
+	if created < len(paths)/4 {
+		t.Errorf("only %d of %d paths could be written", created, len(paths))
+	}
+}
+
+func evalOrSelf(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }

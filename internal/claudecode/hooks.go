@@ -98,7 +98,8 @@ type handler struct {
 	// each at most once.
 	corpora map[string]*corpus.Corpus
 	// names looks up the places and spellings of paths, reading each
-	// directory once in this hook.
+	// directory once in this hook. Repositories are told apart by the
+	// file system, by the session (session.State.Root), not by name.
 	names corpus.Names
 	// invocations holds how to reach each corpus from the working
 	// directory (invocationFor), by root.
@@ -172,7 +173,7 @@ var events = map[string]func(*handler) *output{
 			s.Turn = session.Turn{}
 			s.Work.Restart()
 			if found {
-				s.Work.Meet(root)
+				s.Work.Meet(s.Root(root))
 			}
 			n := newNotice()
 			person, _ := unobserved(n, &s.Work)
@@ -274,7 +275,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget, *notice) bool) *o
 	return h.update(true, func(s *session.State) *output {
 		n := newNotice()
 		stop := false
-		for _, p := range places {
+		for _, p := range keyed(s, places) {
 			t := h.target(p)
 			s.Loaded(t.corpus.Root, t.corpus.Diagnostics)
 			s.Work.Meet(t.corpus.Root)
@@ -297,22 +298,32 @@ func (h *handler) withFile(fn func(*session.State, fileTarget, *notice) bool) *o
 }
 
 // places returns every corpus that holds the file at path, written
-// relative to the working directory or not (corpus.Names.Places), each
-// once under its canonical root (findRoot), with the file's spellings in
-// it. What could not be found is a failure.
+// relative to the working directory or not (corpus.Names.Places), with the
+// file's spellings in it. What could not be found is a failure.
 func (h *handler) places(path string) []corpus.Place {
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(h.input.Cwd, path)
-	}
-	found, err := h.names.Places(path)
+	found, err := h.names.Places(corpus.Abs(h.input.Cwd, path))
 	if err != nil {
-		h.fail(fmt.Errorf("could not tell every repository and spelling of %s: %w", render.PathWord(path), err))
+		h.fail(unspelled(path, err))
 	}
+	return found
+}
+
+// unspelled is the failure of finding every spelling of path, and says
+// what the decisions told for it are then: those that the spellings found
+// reach, which a spelling not found could add to or, by an exclusion,
+// take from.
+func unspelled(path string, err error) error {
+	return fmt.Errorf("could not tell every repository and spelling of %s, so the decisions told for it are those its spellings found reach, which a spelling not found could add to or exclude it from: %w", render.PathWord(path), err)
+}
+
+// keyed returns places under the roots the session keeps them by
+// (session.State.Root), each repository once.
+func keyed(s *session.State, places []corpus.Place) []corpus.Place {
 	var out []corpus.Place
-	for _, p := range found {
-		root, ok := h.canonical(p.Root)
-		if ok && !slices.ContainsFunc(out, func(q corpus.Place) bool { return q.Root == root }) {
-			out = append(out, corpus.Place{Root: root, Rels: p.Rels})
+	for _, p := range places {
+		p.Root = s.Root(p.Root)
+		if !slices.ContainsFunc(out, func(q corpus.Place) bool { return q.Root == p.Root || sameDir(q.Root, p.Root) }) {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -340,43 +351,22 @@ func (h *handler) invocationFor(root string) render.Invocation {
 }
 
 func (h *handler) newInvocation(root string) render.Invocation {
+	// Paths are shown relative to the working directory when it is in the
+	// repository, from the root as the working directory spells it.
 	cwd := h.input.Cwd
-	r, err := corpus.FindRoot(cwd)
-	// Paths are shown relative to the working directory, in the spelling
-	// roots are kept in (findRoot). A working directory without one only
-	// shows paths that could have been relative as absolute.
-	dir, cerr := h.names.Canonical(cwd)
-	if cerr != nil {
-		dir = cwd
+	if r, err := corpus.FindRoot(cwd); err == nil && sameDir(r, root) {
+		return render.NewInvocation(cwd, r, false)
 	}
-	return render.NewInvocation(dir, root, err != nil || !sameDir(r, root))
+	return render.NewInvocation(cwd, root, true)
 }
 
-// findRoot finds the corpus above start, spelled canonically, and reports
-// whether there is one; one that cannot be spelled is a failure.
+// findRoot finds the corpus above start and reports whether there is one.
 func (h *handler) findRoot(start string) (string, bool) {
 	root, err := corpus.FindRoot(start)
-	if errors.Is(err, corpus.ErrNoCorpus) {
-		return "", false
-	}
-	if err != nil {
+	if !errors.Is(err, corpus.ErrNoCorpus) {
 		h.fail(err)
-		return "", false
 	}
-	return h.canonical(root)
-}
-
-// canonical returns the canonical spelling of the corpus root found as
-// root: everything the hooks keep per corpus is keyed by it, and two paths
-// to one repository must not make two of it. One that cannot be found is
-// a failure.
-func (h *handler) canonical(root string) (string, bool) {
-	c, err := h.names.Canonical(root)
-	if err != nil {
-		h.fail(fmt.Errorf("could not tell how the file system spells the repository at %s: %w", render.PathWord(root), err))
-		return "", false
-	}
-	return c, true
+	return root, err == nil
 }
 
 func sameDir(a, b string) bool {
@@ -389,17 +379,15 @@ func (h *handler) sessionStart() *output {
 	session.Prune(sessionsKept)
 	// A context that was reset is reset whether or not a corpus is found.
 	root, found := h.findRoot(h.input.Cwd)
-	var c *corpus.Corpus
-	if found {
-		c = h.corpus(root)
-	}
-	return h.update(c != nil, func(s *session.State) *output {
+	return h.update(found, func(s *session.State) *output {
 		if h.input.Source == "compact" || h.input.Source == "clear" {
 			s.NextEpoch(h.input.AgentID)
 		}
-		if c == nil {
+		if !found {
 			return nil
 		}
+		root := s.Root(root)
+		c := h.corpus(root)
 		// What is told is told to the context of the agent that starts.
 		ctx := h.ctx(s)
 		s.Loaded(c.Root, c.Diagnostics)
@@ -877,7 +865,7 @@ func (h *handler) beforeBash() *output {
 	}
 	return h.update(true, func(s *session.State) *output {
 		for _, root := range roots {
-			s.Work.Meet(root)
+			s.Work.Meet(s.Root(root))
 		}
 		return nil
 	})
@@ -906,7 +894,7 @@ func (h *handler) afterBash(succeeded bool) *output {
 			c.Receive(r.DecisionID, r.ContentHash)
 		}
 		for _, root := range roots {
-			s.Work.Meet(root) // first met here: compared from now on
+			s.Work.Meet(s.Root(root)) // first met here: compared from now on
 		}
 		observed := s.Work.ObserveAll()
 		n := newNotice()
@@ -919,7 +907,7 @@ func (h *handler) afterBash(succeeded bool) *output {
 			howToRead: "and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
 		})
 		hinted := map[string]bool{}
-		for _, p := range places {
+		for _, p := range keyed(s, places) {
 			target := h.target(p)
 			if len(target.rels) == 0 || target.inCorpusDir() {
 				continue

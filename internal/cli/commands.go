@@ -29,9 +29,9 @@ func runInit(env Env, args []string) error {
 	}
 	base := env.Dir
 	if env.Root != "" {
-		base = env.Root
-		if !filepath.IsAbs(base) {
-			base = filepath.Join(env.Dir, base)
+		var err error
+		if base, err = corpus.Path(env.Dir, env.Root); err != nil {
+			return err
 		}
 	}
 	dir := filepath.Join(base, corpus.DirName)
@@ -120,10 +120,7 @@ func runResolve(env Env, args []string) error {
 	if err != nil {
 		return err
 	}
-	p := *path
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(env.Dir, p)
-	}
+	p := corpus.Abs(env.Dir, *path)
 	// A spelling that cannot be found leaves the result incomplete, like
 	// a record that cannot be read: what covers the spellings found is
 	// shown all the same.
@@ -164,7 +161,7 @@ func runResolve(env Env, args []string) error {
 	shown := render.Word(rel)
 	var b strings.Builder
 	if unspelled != "" {
-		fmt.Fprintf(&b, "Incomplete: not every spelling of %s could be found (%s), and a decision may cover it under one that was not: only the decisions covering %s are listed.\n\n", shown, unspelled, words(rels))
+		fmt.Fprintf(&b, "Incomplete: not every spelling of %s could be found (%s). Listed are the decisions whose scopes hold %s; a spelling not found could put it in the scope of another, or in an exclusion of one listed.\n\n", shown, unspelled, words(rels))
 	}
 	if !res.Complete {
 		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
@@ -303,10 +300,10 @@ func runRender(env Env, args []string) error {
 		}
 		return ids[i] < ids[j]
 	})
+	var dir string
 	if *out != "" {
-		dir := *out
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(env.Dir, dir)
+		if dir, err = corpus.Path(env.Dir, *out); err != nil {
+			return err
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -328,10 +325,6 @@ func runRender(env Env, args []string) error {
 		}
 		var b strings.Builder
 		render.Document(&b, e)
-		dir := *out
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(env.Dir, dir)
-		}
 		if err := os.WriteFile(filepath.Join(dir, id+".md"), []byte(b.String()), 0o644); err != nil {
 			return err
 		}

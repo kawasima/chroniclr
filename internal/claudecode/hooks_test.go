@@ -50,11 +50,12 @@ func fixture(t *testing.T) string {
 	return repo(t)
 }
 
-// canonicalTemp returns a new temporary directory in the spelling the hooks
-// keep roots in (findRoot).
+// canonicalTemp returns a new temporary directory with its symbolic links
+// resolved, so that paths the hooks show, and Git's, are spelled as the
+// tests spell them.
 func canonicalTemp(t *testing.T) string {
 	t.Helper()
-	dir, err := new(corpus.Names).Canonical(t.TempDir())
+	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
