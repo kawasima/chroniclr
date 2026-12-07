@@ -2,69 +2,14 @@ package render
 
 import (
 	"reflect"
-	"regexp"
-	"strconv"
-	"strings"
-	"unicode"
+
+	"github.com/kawasima/chroniclr/internal/plain"
 )
 
-// What a record holds reaches its reader as text, and only as text: no
-// string of a record may add a line, a heading or a control character to
-// what Chroniclr prints, whatever it holds, since the reader takes the
-// shape of the output as Chroniclr's. A record's strings take one of two
-// shapes. A field its type tags render:"text" is written by Text, and
-// any other by Line, so a field nobody thought about is one line. Names
-// of files are written by Word, and text shown on one line in a list by
-// OneLine.
-
-// OneLine returns s whole on one line: its white space, line breaks
-// included, as single spaces, and other control characters escaped. It
-// labels a record in every list; a list that runs out of room leaves out
-// items, never words.
-func OneLine(s string) string { return visible(strings.Join(strings.Fields(s), " "), "") }
-
-// Line returns s as one line: its line breaks and other control
-// characters escaped, and the rest as it is.
-func Line(s string) string { return visible(s, "\t") }
-
-// heading matches a line Markdown reads as a heading, or as the line
-// under one.
-var heading = regexp.MustCompile(`^ {0,3}(#{1,6}([ \t]|$)|=+[ \t]*$|-+[ \t]*$)`)
-
-// Text returns s as lines of text: control characters other than line
-// breaks and tabs escaped, and a backslash before a line Markdown would
-// read as a heading or the line under one.
-func Text(s string) string {
-	lines := strings.Split(visible(s, "\n\t"), "\n")
-	for i, l := range lines {
-		if heading.MatchString(l) {
-			n := len(l) - len(strings.TrimLeft(l, " "))
-			lines[i] = l[:n] + `\` + l[n:]
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// visible escapes, as Go does, each control character or line separator
-// in s that keep does not hold.
-func visible(s, keep string) string {
-	control := func(r rune) bool {
-		return !strings.ContainsRune(keep, r) && (unicode.IsControl(r) || r == ' ' || r == ' ')
-	}
-	if strings.IndexFunc(s, control) < 0 {
-		return s
-	}
-	var b strings.Builder
-	for _, r := range s {
-		if control(r) {
-			q := strconv.QuoteRuneToASCII(r)
-			b.WriteString(q[1 : len(q)-1])
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+// What a record holds is shown as package plain writes it: a field its
+// type tags render:"text" by plain.Text, and any other by plain.Line, so
+// a field nobody thought about is one line. Names of files are written by
+// Word.
 
 // readable returns a copy of v, records and what holds them, with every
 // string written as its field's shape says. Rendering starts from it, so
@@ -112,9 +57,9 @@ func copyReadable(dst, src reflect.Value, text bool) {
 		}
 	case reflect.String:
 		if text {
-			dst.SetString(Text(src.String()))
+			dst.SetString(plain.Text(src.String()))
 		} else {
-			dst.SetString(Line(src.String()))
+			dst.SetString(plain.Line(src.String()))
 		}
 	default:
 		dst.Set(src)

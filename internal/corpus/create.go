@@ -11,6 +11,7 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/filelock"
+	"github.com/kawasima/chroniclr/internal/plain"
 )
 
 // ErrExists is returned when a record file with the same ID already exists.
@@ -23,7 +24,7 @@ func (e *RejectedError) Error() string {
 	var b strings.Builder
 	b.WriteString("the record would make the corpus inconsistent:")
 	for _, d := range e.Problems {
-		b.WriteString("\n- " + d.Message)
+		b.WriteString("\n- " + plain.OneLine(d.Message))
 	}
 	return b.String()
 }
@@ -40,7 +41,7 @@ func (e *IncompleteError) Error() string {
 			fmt.Fprintf(&b, "\n- … and %d more", len(e.Unreadable)-i)
 			break
 		}
-		b.WriteString("\n- " + d.Message)
+		b.WriteString("\n- " + plain.OneLine(d.Message))
 	}
 	b.WriteString("\nFix or remove the file(s), then record again.")
 	return b.String()

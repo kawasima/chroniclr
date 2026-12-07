@@ -11,6 +11,7 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -552,5 +553,41 @@ func TestTheDigestKeepsTheBlocksApart(t *testing.T) {
 	b := blocks(withSource("test:fixture)\n\n## Context\n\nAdditional context", ""), DefaultInvocation)
 	if shown(a) == shown(b) {
 		t.Error("a source that reads as the context block has the digest of the context block")
+	}
+}
+
+// A statement within decision.MaxStatement as shown fits the summary
+// whole, however its text grows when shown: escapes of control characters
+// and backslashes before lines that would open a block.
+func TestAStatementAtTheBoundAsShownFits(t *testing.T) {
+	t.Parallel()
+	pieces := []string{"a", "\x01", "\u0085", " ", "\n", "\n#", "\n- ", "\n1. ", "\t", " ", "日本", "```"}
+	r := rand.New(rand.NewPCG(7, 8))
+	huge := strings.Repeat("x", 2*SummaryBudget)
+	for i := range 200 {
+		// Each piece alone, which makes the text that grows the most, and
+		// then mixtures.
+		some := pieces[i%len(pieces) : i%len(pieces)+1]
+		if i >= len(pieces) {
+			some = pieces[:1+r.IntN(len(pieces))]
+			r.Shuffle(len(pieces), func(i, j int) { pieces[i], pieces[j] = pieces[j], pieces[i] })
+		}
+		statement := ""
+		for {
+			next := statement + some[r.IntN(len(some))]
+			if len(plain.Text(next)) > decision.MaxStatement {
+				break
+			}
+			statement = next
+		}
+		e := explanation(statement, huge)
+		e.Decision.Rationale = huge
+		out := ExplainSummary(e, NewInvocation("/x", "/"+strings.Repeat("deep/", 400), true))
+		if len(out) > SummaryBudget {
+			t.Fatalf("summary is %d bytes for a statement of %d bytes as shown", len(out), len(plain.Text(statement)))
+		}
+		if shown := "## Decision\n\n" + strings.TrimRight(plain.Text(statement), "\n") + "\n"; !strings.Contains(out, shown) {
+			t.Fatalf("summary lacks the whole statement %q", statement)
+		}
 	}
 }

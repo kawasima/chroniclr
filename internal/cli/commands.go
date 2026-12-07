@@ -15,6 +15,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/claudecode"
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 )
@@ -69,7 +70,7 @@ func runValidate(env Env, args []string) error {
 		if err != nil {
 			rel = d.Path
 		}
-		fmt.Fprintf(&b, "%s: %s: %s\n", render.PathWord(rel), d.Severity, render.OneLine(d.Message))
+		fmt.Fprintf(&b, "%s: %s: %s\n", render.PathWord(rel), d.Severity, plain.OneLine(d.Message))
 		if d.Severity == corpus.SeverityError {
 			errs++
 		}
@@ -151,7 +152,7 @@ func runResolve(env Env, args []string) error {
 	if !res.Complete {
 		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
 		for _, d := range res.Unreadable {
-			fmt.Fprintf(&b, "- %s\n", render.OneLine(d.Message))
+			fmt.Fprintf(&b, "- %s\n", plain.OneLine(d.Message))
 		}
 		b.WriteString("\n")
 	}
@@ -164,9 +165,9 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Decisions covering %s:\n", shown)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, render.OneLine(m.Decision.Statement), render.Line(m.MatchedBy))
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, plain.OneLine(m.Decision.Statement), plain.Line(m.MatchedBy))
 		for _, d := range m.Diagnostics {
-			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, render.OneLine(d.Message))
+			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, plain.OneLine(d.Message))
 		}
 	}
 	text, _, err := render.Page("# Resolve "+shown, b.String(), page(), inv, "resolve", "--path", inv.Path(rel))

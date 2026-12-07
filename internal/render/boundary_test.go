@@ -3,7 +3,6 @@ package render
 import (
 	"math/rand/v2"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 	"unicode"
@@ -16,7 +15,7 @@ import (
 var recordPieces = []string{
 	"a", "Z", " ", "  ", "   ", "\t", "\n", "\n\n", "\r", "\r\n", "\x00", "\x1b[31m", "\x7f", "\u0085", "\u2028", "\u2029",
 	"#", "# ", "## ", "###### ", "#x", "---", "===", "- ", "* ", ">", "`", "\\", "Context", "## Context", "Force: required",
-	"é", "日本",
+	"é", "日本", "```", "~~~", "<div>", "<!--", "1. ", "12) ", "+ ", "[x]: /u", "    ", "> ", "***", "___",
 }
 
 // fillAll sets every string reachable from v to text made of pieces, using
@@ -49,77 +48,152 @@ func fillAll(v reflect.Value, text func() string) {
 	}
 }
 
-var (
-	atxHeading = regexp.MustCompile(`^ {0,3}#{1,6}([ \t]|$)`)
-	setextLine = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
-)
-
-// headings counts the lines of a Markdown text that are headings, as
-// CommonMark reads them: an ATX heading, or a line of text underlined.
-func headings(text string) int {
-	n := 0
-	lines := strings.Split(text, "\n")
-	for i, l := range lines {
-		if atxHeading.MatchString(l) || i > 0 && strings.TrimSpace(lines[i-1]) != "" && !atxHeading.MatchString(lines[i-1]) && setextLine.MatchString(l) {
-			n++
-		}
+// opens says which block of CommonMark a line can open, as the spec
+// decides it: by the character after the line's leading spaces and tabs
+// (a heading, a quote, a list, a thematic break, a fence, HTML, a link
+// definition, the line under a heading) or a run of digits before "." or
+// ")" (an ordered list). A line indented further opens a code block only
+// where it cannot continue a paragraph, which its indentation decides.
+func opens(line string) string {
+	indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+	rest := line[len(indent):]
+	switch {
+	case rest == "":
+		return indent + "blank"
+	case strings.IndexByte("#>-+*_=`~<[", rest[0]) >= 0:
+		return indent + rest[:1]
 	}
-	return n
+	if d := len(rest) - len(strings.TrimLeft(rest, "0123456789")); d > 0 && d <= 9 && d < len(rest) && (rest[d] == '.' || rest[d] == ')') {
+		return indent + "ordered"
+	}
+	return indent + "text"
 }
 
-// statusLines counts the lines before the first block heading that start
-// at the margin.
-func statusLines(text string) int {
-	n := 0
-	for _, l := range strings.Split(text, "\n")[1:] {
-		if strings.HasPrefix(l, "## ") {
-			break
-		}
-		if l != "" && !strings.HasPrefix(l, " ") {
-			n++
-		}
+// shapeOf returns text of the shape of s, with the same white space,
+// whose other characters are letters, which open nothing. Strings that
+// differ get letters that differ, since a rendering matches some fields by
+// equality, such as an argument's option with the option's ID.
+func shapeOf(s string, seen map[string]string) string {
+	if t, ok := seen[s]; ok {
+		return t
 	}
-	return n
+	letter := rune('a' + len(seen)%26)
+	t := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\n' {
+			return r
+		}
+		return letter
+	}, s)
+	seen[s] = t
+	return t
 }
 
 // What a record holds reaches the reader as its text and nothing else:
-// whatever its strings hold, the explanation has the headings of its
-// blocks and no others, and no character a terminal or a reader would
-// take as a line break or a control.
+// whatever its strings hold, every form of an explanation, and the
+// challenge page, has, line by line, the indentation and the blocks that
+// text of the same shape gives it, so a record's text opens no block and
+// every block Chroniclr opens ends where Chroniclr ends it; and no
+// character a terminal or a reader would take as a line break or a control.
 func TestRecordTextIsOnlyText(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewPCG(3, 4))
+	whole := 0
 	for range 300 {
-		nasty := &query.Explanation{}
-		fillAll(reflect.ValueOf(nasty), func() string {
-			var b strings.Builder
-			for range 1 + r.IntN(5) {
-				b.WriteString(recordPieces[r.IntN(len(recordPieces))])
-			}
-			return b.String()
-		})
-		plain := &query.Explanation{}
-		fillAll(reflect.ValueOf(plain), func() string { return "x" })
+		nasty, shaped := pair[query.Explanation](r)
 		// Both show the decisions now in effect instead, whatever their IDs.
-		nasty.Status.SupersededBy, plain.Status.SupersededBy = nil, nil
-		var got, want strings.Builder
-		if err := Document(&got, nasty); err != nil {
-			t.Fatal(err)
-		}
-		if err := Document(&want, plain); err != nil {
-			t.Fatal(err)
-		}
-		if g, w := headings(got.String()), headings(want.String()); g != w {
-			t.Fatalf("%d headings, want %d:\n%s", g, w, got.String())
-		}
-		// The lines of the status block that are not indented are its own.
-		if g, w := statusLines(got.String()), statusLines(want.String()); g != w {
-			t.Fatalf("%d lines in the status block, want %d:\n%s", g, w, got.String())
-		}
-		for _, l := range strings.Split(got.String(), "\n") {
-			if i := strings.IndexFunc(l, func(c rune) bool { return c != '\t' && (unicode.IsControl(c) || c == '\u2028' || c == '\u2029') }); i >= 0 {
-				t.Fatalf("control %q in line %q", l[i:i+1], l)
+		nasty.Status.SupersededBy, shaped.Status.SupersededBy = nil, nil
+		for form, render := range forms {
+			got, want := render(t, nasty), render(t, shaped)
+			if form == "summary" {
+				// The summary picks whole entries of the same blocks by
+				// their length, which escapes change; it is compared where
+				// it shows them all.
+				if abridged(got) || abridged(want) {
+					continue
+				}
+				whole++
 			}
+			sameShape(t, form, got, want)
+		}
+		cn, cs := pair[query.Challenge](r)
+		page := func(ch *query.Challenge) string {
+			out, _, err := ChallengePage(ch, PageRef{N: 1}, DefaultInvocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		sameShape(t, "challenge", page(cn), page(cs))
+	}
+	if whole < 30 {
+		t.Fatalf("only %d summaries showed everything", whole)
+	}
+}
+
+// pair returns a T whose every string is made of recordPieces, and one
+// whose every string is text of the same shape.
+func pair[T any](r *rand.Rand) (*T, *T) {
+	var texts []string
+	nasty := new(T)
+	fillAll(reflect.ValueOf(nasty), func() string {
+		var b strings.Builder
+		for range 1 + r.IntN(5) {
+			b.WriteString(recordPieces[r.IntN(len(recordPieces))])
+		}
+		texts = append(texts, b.String())
+		return b.String()
+	})
+	i, seen := 0, map[string]string{}
+	shaped := new(T)
+	fillAll(reflect.ValueOf(shaped), func() string { i++; return shapeOf(texts[i-1], seen) })
+	return nasty, shaped
+}
+
+// sameShape fails unless got has, line by line, the indentation and the
+// blocks want has, and no control character.
+func sameShape(t *testing.T, form, got, want string) {
+	t.Helper()
+	gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
+	if len(gl) != len(wl) {
+		t.Fatalf("%s: %d lines, want %d:\n%s", form, len(gl), len(wl), got)
+	}
+	for j := range gl {
+		if g, w := opens(gl[j]), opens(wl[j]); g != w {
+			t.Fatalf("%s: line %d opens %q, want %q: %q\n%s", form, j+1, g, w, gl[j], got)
+		}
+		if i := strings.IndexFunc(gl[j], func(c rune) bool { return c != '\t' && (unicode.IsControl(c) || c == '\u2028' || c == '\u2029') }); i >= 0 {
+			t.Fatalf("%s: control %q in line %q", form, gl[j][i:i+1], gl[j])
 		}
 	}
+}
+
+func abridged(summary string) bool {
+	return strings.Contains(summary, "left out for space") || strings.Contains(summary, "they are in section") || strings.Contains(summary, "all of it is in section")
+}
+
+// forms are every form an explanation is rendered in.
+var forms = map[string]func(*testing.T, *query.Explanation) string{
+	"document": func(t *testing.T, e *query.Explanation) string {
+		var b strings.Builder
+		if err := Document(&b, e); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	},
+	"summary": func(_ *testing.T, e *query.Explanation) string {
+		// Without its receipt, whose hashes are of other text.
+		out := ExplainSummary(e, DefaultInvocation)
+		return out[:strings.LastIndex(strings.TrimRight(out, "\n"), "\n")]
+	},
+	"sections": func(t *testing.T, e *query.Explanation) string {
+		var b strings.Builder
+		for _, name := range Sections {
+			out, _, err := ExplainSection(e, name, PageRef{N: 1}, DefaultInvocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.WriteString(out)
+		}
+		return b.String()
+	},
 }

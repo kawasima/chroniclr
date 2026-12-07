@@ -10,6 +10,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/digest"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 )
 
@@ -182,12 +183,14 @@ func fair(demands []int, total int) []int {
 // is shared fairly among the blocks by what each would take whole, so no
 // long field crowds out the others.
 func ExplainSummary(e *query.Explanation, inv Invocation) string {
-	d := e.Decision
+	// What is shown takes its shape once, here; the receipt's content hash
+	// is of what was recorded (e).
+	d := readable(e.Decision)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", d.ID)
 	// The sections are asked for with the digest of what this summary was
 	// cut from, so that a section cut from something else is refused.
-	ks := blocks(e, inv)
+	ks := blocks(readable(e), inv)
 	of := shown(ks)
 	tail := fmt.Sprintf("\nIn full: `%s`.\n", inv.Cmd("explain", d.ID, "--of", of, "--section")+" <"+strings.Join(Sections, "|")+">")
 	if len(tail) > maxTail {
@@ -245,6 +248,7 @@ func ExplainSummary(e *query.Explanation, inv Invocation) string {
 // longer holds is refused and points to the summary, since what was read
 // of it changed too.
 func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocation) (string, int, error) {
+	e = readable(e)
 	d := e.Decision
 	if !slices.Contains(Sections, name) {
 		return "", 0, fmt.Errorf("unknown section %q; use one of %s", name, strings.Join(Sections, ", "))
@@ -272,7 +276,7 @@ func ExplainSection(e *query.Explanation, name string, at PageRef, inv Invocatio
 func Document(w io.Writer, e *query.Explanation) error {
 	e = readable(e)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, OneLine(e.Decision.Statement))
+	fmt.Fprintf(&b, "# %s: %s\n", e.Decision.ID, plain.OneLine(e.Decision.Statement))
 	for _, k := range blocks(e, DefaultInvocation) {
 		b.WriteString(k.full())
 	}
@@ -280,12 +284,9 @@ func Document(w io.Writer, e *query.Explanation) error {
 	return err
 }
 
-// blocks lays out an explanation, most important first.
-//
-// It starts from a readable copy of e, so the receipt's content hash, which
-// the caller takes from e, is of what was recorded.
+// blocks lays out an explanation, most important first, from e as
+// readable shaped it: every form shapes what it shows once, where it starts.
 func blocks(e *query.Explanation, inv Invocation) []block {
-	e = readable(e)
 	d := e.Decision
 	var ks []block
 	add := func(k block) {
@@ -390,7 +391,7 @@ func annotationsBlock(as []*decision.Annotation) block {
 
 // decisionEntry labels another decision by how it relates to this one.
 func decisionEntry(typ string, d *decision.Decision, lifecycle string) entry {
-	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, OneLine(d.Statement))}
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, plain.OneLine(d.Statement))}
 }
 
 // statusEntries are how the decision stands: force, scope, lifecycle,
@@ -412,7 +413,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 		ls = append(ls, incomplete(n, "this explanation", inv))
 	}
 	for _, s := range e.Successors {
-		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, OneLine(s.Statement)))
+		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, plain.OneLine(s.Statement)))
 	}
 	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
 		ls = append(ls, "Now in effect instead: "+strings.Join(e.InEffect, ", "))

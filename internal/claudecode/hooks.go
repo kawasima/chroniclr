@@ -16,6 +16,7 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -580,7 +581,7 @@ func (p pendingDecision) line() string {
 	if n := len(p.Diagnostics); n > 0 {
 		note = fmt.Sprintf(" (%d problem(s) reported; explain shows them)", n)
 	}
-	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, render.OneLine(p.Decision.Statement), note)
+	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, plain.OneLine(p.Decision.Statement), note)
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget) *output {
@@ -739,7 +740,7 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diagnostic, inv render.Invocation, several bool) int {
 	var ls []string
 	for _, d := range ds {
-		ls = append(ls, "- "+render.OneLine(d.Message))
+		ls = append(ls, "- "+plain.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
@@ -876,7 +877,7 @@ func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
 	for _, root := range w.Roots() {
 		if why[root] != "" {
 			roots = append(roots, root)
-			lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), render.OneLine(why[root])))
+			lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), plain.OneLine(why[root])))
 			names = append(names, render.PathWord(root))
 		}
 	}
@@ -895,7 +896,7 @@ func appendProblems(n *notice, s *session.Context, c *corpus.Corpus, inv render.
 	untold := s.Unshown(c.Root, c.Errors())
 	var ls []string
 	for _, d := range untold {
-		ls = append(ls, "- "+render.OneLine(d.Message))
+		ls = append(ls, "- "+plain.OneLine(d.Message))
 	}
 	shown, reached := n.list(fmt.Sprintf("Chroniclr: the decision records have %d problem(s) you have not been shown%s:", len(untold), inCorpus(c.Root, inv, false)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Decisions involved say so when explained.")

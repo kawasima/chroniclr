@@ -396,8 +396,11 @@ func TestHookOutputIsBoundedWithLongStatements(t *testing.T) {
 	for i := range 30 {
 		id := fmt.Sprintf("D-00000000%04d", i)
 		d := newDecision(id, decision.ForcePreferred, "src/**")
-		// As long as a statement may be: a few fill a notice.
+		// As long as a statement may be as shown: a few fill a notice.
 		d.Statement = strings.Repeat("Very long statement without a line break. ", HookBudget/40)[:decision.MaxStatement]
+		if i%2 == 1 {
+			d.Statement = strings.Repeat("\x01", decision.MaxStatement/4) // four bytes each as shown
+		}
 		mustCreate(t, root, id, d)
 	}
 	o := edit(t, root, "src/A.java")
