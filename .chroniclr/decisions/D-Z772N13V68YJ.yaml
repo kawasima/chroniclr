@@ -1,0 +1,56 @@
+id: D-Z772N13V68YJ
+question: Q-F1F6NX1JZBNH
+statement: Key everything the hooks keep per repository by the path the session first met it by, and take any other path to that key when the file system says it is the same directory (session.State.Root, by os.SameFile), so that no name above a repository has to be read; show paths relative to the working directory from the root as the working directory spells it; the CLI keeps the root as given, taken in through corpus.Path.
+rationale: 'The stored spelling D-TP8YNGDXQM8K keyed by needed every directory above the repository listed, outside macOS. A directory that can be searched but not listed, such as a home directory''s parent with mode 711, made the key impossible to find: the repository found was neither keyed nor watched, and a change made until it could be was lost without a gap. Whether two paths reach one directory is what os.SameFile answers from a stat, which only needs the path searchable, and it is the question the key was a proxy for. Keying by the first path met keeps the state as readable as before, and removing the listing from the top, F_GETPATH and Canonical removes their code and their cost.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/session/state.go
+  - internal/cli/cli.go
+context: 'A review of PR #21 at d14365a, pasted into the session without an author, reported F7: when the root''s canonical spelling could not be found, its working tree was not recorded, and a change made before it could be was observed as the first record, with no gap. The person asked for the root cause and a design that leaves no such state.'
+options:
+- id: O1
+  text: Key by the path first met, and take other paths to it by os.SameFile
+  chosen: true
+- id: O2
+  text: Key by the stored spelling, symbolic links resolved (corpus.Canonical)
+  chosen: false
+  rejectedBecause: It needs every directory above the repository listed, so a repository under one that cannot be is not watched; chosen first, in D-TP8YNGDXQM8K.
+- id: O3
+  text: Keep the stored spelling, and record that a root could not be spelled so that the end of the turn tells it
+  chosen: false
+  rejectedBecause: 'It tells a loss it could avoid: the repository is there and can be watched under any of its paths.'
+- id: O4
+  text: Key by the path as found, without telling paths apart
+  chosen: false
+  rejectedBecause: A repository reached through a symbolic link or in another case would be two, watched and told twice.
+claims:
+- id: C1
+  text: TestARepositoryUnderADirectoryThatCannotBeListedIsChecked, TestRootIsTheDirectoryNotItsSpelling and TestTwoPathsToOneRepositoryAreOne pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/spelling_test.go, internal/session/state_root_test.go and internal/claudecode/changes_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:2acf531
+consequences:
+  expected:
+  - A repository under a directory that cannot be listed is checked and watched.
+  acceptedTradeoffs:
+  - A state keeps a repository under the path it was first met by, which may be in another case than stored.
+  - Each new path to a repository stats every key the state keeps.
+  - A directory that cannot be looked at is kept under the path given, which is at worst a second key for it.
+reconsiderWhen:
+- text: A file system gives one directory two identities, or two directories one, so that os.SameFile errs.
+- text: The CLI keeps state per repository.
+supersedes:
+- D-TP8YNGDXQM8K
+recorded:
+  at: '2026-12-07T05:44:49Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 2acf531bdf6a1906a3456d127fa5a6b97394b5f4
