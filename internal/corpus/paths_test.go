@@ -114,3 +114,100 @@ func TestRelPathsReportADirectoryThatCannotBeListed(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+// A link whose target is not there yet is followed to where writing through
+// it creates the file: the target's scopes hold the file, whether the link
+// is the file or a directory on the way, its target relative or absolute.
+func TestRelPathsFollowALinkToAFileNotYetCreated(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	outside := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "src", "ast"), 0o755)
+	link := func(target, name string) string {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.Symlink(target, p); err != nil {
+			t.Skip(err)
+		}
+		return p
+	}
+	cases := []struct {
+		path string
+		want []string
+	}{
+		{link(filepath.Join("src", "ast", "New.java"), "alias.java"), []string{"alias.java", "src/ast/New.java"}},
+		{filepath.Join(link(filepath.Join(root, "src", "gen"), "gen"), "A.java"), []string{"gen/A.java", "src/gen/A.java"}},
+		{link(filepath.Join(outside, "x.go"), "out.go"), []string{"out.go"}},
+	}
+	for _, c := range cases {
+		if got := relPaths(t, root, c.path); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.path, got, c.want)
+		}
+	}
+	loop := link("loop", "loop")
+	if _, err := RelPaths(root, filepath.Join(loop, "a.go")); err == nil {
+		t.Error("a loop of links: no error")
+	}
+}
+
+// Case folding and links compose: a path written in another case through a
+// link has four spellings, written and resolved, each as written and as
+// stored.
+func TestRelPathsComposeCaseAndLinks(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, "src", "ast"), 0o755)
+	os.WriteFile(filepath.Join(root, "src", "ast", "Node.java"), nil, 0o644)
+	if err := os.Symlink("src", filepath.Join(root, "compat")); err != nil {
+		t.Skip(err)
+	}
+	p := insensitive(t, root, filepath.Join("COMPAT", "AST", "Node.java"))
+	got := relPaths(t, root, p)
+	slices.Sort(got)
+	if want := []string{"COMPAT/AST/Node.java", "compat/ast/Node.java", "src/AST/Node.java", "src/ast/Node.java"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+// Two spellings of one directory are one canonical spelling.
+func TestCanonicalIsOneSpellingOfADirectory(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "Repo")
+	os.Mkdir(dir, 0o755)
+	other := insensitive(t, filepath.Dir(dir), "rEPO")
+	a, err1 := Canonical(dir)
+	b, err2 := Canonical(other)
+	if err1 != nil || err2 != nil || a != b || filepath.Base(a) != "Repo" {
+		t.Errorf("Canonical: %q %v, %q %v", a, err1, b, err2)
+	}
+}
+
+// Where case and normalization tell names apart, the names are files of
+// their own: each is its own spelling, while scopes, compared in NFC, hold
+// both names that differ only in normalization.
+func TestNamesAFileSystemTellsApartStayApart(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	names := []string{"a.go", "A.go", "café.go", "café.go"}
+	for _, n := range names {
+		if err := os.WriteFile(filepath.Join(root, n), []byte(n), 0o644); err != nil {
+			t.Skip(err)
+		}
+	}
+	for _, n := range names {
+		if b, _ := os.ReadFile(filepath.Join(root, n)); string(b) != n {
+			t.Skip("the file system folds these names together")
+		}
+	}
+	for _, n := range names {
+		if got := relPaths(t, root, filepath.Join(root, n)); !slices.Equal(got, []string{n}) {
+			t.Errorf("%q: got %q", n, got)
+		}
+	}
+	s := decision.Scope{Include: []string{"café.go"}}
+	for _, n := range names[2:] {
+		if _, ok := MatchScope(s, n); !ok {
+			t.Errorf("%q is not in the scope of its NFC name", n)
+		}
+	}
+}

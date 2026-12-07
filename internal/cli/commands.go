@@ -124,12 +124,19 @@ func runResolve(env Env, args []string) error {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(env.Dir, p)
 	}
-	rels, err := corpus.RelPaths(c.Root, p)
-	if err != nil {
-		return fmt.Errorf("could not tell every spelling of %s, under any of which a scope could hold it: %w", render.Word(*path), err)
-	}
+	// A spelling that cannot be found leaves the result incomplete, like
+	// a record that cannot be read: what covers the spellings found is
+	// shown all the same.
+	rels, spellErr := corpus.RelPaths(c.Root, p)
 	if len(rels) == 0 {
+		if spellErr != nil {
+			return fmt.Errorf("could not tell how %s is spelled in the repository: %w", render.Word(*path), spellErr)
+		}
 		return fmt.Errorf("%s is outside the repository", *path)
+	}
+	unspelled := ""
+	if spellErr != nil {
+		unspelled = plain.OneLine(spellErr.Error())
 	}
 	rel := rels[0]
 	res := query.Resolve(c, rels...)
@@ -147,11 +154,18 @@ func runResolve(env Env, args []string) error {
 		}
 		unreadable := []corpus.Diagnostic{}
 		unreadable = append(unreadable, res.Unreadable...)
-		return writeJSON(env.Stdout, map[string]any{"path": rel, "complete": res.Complete, "unreadable": unreadable, "decisions": items})
+		out := map[string]any{"path": rel, "complete": res.Complete && unspelled == "", "unreadable": unreadable, "decisions": items}
+		if unspelled != "" {
+			out["unspelled"] = unspelled
+		}
+		return writeJSON(env.Stdout, out)
 	}
 	inv := invocation(env, c)
 	shown := render.Word(rel)
 	var b strings.Builder
+	if unspelled != "" {
+		fmt.Fprintf(&b, "Incomplete: not every spelling of %s could be found (%s), and a decision may cover it under one that was not: only the decisions covering %s are listed.\n\n", shown, unspelled, words(rels))
+	}
 	if !res.Complete {
 		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
 		for _, d := range res.Unreadable {
@@ -160,7 +174,7 @@ func runResolve(env Env, args []string) error {
 		b.WriteString("\n")
 	}
 	switch {
-	case len(res.Matches) == 0 && res.Complete:
+	case len(res.Matches) == 0 && res.Complete && unspelled == "":
 		fmt.Fprintf(&b, "No decisions cover %s.\n", shown)
 	case len(res.Matches) == 0:
 		fmt.Fprintf(&b, "No readable decision covers %s.\n", shown)
@@ -334,4 +348,13 @@ func pageFlags(fl *flag.FlagSet, def int, usage string) func() render.PageRef {
 	n := fl.Int("page", def, usage)
 	of := fl.String("of", "", "digest of the output an earlier page came from; given by the command that printed it")
 	return func() render.PageRef { return render.PageRef{N: *n, Of: *of} }
+}
+
+// words writes each name as render.Word does, separated by commas.
+func words(names []string) string {
+	ws := make([]string, len(names))
+	for i, n := range names {
+		ws[i] = render.Word(n)
+	}
+	return strings.Join(ws, ", ")
 }

@@ -19,10 +19,13 @@ import (
 // A symlink in the repository that points outside it is still the
 // repository path it was written as, and a path outside the repository that
 // resolves into it is the repository path it resolves to. It returns nothing
-// when no spelling is inside root, and an error when a spelling of an
-// existing path cannot be determined, since a scope could then hold the file
-// under the spelling that is missing. An error names no path: the caller
-// shows the one it was given.
+// when no spelling is inside root.
+//
+// A spelling that cannot be found, such as a stored name in a directory
+// that cannot be listed, is an error, since a scope could hold the file
+// under it; the spellings that were found are returned with it, since they
+// are spellings of the file all the same. An error names no path: the
+// caller shows the one it was given.
 func RelPaths(root, path string) ([]string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -32,14 +35,11 @@ func RelPaths(root, path string) ([]string, error) {
 	if err != nil {
 		return nil, bare(err)
 	}
+	var errs []error
 	roots, err := linked(absRoot)
-	if err != nil {
-		return nil, err
-	}
+	errs = append(errs, err)
 	paths, err := linked(abs)
-	if err != nil {
-		return nil, err
-	}
+	errs = append(errs, err)
 	n := listings{}
 	var out []string
 	add := func(rel string) {
@@ -50,19 +50,21 @@ func RelPaths(root, path string) ([]string, error) {
 	for _, p := range paths {
 		r, below, err := meet(roots, p)
 		if err != nil {
-			return nil, bare(err)
+			errs = append(errs, bare(err))
+			continue
 		}
 		if r == "" {
 			continue
 		}
+		add(below)
 		stored, err := n.storedBelow(r, below)
 		if err != nil {
-			return nil, bare(err)
+			errs = append(errs, bare(err))
+			continue
 		}
-		add(below)
 		add(stored)
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 // meet returns the spelling of the root p is under and the part of p below
@@ -130,11 +132,12 @@ func Canonical(dir string) (string, error) {
 }
 
 // linked returns the absolute path abs as written and with symbolic links
-// resolved, without duplicates.
+// resolved, without duplicates; when the links cannot be resolved, abs
+// alone and why.
 func linked(abs string) ([]string, error) {
 	resolved, err := evalExisting(abs)
 	if err != nil {
-		return nil, bare(err)
+		return []string{abs}, bare(err)
 	}
 	if resolved == abs {
 		return []string{abs}, nil
@@ -159,26 +162,65 @@ func bare(err error) error {
 	return err
 }
 
-// evalExisting resolves symlinks in the longest existing prefix of p, so a
-// file that is about to be created still maps into the repository. Only a
-// path that is not there is taken as one to be created: any other failure,
-// such as a loop of links or a directory that cannot be searched, is
-// returned.
+// maxLinks is how many symbolic links one path may go through, as Linux
+// allows (filepath.EvalSymlinks allows 255).
+const maxLinks = 40
+
+// evalExisting resolves the symbolic links of p, so a file that is about to
+// be created still maps where it will be: the longest existing prefix is
+// resolved and the rest kept as written, and a link whose target is not
+// there yet, such as alias.java -> src/New.java, is followed to its target,
+// where writing through it creates the file. Only a path that is not there
+// is taken as one to be created: any other failure, such as a loop of links
+// or a directory that cannot be searched, is returned.
 func evalExisting(p string) (string, error) {
+	return evalLinks(p, 0)
+}
+
+func evalLinks(p string, links int) (string, error) {
 	r, err := filepath.EvalSymlinks(p)
 	if err == nil {
 		return r, nil
 	}
-	parent := filepath.Dir(p)
-	if !absent(err) || parent == p {
+	if !absent(err) {
 		return "", err
 	}
-	r, err = evalExisting(parent)
+	// EvalSymlinks says that something on the way is not there: p itself,
+	// a directory above it, or the target of a link among them.
+	parent := filepath.Dir(p)
+	if parent == p {
+		return "", err
+	}
+	dir, err := evalLinks(parent, links)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(r, filepath.Base(p)), nil
+	at := filepath.Join(dir, filepath.Base(p))
+	fi, err := os.Lstat(at)
+	switch {
+	case absent(err):
+		return at, nil
+	case err != nil:
+		return "", err
+	case fi.Mode()&fs.ModeSymlink == 0:
+		// It is there now, though EvalSymlinks did not find it: it came
+		// while p was being resolved.
+		return at, nil
+	}
+	if links++; links > maxLinks {
+		return "", errTooManyLinks
+	}
+	target, err := os.Readlink(at)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(dir, target)
+	}
+	return evalLinks(target, links)
 }
+
+var errTooManyLinks = errors.New("too many levels of symbolic links")
 
 // listings holds the names of the directories read so far, by directory.
 // It is kept for one question about a path: a directory changes, so names

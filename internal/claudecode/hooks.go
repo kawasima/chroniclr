@@ -48,13 +48,14 @@ func Handle(in io.Reader, out io.Writer) error {
 		// (session.State.Agent).
 		return nil
 	default:
-		result, err = (&handler{input: &input}).dispatch()
+		h := &handler{input: &input}
+		result, err = h.dispatch()
+		if h.lost {
+			// The hook did its work, on a state started over and saved.
+			result = tell(input.HookEventName, result, "Chroniclr: "+session.ErrLost.Error()+".")
+		}
 	}
-	switch {
-	case errors.Is(err, session.ErrLost):
-		// The hook did its work, on a state started over and saved.
-		result, err = tell(input.HookEventName, result, "Chroniclr: "+err.Error()+"."), nil
-	case err != nil:
+	if err != nil {
 		result = failed(result, input.HookEventName, err)
 	}
 	if result != nil {
@@ -100,6 +101,13 @@ type handler struct {
 	// working directory many times, and outside macOS each answer lists
 	// every directory above the one asked for.
 	canonical map[string]canonicalDir
+	// invocations holds how to reach each corpus from the working
+	// directory (invocationFor), by root.
+	invocations map[string]render.Invocation
+	// lost is whether the session's state could not be read and was
+	// started over (session.ErrLost). It is a fact the agent is told, not
+	// a failure: the hook did its work on the new state.
+	lost bool
 }
 
 type canonicalDir struct {
@@ -137,13 +145,17 @@ func (h *handler) corpus(root string) *corpus.Corpus {
 func (h *handler) ctx(s *session.State) *session.Context { return s.Agent(h.input.AgentID) }
 
 // update runs fn on the session's state and saves it. Its output is
-// returned even when saving failed, with the error.
+// returned even when saving failed, with the error. A state started over
+// is not an error (handler.lost).
 func (h *handler) update(create bool, fn func(*session.State) *output) (*output, error) {
 	var result *output
 	err := session.Update(h.input.SessionID, create, func(s *session.State) error {
 		result = fn(s)
 		return nil
 	})
+	if errors.Is(err, session.ErrLost) {
+		h.lost, err = true, nil
+	}
 	return result, err
 }
 
@@ -246,6 +258,12 @@ func (t fileTarget) inCorpusDir() bool {
 
 // withFile finds the corpus that covers the tool's file, from the file's own
 // location, and runs fn on it. Files outside every corpus are left alone.
+//
+// What a hook establishes is kept whatever else it could not establish:
+// when some spelling of the file cannot be found, the corpus is still
+// watched and fn still runs on the spellings that were found, and the
+// error is told with what fn decided (failed). When none was found, an
+// edit is still an edit of code.
 func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output, error) {
 	path, err := h.input.filePath()
 	if path == "" || err != nil {
@@ -259,29 +277,39 @@ func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output
 		return nil, notFound(err)
 	}
 	c := h.corpus(root)
-	t, ok, err := h.newTarget(c, path)
-	if !ok || err != nil {
-		return nil, err
+	t, ok, terr := h.newTarget(c, path)
+	if !ok && terr == nil {
+		return nil, nil
 	}
-	return h.update(true, func(s *session.State) *output {
+	edited := h.input.HookEventName == "PostToolUse" && editTools[h.input.ToolName]
+	out, err := h.update(true, func(s *session.State) *output {
 		s.Loaded(c.Root, c.Diagnostics)
 		s.Work.Meet(c.Root)
-		return fn(s, t)
+		switch {
+		case ok:
+			return fn(s, t)
+		case edited:
+			markEdited(s, c.Root)
+		}
+		return nil
 	})
+	return out, errors.Join(err, terr)
 }
 
-// newTarget is the file at path in the corpus c, if it is inside the
-// repository. A spelling of it that cannot be found is an error: a scope
-// could hold the file under that spelling, so it cannot be checked.
+// newTarget is the file at path in the corpus c, under the spellings found
+// for it, and whether any is inside the repository. A spelling that cannot
+// be found is an error: a scope could hold the file under it, so the file
+// is not checked completely, though what holds under the spellings found
+// holds all the same.
 func (h *handler) newTarget(c *corpus.Corpus, path string) (fileTarget, bool, error) {
 	rels, err := corpus.RelPaths(c.Root, path)
 	if err != nil {
-		return fileTarget{}, false, fmt.Errorf("could not tell every spelling of %s: %w", render.PathWord(path), err)
+		err = fmt.Errorf("could not tell every spelling of %s: %w", render.PathWord(path), err)
 	}
 	if len(rels) == 0 {
-		return fileTarget{}, false, nil
+		return fileTarget{}, false, err
 	}
-	return fileTarget{corpus: c, rels: rels, inv: h.invocationFor(c.Root)}, true, nil
+	return fileTarget{corpus: c, rels: rels, inv: h.invocationFor(c.Root)}, true, err
 }
 
 // invocationFor returns how to run chroniclr on the corpus at root from cwd:
@@ -289,6 +317,18 @@ func (h *handler) newTarget(c *corpus.Corpus, path string) (fileTarget, bool, er
 // find the corpus from the file being edited; the commands they suggest
 // must reach the same one.
 func (h *handler) invocationFor(root string) render.Invocation {
+	if inv, ok := h.invocations[root]; ok {
+		return inv
+	}
+	inv := h.newInvocation(root)
+	if h.invocations == nil {
+		h.invocations = map[string]render.Invocation{}
+	}
+	h.invocations[root] = inv
+	return inv
+}
+
+func (h *handler) newInvocation(root string) render.Invocation {
 	cwd := h.input.Cwd
 	r, err := corpus.FindRoot(cwd)
 	// Paths are shown relative to the working directory, in the spelling
@@ -348,15 +388,13 @@ func nearestDir(dir string) string {
 
 func (h *handler) sessionStart() (*output, error) {
 	session.Prune(sessionsKept)
-	root, err := h.findRoot(h.input.Cwd)
-	if err = notFound(err); err != nil {
-		return nil, err
-	}
+	// A context that was reset is reset whether or not a corpus is found.
+	root, rerr := h.findRoot(h.input.Cwd)
 	var c *corpus.Corpus
-	if root != "" {
+	if rerr == nil {
 		c = h.corpus(root)
 	}
-	return h.update(c != nil, func(s *session.State) *output {
+	out, err := h.update(c != nil, func(s *session.State) *output {
 		if h.input.Source == "compact" || h.input.Source == "clear" {
 			s.NextEpoch(h.input.AgentID)
 		}
@@ -390,6 +428,7 @@ func (h *handler) sessionStart() (*output, error) {
 		appendProblems(n, ctx, c, inv)
 		return addContext("SessionStart", n.String())
 	})
+	return out, errors.Join(err, notFound(rerr))
 }
 
 // coversRepository reports whether s covers every file: an exclusion
@@ -843,13 +882,12 @@ const ShellChangeHeading = "Chroniclr: files observed to change in the working t
 // beforeBash watches the working trees the command may touch before it
 // runs, so that its own changes are found afterwards.
 func (h *handler) beforeBash() (*output, error) {
-	named, err := h.namedFiles()
-	if err != nil {
-		return nil, err
-	}
+	// A command that cannot be read names no file, and the working
+	// directory's tree is watched all the same.
+	named, nerr := h.namedFiles()
 	roots, rerr := h.watchedRoots(named)
 	if len(roots) == 0 {
-		return nil, rerr
+		return nil, errors.Join(nerr, rerr)
 	}
 	out, err := h.update(true, func(s *session.State) *output {
 		for _, root := range roots {
@@ -857,7 +895,7 @@ func (h *handler) beforeBash() (*output, error) {
 		}
 		return nil
 	})
-	return out, errors.Join(err, rerr)
+	return out, errors.Join(err, nerr, rerr)
 }
 
 // afterBash runs when a shell command ended, succeeded or not. A command
@@ -874,11 +912,10 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 	} else {
 		event = "PostToolUseFailure"
 	}
-	named, err := h.namedFiles()
-	if err != nil {
-		return nil, err
-	}
-	// What could be resolved is checked, and what could not is told.
+	// What could be established is checked, and what could not is told: a
+	// command that cannot be read names no file, and the trees are
+	// observed all the same.
+	named, nerr := h.namedFiles()
 	roots, rerr := h.watchedRoots(named)
 	targets, terr := h.namedTargets(named)
 	agent := h.input.AgentID
@@ -912,7 +949,7 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 		}
 		return told(event, nil, n, person)
 	})
-	return out, errors.Join(err, rerr, terr)
+	return out, errors.Join(err, nerr, rerr, terr)
 }
 
 // UnobservedHeading opens the list of working trees where work goes or
