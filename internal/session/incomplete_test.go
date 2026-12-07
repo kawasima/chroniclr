@@ -57,26 +57,37 @@ func lock(t *testing.T, dir string) func() {
 // keeps between hooks: the place that could not be read is told as it is,
 // since what it held then is not known.
 func TestWhatCouldNotBeReadIsToldAsItIs(t *testing.T) {
-	for _, from := range []string{"observation", "record"} {
-		t.Run(from, func(t *testing.T) {
+	for _, c := range []struct {
+		unread string // when the place could not be read
+		want   []string
+	}{
+		{"record", []string{"blocked/"}},
+		{"observation", []string{"blocked/"}},
+		// What changed there is not known at either, so nothing is told.
+		{"both", nil},
+	} {
+		t.Run(c.unread, func(t *testing.T) {
 			stateDir(t)
-			root := gitTree(t, "a")
+			root := gitTree(t, "a", "blocked/tracked")
 			blocked := filepath.Join(root, "blocked")
-			os.Mkdir(blocked, 0o755)
 			os.WriteFile(filepath.Join(blocked, "untracked"), nil, 0o644)
 			unlock := func() {}
-			if from == "record" {
+			if c.unread != "observation" {
 				unlock = lock(t, blocked)
 			}
 			hook(t, func(w *Work) { w.Meet(root) })
-			if from == "observation" {
-				unlock = lock(t, blocked)
-				hook(t, func(w *Work) { w.Observe(root) })
-			}
 			unlock()
+			// Every kind of file there changes.
+			os.WriteFile(filepath.Join(blocked, "tracked"), []byte("changed"), 0o644)
+			os.Remove(filepath.Join(blocked, "untracked"))
+			os.WriteFile(filepath.Join(blocked, "new"), nil, 0o644)
+			if c.unread != "record" {
+				unlock = lock(t, blocked)
+			}
 			w := hook(t, func(w *Work) { w.Observe(root) })
-			if got := w.Changed(root); !slices.Equal(got, []string{"blocked/"}) {
-				t.Errorf("changed %v, want blocked/", got)
+			unlock()
+			if got := w.Changed(root); !slices.Equal(got, c.want) {
+				t.Errorf("changed %v, want %v", got, c.want)
 			}
 		})
 	}

@@ -152,8 +152,11 @@ func (s *Snapshot) holes() map[string]string {
 }
 
 // hide records that what is at rel, or under it with a trailing slash,
-// could not be read, for why.
+// could not be read, for why, unless it is in a place already recorded.
 func (s *Snapshot) hide(rel string, why error) {
+	if s.unknown(rel) {
+		return
+	}
 	if pe, ok := errors.AsType[*fs.PathError](why); ok {
 		why = pe.Err
 	}
@@ -408,17 +411,15 @@ func (s *Snapshot) under(prefix string) (func(rel string) (string, bool), error)
 func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 	changed := map[string]bool{}
 	// What either snapshot could not read is compared with nothing: Git
-	// may not have listed a file there, or listed one it ignores. That
-	// holds where the result leaves (known, below); skipping such a place
-	// here only keeps Git and the file system from being asked about it.
+	// may not have listed a file there, or listed one it ignores. The
+	// comparison below runs as if every place were read, and what it finds
+	// there is dropped where its result leaves (known), the one place that
+	// rule is kept.
 	unknown := func(rel string) bool { return before.unknown(rel) || s.unknown(rel) }
 	// A file dirty before is compared by what it holds now: what is at a
 	// path that is no longer a file of the tree, which Git ignores, is not
 	// one, and the file is gone.
 	for rel, f := range before.Dirty {
-		if unknown(rel) {
-			continue
-		}
 		var g File
 		k, ok := named(s, s, "dirty", s.Dirty, rel)
 		if ok {
@@ -446,7 +447,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 	// comparing it with the old HEAD.
 	var maybe []string
 	for rel := range s.Dirty {
-		if _, ok := named(s, before, "dirty", before.Dirty, rel); ok || unknown(rel) {
+		if _, ok := named(s, before, "dirty", before.Dirty, rel); ok {
 			continue
 		}
 		// With HEAD where it was, the status can settle it, unless HEAD may
@@ -495,7 +496,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 		// A file clean then and now held each HEAD's, which the commits
 		// compared.
 		for _, rel := range committed {
-			if _, ok := named(s, before, "dirty", before.Dirty, rel); !ok && !s.isDirty(rel) && !unknown(rel) {
+			if _, ok := named(s, before, "dirty", before.Dirty, rel); !ok && !s.isDirty(rel) {
 				changed[rel] = true
 			}
 		}
@@ -518,14 +519,11 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 	// that is gone, or whose past is, changed every file under its
 	// directory, kept as the directory.
 	for path := range before.Nested {
-		if s.Nested[path] == nil && !unknown(path) {
+		if s.Nested[path] == nil {
 			changed[path] = true
 		}
 	}
 	for path, n := range s.Nested {
-		if unknown(path) {
-			continue
-		}
 		b := before.Nested[path]
 		if b == nil {
 			b = &Snapshot{Top: n.Top}

@@ -157,9 +157,9 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 			w.TellOf(g.root, a.told, u.Decision.ID, u.hash)
 		}
 		beyond := tellBeyond(n, a.ctx, g.beyond, "the files observed to change"+inCorpus(g.root, g.inv, several), g.inv, "")
-		unshown := a.ctx.Unshown(g.root, g.unreadable)
-		unreadable := tellUnreadable(n, a.ctx, g.root, unshown, g.inv, several)
-		if observed[g.root] && g.complete && told == len(g.unread) && beyond == len(g.beyond) && unreadable == len(unshown) {
+		tellUnreadable(n, a.ctx, g.root, a.ctx.Unshown(g.root, g.unreadable), g.inv, several)
+		// A record file that cannot be read leaves the check incomplete.
+		if observed[g.root] && g.complete && told == len(g.unread) && beyond == len(g.beyond) {
 			done = append(done, g.root)
 		}
 	}

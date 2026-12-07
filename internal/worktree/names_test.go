@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -314,5 +315,104 @@ func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// What Git says on stderr that no place found explains may concern any
+// part of the directory, which is then not known at all.
+func TestAWarningNothingExplainsLeavesTheDirectoryUnknown(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	// Git says it cannot run the hook, and goes on without it.
+	run(t, top, "config", "core.fsmonitor", filepath.Join(top, "no-such-hook"))
+	_, err := Take(top, nil)
+	if inc, ok := errors.AsType[*Incomplete](err); !ok || inc.Unknown[""] == "" {
+		t.Errorf("got %v, want the whole tree unknown", err)
+	}
+}
+
+// Advice Git gives, such as on a deprecated file, is not what it could not
+// read.
+func TestGitsAdviceIsNoWarning(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	head, err := exec.Command("git", "-C", top, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(top, ".git", "info", "grafts"), string(head))
+	cmd := exec.Command("git", "-C", top, "status", "--porcelain")
+	cmd.Env = append(os.Environ(), "GIT_ADVICE=0")
+	if out, _ := cmd.CombinedOutput(); strings.Contains(string(out), "hint:") {
+		t.Skip("this Git gives advice whatever GIT_ADVICE says")
+	}
+	if _, err := Take(top, nil); err != nil {
+		t.Errorf("got %v, want a complete record", err)
+	}
+}
+
+// A file Git names otherwise from one observation to the next, as once
+// untracked and then added under another case, is one file where the file
+// system takes the two names for one, and did not change.
+func TestAFileNamedOtherwiseIsOneFile(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "file"), "x\n")
+	if a, err := os.Lstat(filepath.Join(top, "File")); err != nil || !sameAs(t, a, filepath.Join(top, "file")) {
+		t.Skip("the file system tells the two names apart")
+	}
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := exec.Command("git", "-C", top, "hash-object", "-w", "file").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, top, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(string(blob))+",File")
+	if got, _, err := Since(top, before); err != nil || len(got) > 0 {
+		t.Errorf("got %q, %v; want nothing changed", got, err)
+	}
+}
+
+func sameAs(t *testing.T, a os.FileInfo, other string) bool {
+	t.Helper()
+	b, err := os.Lstat(other)
+	return err == nil && os.SameFile(a, b)
+}
+
+// A place not read holds a path when the path leads into it: a file hole
+// holds its file under any name of the same entry, a directory hole what
+// is under it, under any name of the same directory, and nothing else.
+func TestAPlaceNotReadHoldsWhatLeadsIntoIt(t *testing.T) {
+	t.Parallel()
+	top := t.TempDir()
+	put(t, filepath.Join(top, "dir", "file"), "x\n")
+	_, err := os.Lstat(filepath.Join(top, "DIR", "FILE"))
+	folds := err == nil
+	// Where case is told apart, a hard link under a name that folds to the
+	// file's own is another entry.
+	linked := !folds && os.Link(filepath.Join(top, "dir", "file"), filepath.Join(top, "dir", "File")) == nil
+	s := &Snapshot{Top: top}
+	for _, c := range []struct {
+		hole, rel string
+		want      bool
+	}{
+		{"", "anything", true},
+		{"dir/file", "dir/file", true},
+		{"dir/file", "dir/FILE", folds},
+		{"dir/file", "dir/file/x", false},
+		{"dir/", "dir/file", true},
+		{"dir/", "DIR/file", folds},
+		{"dir/", "dir", false},
+		{"dir/", "dir/", true},
+		{"dir/", "dirt/file", false},
+	} {
+		if got := s.within(c.hole, c.rel); got != c.want {
+			t.Errorf("within(%q, %q) = %v, want %v", c.hole, c.rel, got, c.want)
+		}
+	}
+	if linked && s.within("dir/file", "dir/File") {
+		t.Error("a hard link was taken for the file it links")
 	}
 }

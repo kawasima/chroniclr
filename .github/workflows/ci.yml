@@ -16,12 +16,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      # More runs of the model test than a local run makes; the step below
-      # makes longer ones on Linux.
-      CHRONICLR_MODEL_RUNS: 6x30
-      # Each file system tells a path that is not there its own way.
-      CHRONICLR_WORKTREE_RUNS: 20x10
-      # Ten times as many cases in the other random tests.
+      # Ten times as many cases in the random tests.
       CHRONICLR_LONG: 1
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +28,6 @@ jobs:
         if: runner.os != 'Windows'
       - run: go test ./...
         if: runner.os == 'Windows'
-      - name: Check the hooks' promises over longer random work
-        if: runner.os == 'Linux'
-        env:
-          CHRONICLR_MODEL_RUNS: 80x60
-        run: go test ./internal/claudecode
-      - name: Check what the working tree's observation sees over longer random work
-        if: runner.os == 'Linux'
-        env:
-          CHRONICLR_WORKTREE_RUNS: 300x10
-        run: go test -run TestSinceSeesWhatTheFileSystemShows ./internal/worktree
 
   # Linux file systems usually tell case apart, so on the test job's runner
   # the tests of names stored in another spelling skip. Here they run in an
@@ -70,9 +55,6 @@ jobs:
       - name: Test there
         env:
           CHRONICLR_CASEFOLD: 1
-          # The working tree's observation, its corpus named in another
-          # case or normalization than Git and the session name it.
-          CHRONICLR_WORKTREE_RUNS: 100x10
         run: go test ./internal/corpus ./internal/claudecode ./internal/cli ./internal/worktree
 
   cross:

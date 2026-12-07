@@ -1,0 +1,44 @@
+id: D-RJZ6VX0RJDKK
+question: Q-67JKAK11RTWD
+statement: Every Git command of Chroniclr is built by gitcmd.Command, which runs it with no Git variable of the environment Chroniclr was started in except those naming where Git and the user's own settings are installed (GIT_EXEC_PATH, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM), and with GIT_OPTIONAL_LOCKS=0, GIT_LITERAL_PATHSPECS=1, the three trace2 targets set to 0 and GIT_ADVICE=0, so that what Git writes on stderr is only what it could not do.
+rationale: 'What Chroniclr asks Git is always about the repository of a directory it names, read as that repository''s files and settings say. Inherited Git variables answer another question: GIT_DIR and GIT_INDEX_FILE name another repository or index, GIT_CONFIG_PARAMETERS adds a parent Git''s settings, the pathspec variables change how a path is read or make Git refuse to run, and GIT_TRACE writes to stderr. Keeping a short list of what is installed, rather than removing a list of what is harmful, makes a variable Git adds later harmless without a case of its own. Stderr is read as Git''s account of what it could not do: git status exits 0 and says only there that it could not open a directory. A trace a user''s settings ask for would read as such a failure, and the trace2 targets set in config can only be overridden by these variables. Putting the rule in one package makes the observation, the base commit of a record and the release check follow it alike. Every command runs with GIT_LITERAL_PATHSPECS=1 and no exception: D-A38J8BHCTYR8 allowed one for case-insensitive pathspecs, which the observation no longer asks for (D-5XWT21J1ZENR''s successor asks about the whole tree), so no command needs magic. Git''s advice, such as a hint that info/grafts is deprecated, also goes to stderr, where the observation takes anything it does not explain as a part of the tree not read.'
+force: precedent
+scope:
+  include:
+  - internal/gitcmd/**
+context: 'A table test written on PR #21 to replace a random test found that any line on Git''s stderr no place explains leaves the whole directory unknown, and that Git writes advice there unless told not to.'
+claims:
+- id: C1
+  text: Git with GIT_ADVICE=0 gives no hint on stderr for a deprecated info/grafts file, which it otherwise does.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git 2.54.0 (Apple Git-157) run in the session's scratchpad
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Git reads GIT_ADVICE only from version 2.46 on; an older Git still gives advice, which leaves the whole directory unknown as before.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: review by a subagent of the uncommitted change in session deb00e90-11ae-48a8-a9e8-42ececc8e901
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+  verifyBy: Run TestGitsAdviceIsNoWarning with Git 2.45 and 2.46.
+consequences:
+  acceptedTradeoffs:
+  - With a Git older than 2.46, advice still leaves the directory observed unknown.
+reconsiderWhen:
+- text: Git gains a variable that says where installed settings or attributes are, and it is not in the kept list.
+- text: Users ask to have Chroniclr follow GIT_DIR and GIT_WORK_TREE.
+- text: Git gains another setting that writes to stderr when nothing failed.
+supersedes:
+- D-STVWX8NGG4AB
+recorded:
+  at: '2026-12-07T12:58:41Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: f591c860a1ad2522e474d20aea7098e5ed57f645
