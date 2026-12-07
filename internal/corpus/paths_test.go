@@ -87,7 +87,7 @@ func TestRelPathsDoNotGuessAmongHardLinks(t *testing.T) {
 		t.Errorf("got %v, want only a.txt", got)
 	}
 	p := insensitive(t, root, "A.txt")
-	if _, err := RelPaths(root, p); !errors.Is(err, errManyNames) {
+	if _, err := new(Names).RelPaths(root, p); !errors.Is(err, errManyNames) {
 		t.Errorf("RelPaths(A.txt) = %v, want it to say the stored name is not known", err)
 	}
 }
@@ -105,7 +105,7 @@ func TestRelPathsReportADirectoryThatCannotBeListed(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "a.go"), nil, 0o644)
 	os.Chmod(dir, 0o311)
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
-	if _, err := RelPaths(root, filepath.Join(dir, "a.go")); err == nil {
+	if _, err := new(Names).RelPaths(root, filepath.Join(dir, "a.go")); err == nil {
 		t.Error("no error")
 	}
 	// A file to be created there is not known by its stored name either,
@@ -145,7 +145,7 @@ func TestRelPathsFollowALinkToAFileNotYetCreated(t *testing.T) {
 		}
 	}
 	loop := link("loop", "loop")
-	if _, err := RelPaths(root, filepath.Join(loop, "a.go")); err == nil {
+	if _, err := new(Names).RelPaths(root, filepath.Join(loop, "a.go")); err == nil {
 		t.Error("a loop of links: no error")
 	}
 }
@@ -184,8 +184,8 @@ func TestCanonicalIsOneSpellingOfADirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "Repo")
 	os.Mkdir(dir, 0o755)
 	other := insensitive(t, filepath.Dir(dir), "rEPO")
-	a, err1 := Canonical(dir)
-	b, err2 := Canonical(other)
+	a, err1 := new(Names).Canonical(dir)
+	b, err2 := new(Names).Canonical(other)
 	if err1 != nil || err2 != nil || a != b || filepath.Base(a) != "Repo" {
 		t.Errorf("Canonical: %q %v, %q %v", a, err1, b, err2)
 	}
@@ -217,6 +217,44 @@ func TestNamesAFileSystemTellsApartStayApart(t *testing.T) {
 	for _, n := range names[2:] {
 		if _, ok := MatchScope(s, n); !ok {
 			t.Errorf("%q is not in the scope of its NFC name", n)
+		}
+	}
+}
+
+// A path is in every repository it reaches: through a link from one into
+// another it is in both, under its spellings in each. A file not created
+// yet, under directories not created yet, and a path through a file, which
+// names nothing, are in the repository above them.
+func TestPlacesAreEveryRepositoryAPathReaches(t *testing.T) {
+	t.Parallel()
+	var roots [2]string
+	for i := range roots {
+		r, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Mkdir(filepath.Join(r, DirName), 0o755)
+		roots[i] = r
+	}
+	a, b := roots[0], roots[1]
+	os.Mkdir(filepath.Join(b, "src"), 0o755)
+	os.WriteFile(filepath.Join(a, "file"), nil, 0o644)
+	if err := os.Symlink(filepath.Join(b, "src"), filepath.Join(a, "vendor")); err != nil {
+		t.Skip(err)
+	}
+	cases := []struct {
+		path string
+		want []Place
+	}{
+		{filepath.Join(a, "vendor", "x.go"), []Place{{a, []string{"vendor/x.go"}}, {b, []string{"src/x.go"}}}},
+		{filepath.Join(a, "new", "dir", "x.go"), []Place{{a, []string{"new/dir/x.go"}}}},
+		{filepath.Join(a, "file", "x.go"), []Place{{a, []string{"file/x.go"}}}},
+		{filepath.Join(t.TempDir(), "x.go"), nil},
+	}
+	for _, c := range cases {
+		got, err := new(Names).Places(c.path)
+		if err != nil || !slices.EqualFunc(got, c.want, func(p, q Place) bool { return p.Root == q.Root && slices.Equal(p.Rels, q.Rels) }) {
+			t.Errorf("%s: got %v %v, want %v", c.path, got, err, c.want)
 		}
 	}
 }

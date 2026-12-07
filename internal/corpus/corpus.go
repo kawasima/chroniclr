@@ -65,25 +65,32 @@ type Corpus struct {
 	diagnosticsOf map[string][]int
 }
 
-// FindRoot walks up from start to the nearest directory where .chroniclr
-// is. Only its absence is no corpus: one that is there but cannot be read,
-// such as a file or a broken link, is a corpus whose records cannot be
-// read, which loading reports.
+// FindRoot walks up from start to the nearest directory that is the root
+// of a corpus (IsRoot). start need not exist: a file about to be created
+// is in the corpus above it.
 func FindRoot(start string) (string, error) {
 	dir, err := filepath.Abs(start)
 	if err != nil {
 		return "", err
 	}
-	for {
-		if _, err := os.Lstat(filepath.Join(dir, DirName)); !errors.Is(err, fs.ErrNotExist) {
-			return dir, nil
-		}
+	for !IsRoot(dir) {
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			return "", ErrNoCorpus
 		}
 		dir = parent
 	}
+	return dir, nil
+}
+
+// IsRoot reports whether dir is the root of a corpus: whether .chroniclr
+// may be there. Only its absence (absent) is no corpus: one that is there
+// but cannot be read, such as a file or a broken link, or that cannot be
+// looked at, is a corpus whose records cannot be read, which loading
+// reports.
+func IsRoot(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, DirName))
+	return !absent(err)
 }
 
 // Load reads every record under root/.chroniclr. What cannot be read, a

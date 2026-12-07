@@ -15,7 +15,7 @@ var pathMax = unix.PathMax
 // storedResolved returns the path of an existing directory as the file
 // system stores it, symbolic links resolved, in one call: the kernel keeps
 // the path it opened under. It is what listing each directory above it
-// finds (listings.storedPath), which in a temporary directory of many
+// finds (Names.storedBelow), which in a temporary directory of many
 // entries costs tens of milliseconds a call.
 func storedResolved(p string) (string, bool) {
 	f, err := os.Open(p)

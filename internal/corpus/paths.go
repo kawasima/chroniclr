@@ -10,6 +10,62 @@ import (
 	"syscall"
 )
 
+// Names looks up where paths are and how the file system spells them,
+// reading each directory at most once. A directory changes, so names read
+// earlier say nothing of it later: a Names serves one moment, such as one
+// hook or one command. Its zero value is ready to use.
+type Names struct {
+	// listed holds each directory's names, by directory.
+	listed map[string][]string
+	// stored holds the stored name of each path asked about (storedName),
+	// by path: many paths share their directories.
+	stored map[string]storedName
+}
+
+type storedName struct {
+	name string
+	err  error
+}
+
+// Place is a corpus a file is in: the corpus's root and the file's
+// spellings below it (RelPaths).
+type Place struct {
+	Root string
+	Rels []string
+}
+
+// Places returns every corpus the file at path is in: the one above the
+// path as written and the one above it with symbolic links resolved, each
+// once, with the file's spellings in it. A link from one repository into
+// another puts the file in both, since the scopes of each hold it. What
+// was found is returned with an error for what could not be; an error
+// names no path.
+func (n *Names) Places(path string) ([]Place, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, bare(err)
+	}
+	forms, err := linked(abs)
+	errs := []error{err}
+	var out []Place
+	for _, f := range forms {
+		root, err := FindRoot(filepath.Dir(f))
+		switch {
+		case errors.Is(err, ErrNoCorpus):
+			continue
+		case err != nil:
+			errs = append(errs, bare(err))
+			continue
+		case slices.ContainsFunc(out, func(p Place) bool { return p.Root == root }):
+			continue
+		}
+		rels, err := n.below(root, forms)
+		errs = append(errs, err)
+		out = append(out, Place{root, rels})
+	}
+	return out, errors.Join(errs...)
+}
+
 // RelPaths returns the slash-separated paths of path relative to root, each
 // spelling by which the file is reached, without duplicates: the path as
 // written, the path with symbolic links resolved, and each of them with
@@ -26,28 +82,32 @@ import (
 // under it; the spellings that were found are returned with it, since they
 // are spellings of the file all the same. An error names no path: the
 // caller shows the one it was given.
-func RelPaths(root, path string) ([]string, error) {
+func (n *Names) RelPaths(root, path string) ([]string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, bare(err)
 	}
+	forms, err := linked(abs)
+	rels, rerr := n.below(root, forms)
+	return rels, errors.Join(err, rerr)
+}
+
+// below returns the spellings below root of the file whose absolute forms,
+// as written and resolved (linked), are forms.
+func (n *Names) below(root string, forms []string) ([]string, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, bare(err)
 	}
-	var errs []error
 	roots, err := linked(absRoot)
-	errs = append(errs, err)
-	paths, err := linked(abs)
-	errs = append(errs, err)
-	n := listings{}
+	errs := []error{err}
 	var out []string
 	add := func(rel string) {
 		if rel = filepath.ToSlash(rel); !slices.Contains(out, rel) {
 			out = append(out, rel)
 		}
 	}
-	for _, p := range paths {
+	for _, p := range forms {
 		r, below, err := meet(roots, p)
 		if err != nil {
 			errs = append(errs, bare(err))
@@ -65,6 +125,15 @@ func RelPaths(root, path string) ([]string, error) {
 		add(stored)
 	}
 	return out, errors.Join(errs...)
+}
+
+// Stored returns rel, a slash-separated path below the directory dir, with
+// each name as its directory stores it, following no link: it is how a
+// name in a working tree, such as one Git reports, is spelled, since Git
+// follows no link inside the tree. An error names no path.
+func (n *Names) Stored(dir, rel string) (string, error) {
+	stored, err := n.storedBelow(dir, filepath.FromSlash(rel))
+	return filepath.ToSlash(stored), bare(err)
 }
 
 // meet returns the spelling of the root p is under and the part of p below
@@ -110,7 +179,7 @@ func meet(roots []string, p string) (string, string, error) {
 // reached it: symbolic links resolved, and names as the file system stores
 // them. State kept per repository is keyed by it, so that two paths to the
 // same repository are one repository. An error names no path.
-func Canonical(dir string) (string, error) {
+func (n *Names) Canonical(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", bare(err)
@@ -124,7 +193,7 @@ func Canonical(dir string) (string, error) {
 	}
 	vol := filepath.VolumeName(r)
 	top := vol + string(filepath.Separator)
-	below, err := listings{}.storedBelow(top, strings.TrimPrefix(r[len(vol):], string(filepath.Separator)))
+	below, err := n.storedBelow(top, strings.TrimPrefix(r[len(vol):], string(filepath.Separator)))
 	if err != nil {
 		return "", bare(err)
 	}
@@ -222,13 +291,8 @@ func evalLinks(p string, links int) (string, error) {
 
 var errTooManyLinks = errors.New("too many levels of symbolic links")
 
-// listings holds the names of the directories read so far, by directory.
-// It is kept for one question about a path: a directory changes, so names
-// read earlier say nothing of it later.
-type listings map[string][]string
-
-func (n listings) names(dir string) ([]string, error) {
-	if names, ok := n[dir]; ok {
+func (n *Names) names(dir string) ([]string, error) {
+	if names, ok := n.listed[dir]; ok {
 		return names, nil
 	}
 	f, err := os.Open(dir)
@@ -240,7 +304,10 @@ func (n listings) names(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	n[dir] = names
+	if n.listed == nil {
+		n.listed = map[string][]string{}
+	}
+	n.listed[dir] = names
 	return names, nil
 }
 
@@ -254,7 +321,7 @@ func (n listings) names(dir string) ([]string, error) {
 // The names come from the directories themselves, not from what the
 // platform or Go takes for equal names, so it holds on any file system,
 // whichever case and normalization it ignores.
-func (n listings) storedBelow(dir, rel string) (string, error) {
+func (n *Names) storedBelow(dir, rel string) (string, error) {
 	if rel == "" {
 		return "", nil
 	}
@@ -287,7 +354,20 @@ var (
 // Two entries can be the same file, hard links, so sameness alone names an
 // entry only when one entry has it; when more do, which of them name
 // reached is not known, and that is an error.
-func (n listings) storedName(dir, name string) (string, error) {
+func (n *Names) storedName(dir, name string) (string, error) {
+	p := filepath.Join(dir, name)
+	s, ok := n.stored[p]
+	if !ok {
+		s.name, s.err = n.findStored(dir, name)
+		if n.stored == nil {
+			n.stored = map[string]storedName{}
+		}
+		n.stored[p] = s
+	}
+	return s.name, s.err
+}
+
+func (n *Names) findStored(dir, name string) (string, error) {
 	target, err := os.Lstat(filepath.Join(dir, name))
 	if err != nil {
 		return "", err

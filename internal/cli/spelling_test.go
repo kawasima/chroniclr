@@ -44,3 +44,17 @@ func TestResolveListsWhatItFoundWhenASpellingCannotBeFound(t *testing.T) {
 		t.Errorf("JSON: %v %s", err, r.stdout)
 	}
 }
+
+// --root takes a directory for a repository by the rule that finds one
+// above the working directory: a .chroniclr that cannot be read, such as a
+// file, is a corpus whose records cannot be read either way.
+func TestRootIsFoundByOneRule(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, ".chroniclr"), nil, 0o644)
+	found := run(t, dir, "", nil, "validate")
+	given := run(t, t.TempDir(), "", nil, "--root", dir, "validate")
+	if found.code != given.code || strings.Contains(given.stderr, "no .chroniclr") {
+		t.Errorf("found: code %d %s\ngiven: code %d %s", found.code, found.stderr, given.code, given.stderr)
+	}
+}

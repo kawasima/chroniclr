@@ -29,6 +29,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/filelock"
+	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
@@ -551,7 +552,7 @@ var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 func Dir() (string, error) {
 	if d := os.Getenv("CHRONICLR_STATE_DIR"); d != "" {
 		if !filepath.IsAbs(d) {
-			return "", fmt.Errorf("CHRONICLR_STATE_DIR must be an absolute path, not %q", d)
+			return "", fmt.Errorf("CHRONICLR_STATE_DIR must be an absolute path, not %s", render.PathWord(d))
 		}
 		return d, nil
 	}

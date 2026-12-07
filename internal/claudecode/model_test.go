@@ -346,7 +346,7 @@ func (m *model) coverage(every bool) (required, beyond map[string]bool) {
 			continue
 		}
 		ds, _ := pending(fileTarget{corpus: m.corpus, rels: []string{f}}, map[string]string{})
-		req, more := requiredReading(ds)
+		req, more := requiredReading(ds, render.MaxRequired)
 		for _, d := range req {
 			required[d.Decision.ID] = true
 		}

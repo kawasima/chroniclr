@@ -35,7 +35,7 @@ func runInit(env Env, args []string) error {
 		}
 	}
 	dir := filepath.Join(base, corpus.DirName)
-	if _, err := os.Stat(dir); err == nil {
+	if _, err := os.Lstat(dir); err == nil {
 		return fmt.Errorf("%s already exists", dir)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -127,7 +127,7 @@ func runResolve(env Env, args []string) error {
 	// A spelling that cannot be found leaves the result incomplete, like
 	// a record that cannot be read: what covers the spellings found is
 	// shown all the same.
-	rels, spellErr := corpus.RelPaths(c.Root, p)
+	rels, spellErr := new(corpus.Names).RelPaths(c.Root, p)
 	if len(rels) == 0 {
 		if spellErr != nil {
 			return fmt.Errorf("could not tell how %s is spelled in the repository: %w", render.Word(*path), spellErr)

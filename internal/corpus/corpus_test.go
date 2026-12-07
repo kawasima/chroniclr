@@ -216,7 +216,7 @@ func TestMatchScope(t *testing.T) {
 // relPaths is RelPaths, failing the test on an error.
 func relPaths(t *testing.T, root, path string) []string {
 	t.Helper()
-	rels, err := RelPaths(root, path)
+	rels, err := new(Names).RelPaths(root, path)
 	if err != nil {
 		t.Fatalf("RelPaths(%s): %v", path, err)
 	}

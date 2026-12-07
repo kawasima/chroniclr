@@ -54,7 +54,7 @@ func fixture(t *testing.T) string {
 // keep roots in (findRoot).
 func canonicalTemp(t *testing.T) string {
 	t.Helper()
-	dir, err := corpus.Canonical(t.TempDir())
+	dir, err := new(corpus.Names).Canonical(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

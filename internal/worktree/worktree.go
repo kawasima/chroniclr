@@ -58,6 +58,7 @@ import (
 	"syscall"
 
 	"github.com/kawasima/chroniclr/internal/gitcmd"
+	"github.com/kawasima/chroniclr/internal/render"
 )
 
 // Snapshot is the state of a working tree, or of the part of it under one
@@ -284,7 +285,7 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 		}
 		inner, err := n.since(b, "")
 		if err != nil {
-			return nil, err
+			return nil, nestedErr(path, err)
 		}
 		for rel := range inner {
 			changed[path+rel] = true
@@ -317,7 +318,7 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	// Git lists what it could read and says on stderr what it could not,
 	// such as a directory it may not open; the files there are not known.
 	if warning != "" {
-		return nil, fmt.Errorf("git status could not read all of %s: %s", top, warning)
+		return nil, fmt.Errorf("git status could not read all of the working tree: %s", warning)
 	}
 	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}}
 	// unseen holds the paths to look at, true for those Git names nothing
@@ -435,7 +436,7 @@ func (s *Snapshot) look(rel string, prev *Snapshot, gitlinked bool) error {
 		}
 		n, err := take(dir, "", p)
 		if err != nil {
-			return err
+			return nestedErr(rel, err)
 		}
 		if s.Nested == nil {
 			s.Nested = map[string]*Snapshot{}
@@ -696,7 +697,7 @@ func (s *Snapshot) held(from string) (string, bool, error) {
 	}
 	out, err := gitWith(s.Top, nil, strings.NewReader(from+"\n"), "cat-file", "--batch-check")
 	if err != nil {
-		return "", false, fmt.Errorf("cannot tell whether commit %s is still in %s: %w", from, s.Top, err)
+		return "", false, fmt.Errorf("cannot tell whether commit %s is still in the repository: %w", from, err)
 	}
 	switch f := strings.Fields(string(out)); {
 	case len(f) == 2 && f[1] == "missing":
@@ -704,7 +705,7 @@ func (s *Snapshot) held(from string) (string, bool, error) {
 	case len(f) == 3 && f[1] == "commit":
 		return from, true, nil
 	default:
-		return "", false, fmt.Errorf("cannot tell whether commit %s is still in %s: git cat-file said %q", from, s.Top, out)
+		return "", false, fmt.Errorf("cannot tell whether commit %s is still in the repository: git cat-file said %q", from, out)
 	}
 }
 
@@ -761,6 +762,13 @@ func git(dir string, args ...string) ([]byte, error) { return gitWith(dir, nil, 
 func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
 	out, _, err := gitWarned(dir, env, stdin, args...)
 	return out, err
+}
+
+// nestedErr says that err happened in the repository nested at rel. An
+// error names no path its caller gives, which names the working tree, but
+// only this package knows the nested repositories.
+func nestedErr(rel string, err error) error {
+	return fmt.Errorf("in the repository nested at %s: %w", render.Word(strings.TrimSuffix(rel, "/")), err)
 }
 
 // gitWarned is gitWith, which also returns what Git said on stderr when it

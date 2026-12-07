@@ -3,6 +3,7 @@ package claudecode
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
 )
 
@@ -96,7 +99,7 @@ func TestAResetForgetsReadingWhenTheRootCannotBeResolved(t *testing.T) {
 				t.Skip(err)
 			}
 			if r, err := corpus.FindRoot(filepath.Join(loop, "x")); err == nil {
-				if _, err := corpus.Canonical(r); err == nil {
+				if _, err := new(corpus.Names).Canonical(r); err == nil {
 					t.Skip("a loop of links does not keep the root from being spelled here")
 				}
 			}
@@ -170,5 +173,63 @@ func TestACommandThatCannotBeReadIsStillObserved(t *testing.T) {
 	}
 	if ctx := o.HookSpecificOutput.AdditionalContext; !strings.Contains(ctx, preferredID) {
 		t.Errorf("the change was not checked: %s", ctx)
+	}
+}
+
+// A file reached through a link from one repository into another is in
+// both: an edit requires the reading each asks for, and at most
+// render.MaxRequired summaries in all, so that it can always go ahead.
+func TestAnEditThroughALinkIntoAnotherRepositoryIsCheckedInBoth(t *testing.T) {
+	t.Parallel()
+	a, b := repo(t), repo(t)
+	if err := os.Symlink(filepath.Join(b, "src"), filepath.Join(a, "vendor")); err != nil {
+		t.Skip(err)
+	}
+	var ids []string
+	for i := range render.MaxRequired {
+		id := fmt.Sprintf("D-00000000000%c", 'A'+i)
+		mustCreate(t, a, id, newDecision(id, decision.ForcePreferred, "vendor/**"))
+		ids = append(ids, id)
+	}
+	ids = append(ids, preferredID) // b's, beyond the first eight
+	o := edit(t, a, "vendor/ast/Node.java")
+	reason := o.HookSpecificOutput.PermissionDecisionReason
+	if !denied(o) || !strings.Contains(reason, preferredID) {
+		t.Fatalf("b's decision was not told: %s", reason)
+	}
+	for _, id := range ids[:render.MaxRequired] {
+		explainAll(t, a, id)
+	}
+	if o := edit(t, a, "vendor/ast/Node.java"); denied(o) {
+		t.Errorf("refused after the first %d were read: %s", render.MaxRequired, o.HookSpecificOutput.PermissionDecisionReason)
+	}
+	explainAll(t, b, preferredID)
+	if denied(edit(t, b, "src/ast/Node.java")) {
+		t.Error("b's decision, read, is still required in b")
+	}
+}
+
+// Git names a file as its index does, which after a rename that changed
+// only case is not as the directory stores it: a change found in the
+// working tree is in the scopes that hold the name stored.
+func TestAChangeGitNamesInAnotherCaseIsInTheScopesOfTheStoredName(t *testing.T) {
+	t.Parallel()
+	root := gitFixture(t)
+	if _, err := os.Lstat(filepath.Join(root, "SRC")); err != nil {
+		if os.Getenv("CHRONICLR_CASEFOLD") != "" {
+			t.Fatal(err)
+		}
+		t.Skip("case-sensitive file system")
+	}
+	// The index holds src/AST, the directory src/ast.
+	git(t, root, "mv", "src/ast/Node.java", "src/AST/Node.java")
+	git(t, root, "commit", "-qm", "rename")
+	if _, err := os.Lstat(filepath.Join(root, "src", "ast")); err != nil {
+		t.Fatal(err)
+	}
+	start(t, root)
+	write(t, root, "src/ast/Node.java", "class Changed {}\n")
+	if ctx := shell(t, root, nil, "true", ""); !strings.Contains(ctx, preferredID) {
+		t.Errorf("src/ast/** was not told: %s", ctx)
 	}
 }
