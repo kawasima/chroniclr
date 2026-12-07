@@ -1,0 +1,14 @@
+id: A-TYTDVC6VCHNG
+target:
+  decision: D-8E3Q47FNRC2Q
+text: On Windows filepath.EvalSymlinks returns the stored names, so a path written in another case through a link has three spellings there (no resolved-as-written one), and a loop of links below the working directory does not keep FindRoot from finding the root above it, so no root that cannot be spelled could be made there for the reset test, which skips.
+provenance:
+  source: https://github.com/kawasima/chroniclr/actions/runs/47748776599/job/146396556577
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-07T04:33:01Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 794b0de47c339af379cb2090a840dedd188d61d1
