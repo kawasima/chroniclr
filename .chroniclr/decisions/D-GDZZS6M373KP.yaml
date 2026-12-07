@@ -1,0 +1,68 @@
+id: D-GDZZS6M373KP
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git, and one where Git finds no repository of its own fails the observation. Git runs at the top of that tree, with every path relative to the top. What a path holds, a file, nothing, a repository, is decided in one place (worktree look) from the file system alone, resolving the path as Git does: nothing is there under a path that is not a directory of the tree, since Git follows no link inside it. Git only names paths: the status vouches for a file it compared, and every other path Git names is looked at, a file or nothing there listed whatever Git said. Every nested repository is compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, one that is gone every file under its directory, kept as the directory with a trailing slash. Git failing in the tree fails the observation. What cannot be read is unknown, neither absent nor what HEAD holds: each place Git names on stderr, untranslated, as one it could not read, a directory or a file of its index, once the file system confirms it; the whole directory observed for any other line, a file of rules Git could not read included, but a linked one in the tree, which Git never reads; a file that cannot be examined; a nested repository where Git fails, each nested one observed by its own Git alone. The snapshot keeps it, persisted; the comparison runs as if every place were read, and what it finds in a place unknown at either snapshot is dropped where its result leaves, the one place this rule is kept, and no place is recorded inside one already unknown; a place unknown at one of two snapshots only is reported as changed, as itself, and one unknown at both is not; the rest is observed. Which files are files of the tree is Git''s to say; a file dirty before that is no longer one is compared as gone.'
+rationale: 'Chroniclr found where Git could not read by walking the file system with its own copy of Git''s rules: which directories Git ignores, where a nested repository begins, which files of rules Git reads. Every rule copied otherwise than Git has it was a finding: ignored directories walked, rules above the directory unchecked, a directory holding .git that the outer repository still tracks taken for a repository and not walked, and one place found taken to explain every warning. Git names each place itself, relative to its top, in a few fixed forms once its messages are untranslated; a submodule''s Git speaks of its own places only when the outer status does not go into it. Taking Git''s own words, confirming each on the file system and taking the whole directory for any word left over leaves no rule of Git''s to copy. Which files Git''s rules hold for is Git''s to know too, so a file of rules it could not read leaves the whole directory unknown; a linked one in the tree Git refuses every time and reads none of. Git''s warnings of line endings it would change, given while it compares, say nothing of what it read and are turned off. Git told not to look above the top (GIT_CEILING_DIRECTORIES, or asked for its top where that cannot be named) fails where the top''s .git is none of its own, rather than answer of the repository above.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'A review of 9a0efee on PR #21 (F27) found that the walk stopped at a directory holding .git that the outer repository tracks, so a directory Git could not read below it was missed when another place elsewhere kept the observation from being taken whole. The person asked for causes that reach behind findings that recur. Earlier rounds of PR #21 found ignored directories walked, rules above the directory unchecked and submodule warnings relative to the submodule. A subagent''s review of the design found that Git also names a top it cannot open as ''.'', a relative core.excludesFile by its path, and a tracked file it cannot examine as ''P: E'', and that the diff against an earlier commit discarded Git''s warnings about rules it could not read. A second subagent review of the implementation found a relative core.excludesFile under the tree taken for the rules of its directory, Git''s warnings of line endings during the comparison taken as places not read, a linked .gitignore Git refuses taken the same way, and a top whose parent holds '':'' escaping the ceiling.'
+claims:
+- id: C1
+  text: 'Under LC_ALL=C, git status names each place it cannot read relative to the top: ''could not open directory P'' for a directory, including one inside a directory holding .git that the outer repository tracks; ''unable to access P'' for .gitignore, .gitattributes, info/exclude, info/attributes and core.excludesFile; and ''P: E'' for a tracked file it cannot examine. It says nothing of ignored directories or of repositories it lists as untracked, and with --ignore-submodules=all nothing of a submodule''s.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git 2.54.0 (Apple Git-157) run in the session's scratchpad
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestEveryDirectoryGitCouldNotReadIsKnown passes for a plain directory, one inside a directory holding .git that the outer repository tracks, and one in a repository nested whole, each with and without another unreadable directory.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: Of 55 mutations of internal/worktree, internal/session and internal/claudecode, each fails a test but one that drops the mode from a file's hash, used only where no change time is kept.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/session ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: Git for Windows names the places it cannot read in the same words.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    source: inference from Git's messages on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Run git status on Windows in a directory with an ACL that denies listing, with LC_ALL=C.
+consequences:
+  expected:
+  - A place Git could not read is recorded as itself wherever it is in the tree.
+  acceptedTradeoffs:
+  - A cause of a line Git writes that persists, such as a hook that cannot run, leaves the directory unknown at every observation, told as a gap.
+  - Status reads every directory again, keeping no untracked cache or file system monitor, which is slower in large trees.
+reconsiderWhen:
+- text: Git changes the words it names places in, or Git for Windows names them otherwise.
+  claims:
+  - C4
+- text: Reading every directory again at each observation is too slow for a hook.
+supersedes:
+- D-X4FKHMTKYEPZ
+recorded:
+  at: '2026-12-07T14:06:57Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 9a0efee4000b066ce67e1c1ae4d70f6b29ba3e31

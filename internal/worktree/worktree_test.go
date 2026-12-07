@@ -566,22 +566,26 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 	}
 }
 
-// Too many files to name on a command line are found in the whole tree.
-func TestDifferFromManyFiles(t *testing.T) {
+// A file is compared with the one the commit holds under its name, however
+// Git spells the name: a commit holding a name in NFD, as one made
+// elsewhere does, is found on macOS too, where Git turns arguments to NFC.
+func TestDifferFromFindsWhatTheCommitHolds(t *testing.T) {
 	t.Parallel()
-	top := repo(t)
+	top, _ := filepath.EvalSymlinks(t.TempDir())
+	nfd := "cafe\u0301"
+	put(t, filepath.Join(top, nfd, "a"), "a\n")
+	put(t, filepath.Join(top, nfd, "b"), "b\n")
+	run(t, top, "init", "-q", "--template=")
+	run(t, top, "-c", "core.precomposeunicode=false", "add", ".")
+	run(t, top, "commit", "-qm", "init")
 	s, err := Take(top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(t, filepath.Join(top, "sub", "a"), "x\n")
-	rels := []string{"sub/a", "sub/b"}
-	for i := 0; len(strings.Join(rels, " ")) < maxPathArgs; i++ {
-		rels = append(rels, fmt.Sprintf("absent/%04d-with-a-long-name-to-fill-the-command-line", i))
-	}
-	differ, err := s.differFrom(s.Head, rels)
-	if err != nil || !slices.Equal(differ, []string{"sub/a"}) {
-		t.Fatalf("got %v %v", differ, err)
+	put(t, filepath.Join(top, nfd, "b"), "changed\n")
+	differ, err := s.differFrom(s.Head, []string{nfd + "/a", nfd + "/b"})
+	if err != nil || !slices.Equal(differ, []string{nfd + "/b"}) {
+		t.Fatalf("got %q %v, want only b", differ, err)
 	}
 }
 

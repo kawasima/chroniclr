@@ -1,0 +1,15 @@
+id: A-T82S4ZKCXC95
+target:
+  decision: D-PEZV7X38S62Z
+text: 'Whether the file system folds case was read once from the top''s .git (.git vs .GIT) and applied to every directory, gating the search for other names and the matching of directories Git ignores; a file system can fold case per directory (ext4 casefold, Windows per-directory case sensitivity), so that inferred identity for the whole tree. Since git:c6dbc3f no property of the tree is probed: folding only finds the names to ask the file system about, and identity is os.SameFile for directories and one entry of one directory for files, so hard links stay two files. A missed fold only makes one file look like two, which over-reports.'
+provenance:
+  source: 'review of 6baee91 (PR #21, F26) pasted into Claude Code session deb00e90-11ae-48a8-a9e8-42ececc8e901, and code:internal/worktree/worktree.go'
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:c6dbc3f
+recorded:
+  at: '2026-12-07T12:00:46Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: c6dbc3fc8d0a5f68cdb751e6cf97289ecb86ad12

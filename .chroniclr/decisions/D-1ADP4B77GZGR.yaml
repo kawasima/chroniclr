@@ -1,0 +1,155 @@
+id: D-1ADP4B77GZGR
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path relative to the top. What a path holds, a file, nothing, a repository, is decided in one place (worktree look) from the file system alone, resolving the path as Git does: nothing is there under a path that is not a directory of the tree, since Git follows no link inside it. Git only names paths: the status vouches for a file it compared, and every other path Git names is looked at, a file or nothing there listed whatever Git said. Every nested repository is compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, one that is gone every file under its directory, kept as the directory with a trailing slash. Git failing in the tree fails the observation. What cannot be read is unknown, neither absent nor what HEAD holds: a directory Git warned of, found on the file system outside what Git ignores, or the whole directory observed when no place there or in a repository nested there is found, or when a file of rules Git reads for that directory from outside it, above it, in the repository or the user''s configuration, cannot be read; a file that cannot be examined; a nested repository where Git fails. The snapshot keeps it, persisted; nothing there is compared file by file; a place unknown at one of two snapshots only is reported as changed, as itself, and one unknown at both is not; the rest is observed. Which files are files of the tree is Git''s to say; a file dirty before that is no longer one is compared as gone. A random test holds reports to what the file system shows changed, both ways.'
+rationale: 'An observation that could not read part of the tree was compared as if it were complete: a file in a directory that became unreadable was taken for gone, then for new, and what was not read was not saved with the snapshot. One unread file failed the whole observation. Both came from one model in which a file Git did not name held what HEAD holds, with no room for what is not known. Keeping unknown places in the snapshot and comparing nothing there removes both. What a place held while it could not be read is not known, so a place read at one end only may have changed and is reported as itself, as a nested repository that is gone is: this needs no earlier snapshot kept, holds when the unread place moves and across a turn''s new record, and costs a report only when a place''s readability changes. Git''s warnings have no fixed form, are translated and are relative to a submodule inside one, so where it could not read is found on the file system, and the rule files it reads from outside the tree, which the walk cannot see and which change what it lists anywhere, are opened to check.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'A review of c449baa on PR #21 found that an untracked file in a directory that became unreadable was reported gone and then new, that what was unread was not persisted, and that an unreadable file failed the whole observation. The random test allowed over-reports when an observation was incomplete, which hid the first. A first design kept the earlier snapshot while a new one knew less; a review by a subagent found that it lost a change when the unread place moved, lost a change at the next turn''s record, left the rest compared as complete when a rule file outside the tree also could not be read, and folded case in matching places on file systems that keep case apart. A second review found that a directory unreadable in a submodule, which Git tells of through the outer repository, left the whole outer tree unknown, because the whole directory was taken before nested repositories found their own places, and that the walk took ignored directories, which Git does not read, for places, reported as changes when they stopped being walked. A third review found that rule files in directories above the one observed were not checked.'
+criteria:
+- id: K1
+  text: Every change of a file of the tree is found, whatever Git records of its path and whatever is there
+  priority: must
+- id: K2
+  text: What cannot be read is never taken for absent or for what HEAD holds
+  priority: must
+- id: K3
+  text: One place that cannot be read never fails the observation of the rest
+  priority: must
+- id: K4
+  text: An ordinary observation costs little next to git status
+  priority: high
+options:
+- id: O1
+  text: Keep unknown places in the snapshot, persisted; compare nothing there; report a place unknown at one end only as changed
+  chosen: true
+- id: O2
+  text: Compare nothing in unknown places and report nothing for them
+  chosen: false
+  rejectedBecause: A file changed while its place could not be read is never found.
+- id: O3
+  text: Keep the earlier snapshot to compare with while the new one could not read all it could
+  chosen: false
+  rejectedBecause: A change is lost when the unread place moves, and when the next turn records the tree afresh.
+- id: O4
+  text: Keep, per unread place, the last snapshot that could read it
+  chosen: false
+  rejectedBecause: A snapshot of one place cannot be joined with another taken at another HEAD, where clean files held another commit's content.
+- id: O5
+  text: Read where Git could not from its warnings
+  chosen: false
+  rejectedBecause: They have no fixed form, are translated, and a submodule's name paths relative to it, such as '.'.
+- id: O6
+  text: Ask Git again with the places found excluded by pathspec, to see whether they explain its warnings
+  chosen: false
+  rejectedBecause: Git warns of a directory it cannot open even when a pathspec excludes it.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: Without reporting a place unknown at one end, 7 of 3000 random runs of the observation and 66 of 200 of the hooks fail.
+  claims:
+  - C2
+- option: O3
+  criterion: K1
+  stance: con
+  text: Tests of a moving unread place and of a change hidden before the turn ends fail with it.
+  claims:
+  - C4
+- option: O1
+  criterion: K2
+  stance: pro
+  text: Matching places by folding names alone fails 4 of 3000 runs on a case-sensitive file system; matching by the file system's identity passes.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: A review of c449baa reports that an untracked file in a directory made unreadable is reported gone and then new, and that what was not read was not persisted.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of c449baa (PR #21) pasted into Claude Code session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestSinceSeesWhatTheFileSystemShows (300x10) and TestHooksKeepTheirPromisesOverRandomWork (200x60) pass with this design; they fail 7 and 66 runs without reporting places unknown at one end, and the first fails 4 runs on case-sensitive APFS when places are matched by folded names alone.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/worktree/model_test.go and internal/claudecode/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: Git reports a tracked file it cannot read as modified without a warning, warns of a directory it cannot open even when a pathspec excludes it, and lists files an unreadable info/exclude would have it ignore.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git 2.x on macOS, run in the session's scratchpad
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: TestAChangeIsFoundWhereverTheUnreadPlacesMove, TestAChangeHiddenBeforeTheTurnEndsIsTold and TestUnreadRulesOutsideTheTreeLeaveNothingKnown fail with the earlier snapshot kept (O3) and pass with this design.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/incomplete_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: A subagent's review of the design that kept the earlier snapshot reproduced a change lost when the unread place moved, one lost at the next turn's record, and junk listed when info/exclude and another directory could not be read.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: review by a subagent of the uncommitted design in session deb00e90-11ae-48a8-a9e8-42ececc8e901
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C6
+  text: TestAPlaceGitNeedsNotIsNoGap fails before places in nested repositories were counted and ignored directories skipped, reporting ./ and ignored/, and passes after.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/incomplete_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C7
+  text: TestUnreadRulesAboveTheDirectoryLeaveNothingKnown fails without checking the rule files above the directory observed, reporting x.tmp, and passes with it.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/session/incomplete_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - A tree that cannot be read in part is told as partly unobserved, and its changes elsewhere are kept.
+  - A directory that becomes readable or unreadable is reported as changed, and its decisions are told.
+  acceptedTradeoffs:
+  - A directory whose readability changed is reported even if nothing in it changed.
+  - A rule file outside the tree that cannot be read leaves the whole directory unknown, and is reported as a change of all of it when it becomes readable or unreadable.
+  - Git's system-wide attributes file is not checked.
+  - When Git warns, the directory observed is walked on the file system, except where Git ignores, at each observation while the warning lasts.
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Git gives a machine-readable report of what it could not read.
+  claims:
+  - C3
+- text: Walking a directory Git warned about becomes too slow for a hook.
+- text: Directories that change readability often make the reports of whole directories a burden.
+- text: Git starts following links inside the working tree, or Windows junctions turn out to be read by Git as directories.
+supersedes:
+- D-NNRTHY7DDQYG
+recorded:
+  at: '2026-12-07T11:45:54Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 3a6653c7a42fd82e9322815f6eaa5b2b5feb4cdb

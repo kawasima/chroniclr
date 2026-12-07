@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,6 +34,11 @@ type Env struct {
 // OSEnv returns an Env bound to the real process.
 func OSEnv() Env {
 	wd, _ := os.Getwd()
+	if wd != "" {
+		// Getwd may return $PWD, which can be spelled through links.
+		// One that cannot be resolved fails what needs it (FindRoot).
+		wd, _ = corpus.Workdir(wd)
+	}
 	return Env{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, Dir: wd, Getenv: os.Getenv, Now: time.Now, Git: gitOutput}
 }
 
@@ -110,14 +114,11 @@ func corpusRoot(env Env) (string, error) {
 	if env.Root == "" {
 		return corpus.FindRoot(env.Dir)
 	}
-	root := env.Root
-	if !filepath.IsAbs(root) {
-		root = filepath.Join(env.Dir, root)
+	root, err := corpus.Path(env.Dir, env.Root)
+	if err != nil || !corpus.IsRoot(root) {
+		return "", fmt.Errorf("--root %s: no %s there", render.Word(env.Root), corpus.DirName)
 	}
-	if fi, err := os.Stat(filepath.Join(root, corpus.DirName)); err != nil || !fi.IsDir() {
-		return "", fmt.Errorf("--root %s: no %s directory there", env.Root, corpus.DirName)
-	}
-	return filepath.Clean(root), nil
+	return root, nil
 }
 
 func loadCorpus(env Env) (*corpus.Corpus, error) {

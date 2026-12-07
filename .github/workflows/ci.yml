@@ -16,12 +16,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      # More runs of the model test than a local run makes; the step below
-      # makes longer ones on Linux.
-      CHRONICLR_MODEL_RUNS: 6x30
-      # Each file system tells a path that is not there its own way.
-      CHRONICLR_WORKTREE_RUNS: 20x10
-      # Ten times as many cases in the other random tests.
+      # Ten times as many cases in the random tests.
       CHRONICLR_LONG: 1
     steps:
       - uses: actions/checkout@v4
@@ -33,16 +28,34 @@ jobs:
         if: runner.os != 'Windows'
       - run: go test ./...
         if: runner.os == 'Windows'
-      - name: Check the hooks' promises over longer random work
-        if: runner.os == 'Linux'
+
+  # Linux file systems usually tell case apart, so on the test job's runner
+  # the tests of names stored in another spelling skip. Here they run in an
+  # ext4 directory that folds case and Unicode normalization, as one with
+  # casefold set does, and a skip fails them.
+  casefold:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Mount a directory that folds case
+        run: |
+          img="$RUNNER_TEMP/casefold.img"
+          mnt="$RUNNER_TEMP/casefold"
+          truncate -s 1G "$img"
+          mkfs.ext4 -q -F -O casefold -E encoding=utf8 "$img"
+          mkdir -p "$mnt"
+          sudo mount -o loop "$img" "$mnt"
+          sudo mkdir "$mnt/tmp"
+          sudo chattr +F "$mnt/tmp"
+          sudo chown "$(id -u):$(id -g)" "$mnt/tmp"
+          echo "TMPDIR=$mnt/tmp" >> "$GITHUB_ENV"
+      - name: Test there
         env:
-          CHRONICLR_MODEL_RUNS: 80x60
-        run: go test ./internal/claudecode
-      - name: Check what the working tree's observation sees over longer random work
-        if: runner.os == 'Linux'
-        env:
-          CHRONICLR_WORKTREE_RUNS: 300x10
-        run: go test -run TestSinceSeesWhatTheFileSystemShows ./internal/worktree
+          CHRONICLR_CASEFOLD: 1
+        run: go test ./internal/corpus ./internal/claudecode ./internal/cli ./internal/worktree
 
   cross:
     runs-on: ubuntu-latest

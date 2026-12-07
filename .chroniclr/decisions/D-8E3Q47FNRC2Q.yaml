@@ -1,0 +1,139 @@
+id: D-8E3Q47FNRC2Q
+question: Q-62SAMZ9FHN43
+statement: 'A path''s stored spelling is read from the directories below the repository root, an entry spelled as written or else the one entry that is the same file (os.SameFile), with a path spelled outside the root meeting it at the ancestor that is the same directory, and a link whose target is not there yet followed to that target; Canonical takes the stored path of a directory in one call where the platform gives it (F_GETPATH on macOS), lists the directories elsewhere, and is found once per hook; MatchScope compares patterns and paths in Unicode NFC, with golang.org/x/text. A spelling that cannot be found makes the check incomplete, not absent: the file is checked under the spellings found, the hooks tell the failure and resolve says the result is incomplete, and no failure keeps a hook from recording the facts that do not depend on it, such as a context reset, a working tree watched or an edit counted; a state started over is told apart from failures.'
+rationale: 'Whether names differ only in case or normalization is a property of a file system, a mount or a directory, so only the directory knows the stored name; folding case in Go would confuse two files a file system tells apart. NFC is applied where every path meets a pattern, since paths from Git never go through RelPaths. Listing from the top cost tens of milliseconds per call in a large temporary directory, so RelPaths looks only below the root and Canonical keeps macOS''s one-call answer; one event asked Canonical of the same directories up to ten times, so the hooks keep each answer for the event. A review of PR #21 showed that making a spelling that cannot be found an error had let it stop facts that do not depend on it: a compaction while the root could not be spelled kept what the agent had read, an edit was not counted, and joining errors made the notice that the state was started over swallow a failure. One error value served as a failure to tell, as a reason to stop, and as a notice; each fact is now established on its own and failures are collected. The spellings that were found are spellings of the file, so the decisions they reach cover it, and telling them with the failure says more than telling nothing. A link whose target is missing was taken for a missing file because EvalSymlinks says not there for both.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/paths.go
+  - internal/corpus/realpath_*.go
+  - internal/corpus/scope.go
+  - internal/decision/decision.go
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/cli/commands.go
+context: 'D-HRX96X2NYFSS, on the same branch, did not check a file under the spellings found when one could not be found and stopped the hook there. A review of PR #21, pasted into the session without an author, reported four findings: a SessionStart whose root could not be spelled skipped NextEpoch; withFile skipped Meet and markEdited; errors.Join let ErrLost hide a failure; and evalExisting lost the target of a dangling link. Looking for the same cause found the Bash hooks stopping before observing the trees when the command could not be read, resolve failing outright, and invocationFor finding the working directory''s corpus again for each corpus.'
+criteria:
+- id: K1
+  text: Two files a file system tells apart are never taken for one
+  priority: must
+- id: K2
+  text: A file reached by a spelling the file system folds is in the scopes of its stored name, on any platform
+  priority: must
+- id: K3
+  text: Every path that reaches a scope, from an edit tool or from Git, is compared the same way
+  priority: must
+- id: K4
+  text: A hook stays within milliseconds wherever the repository is
+  priority: high
+- id: K5
+  text: A check that could not be made is told, not passed
+  priority: must
+- id: K6
+  text: A fact a hook could establish is recorded whatever else it could not establish
+  priority: must
+options:
+- id: O1
+  text: Stored names from directory entries below the root, links to missing targets followed, F_GETPATH for Canonical on macOS, NFC in MatchScope; a spelling not found makes the check incomplete while every independent fact is recorded and ErrLost is kept apart from failures
+  chosen: true
+- id: O2
+  text: Add a Linux counterpart of the platform call
+  chosen: false
+  rejectedBecause: Linux has no call that returns a stored name, and the property belongs to the file system, not the OS.
+- id: O3
+  text: Fold case and normalization in Go when comparing names
+  chosen: false
+  rejectedBecause: It takes two files of a case-sensitive file system for one, and Go's folding need not be the file system's.
+- id: O4
+  text: List every directory from the top for every path and for Canonical, with no platform call
+  chosen: false
+  rejectedBecause: 'Measured: a listing of a temporary directory of 82,000 entries takes 40 ms and the hook tests went from 1.4 s to 27 s.'
+- id: O5
+  text: Normalize to NFC in RelPaths
+  chosen: false
+  rejectedBecause: Paths Git reports are matched without RelPaths, and a normalized name must not be used to open a file or key a repository.
+- id: O6
+  text: Leave out a stored spelling that cannot be found and check under the others as if complete
+  chosen: false
+  rejectedBecause: An exclusion that only the missing spelling matches would let the file be checked as in scope without saying so.
+- id: O7
+  text: Stop the hook at a spelling that cannot be found, checking nothing
+  chosen: false
+  rejectedBecause: It skipped a context reset, the watching of the tree and the counting of an edit, which do not depend on the spelling. Chosen first, in D-HRX96X2NYFSS.
+- id: O8
+  text: Keep ErrLost as an error and separate it from the others where Handle reads them
+  chosen: false
+  rejectedBecause: Every place that combines errors would have to keep it apart; a started-over state is a fact of the hook, not a failure, so it does not travel as an error.
+claims:
+- id: C1
+  text: Listing a temporary directory of 82,067 entries took 39.8 ms, and with Canonical listing every directory from the top the claudecode tests took 27 s against 1.4 s before; with F_GETPATH for Canonical and RelPaths looking only below the root they took 1.5 to 2.1 s.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'measurement on macOS in the session for issue #4'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a53b24d
+- id: C2
+  text: TestAResetForgetsReadingWhenTheRootCannotBeResolved, TestAnEditWhoseSpellingCannotBeFoundIsStillAnEdit, TestALostStateDoesNotHideAFailure, TestACommandThatCannotBeReadIsStillObserved and TestRelPathsFollowALinkToAFileNotYetCreated pass, and each fails with the hooks and paths.go as at git:6c2f34c.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/spelling_test.go and internal/corpus/paths_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6c2f34c
+- id: C3
+  text: The person chose to make golang.org/x/text a direct dependency for NFC, and to tell a stored name that cannot be found as a check not made.
+  kind: decision
+  status: unverified
+  provenance:
+    source: 'answers to two questions asked in the session for issue #4'
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+    excerpt: x/text を直接依存にする; 検査不能として通知する
+- id: C4
+  text: 'The casefold job runs on ubuntu-latest: the image mounts, chattr +F takes, and the case and normalization tests run there without skipping.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://github.com/kawasima/chroniclr/actions/runs/47742805969/job/146377712415
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: With the listing forced on macOS, a Bash hook naming three files asked Canonical 10 times and listed 79 directories, and 1 time and 16 once answers are kept per hook; in a repository under a temporary directory of 82,000 entries it took 0.29 s and then 0.06 s.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: measurement with a probe build of feature/issue-4 on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6c2f34c
+consequences:
+  expected:
+  - A path in another case or normalization than stored falls under the stored name's scopes on Linux casefold directories and WSL mounts too.
+  - A write through a link to a file not yet created falls under the target's scopes.
+  - A hook that cannot spell a file still resets contexts, watches trees and counts edits, and says what it could not check.
+  acceptedTradeoffs:
+  - A file whose spellings cannot all be found may be refused or told under the spellings found, with the failure, which can be less than every decision covering it.
+  - Canonical on Linux and Windows lists each directory above the repository once per hook.
+  - Two files whose names differ only in normalization are in the same scopes.
+  - macOS keeps a platform file, realpath_darwin.go, for Canonical.
+reconsiderWhen:
+- text: Hooks become slow in repositories under large directories on Linux or Windows.
+  claims:
+  - C5
+- text: A scope is wanted that tells apart two names differing only in normalization.
+- text: A hook needs to stop on a failure because continuing would record something false.
+supersedes:
+- D-HRX96X2NYFSS
+recorded:
+  at: '2026-12-07T04:21:49Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 6c2f34cb4d27319761eaae2f8abe1ff300ec784e

@@ -1,0 +1,15 @@
+id: A-Y0S5MG762TS3
+target:
+  decision: D-XQ5RFGRCW410
+text: Since D-276BMWVXM5H8 a file can be in two corpora, as when reached through a link from one repository into another; the eight summaries are counted across them for one edit, the corpus above the path as written first, then required ones first and by ID within each.
+provenance:
+  source: code:internal/claudecode/hooks.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:7ff6443
+recorded:
+  at: '2026-12-07T04:57:35Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 7ff6443c2ea23102ed9c02e36a53479a336c57ee

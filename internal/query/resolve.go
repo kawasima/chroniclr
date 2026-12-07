@@ -30,7 +30,7 @@ type Resolution struct {
 }
 
 // Resolve returns the current decisions whose scope covers any of rels (the
-// forms of one path, see corpus.RelPaths), strongest force first, then by
+// forms of one path, see corpus.Names.RelPaths), strongest force first, then by
 // ID. Superseded and withdrawn decisions are history: explain still shows
 // them, but they no longer apply. Files under .chroniclr/ are never in scope.
 func Resolve(c *corpus.Corpus, rels ...string) Resolution {

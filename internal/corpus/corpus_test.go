@@ -213,14 +213,24 @@ func TestMatchScope(t *testing.T) {
 	}
 }
 
+// relPaths is RelPaths, failing the test on an error.
+func relPaths(t *testing.T, root, path string) []string {
+	t.Helper()
+	rels, err := new(Names).RelPaths(root, path)
+	if err != nil {
+		t.Fatalf("RelPaths(%s): %v", path, err)
+	}
+	return rels
+}
+
 func TestRelPathsKeepsWrittenAndResolvedForms(t *testing.T) {
 	t.Parallel()
 	root := newRoot(t)
 	os.MkdirAll(filepath.Join(root, "src"), 0o755)
-	if got := RelPaths(root, filepath.Join(root, "src", "new.go")); !slices.Contains(got, "src/new.go") {
+	if got := relPaths(t, root, filepath.Join(root, "src", "new.go")); !slices.Contains(got, "src/new.go") {
 		t.Fatalf("got %v", got)
 	}
-	if got := RelPaths(root, filepath.Join(filepath.Dir(root), "elsewhere.go")); len(got) != 0 {
+	if got := relPaths(t, root, filepath.Join(filepath.Dir(root), "elsewhere.go")); len(got) != 0 {
 		t.Fatalf("path outside root accepted: %v", got)
 	}
 	outside := t.TempDir()
@@ -229,13 +239,13 @@ func TestRelPathsKeepsWrittenAndResolvedForms(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "src"), in); err != nil {
 		t.Skip(err)
 	}
-	if got := RelPaths(root, filepath.Join(in, "a.go")); !slices.Contains(got, "src/a.go") {
+	if got := relPaths(t, root, filepath.Join(in, "a.go")); !slices.Contains(got, "src/a.go") {
 		t.Fatalf("symlink into the repository: got %v", got)
 	}
 	// A repository path that is a symlink to a file outside it.
 	os.WriteFile(filepath.Join(outside, "real.go"), nil, 0o644)
 	os.Symlink(filepath.Join(outside, "real.go"), filepath.Join(root, "src", "link.go"))
-	if got := RelPaths(root, filepath.Join(root, "src", "link.go")); !slices.Contains(got, "src/link.go") {
+	if got := relPaths(t, root, filepath.Join(root, "src", "link.go")); !slices.Contains(got, "src/link.go") {
 		t.Fatalf("symlink out of the repository: got %v", got)
 	}
 }
@@ -261,7 +271,7 @@ func TestFindRoot(t *testing.T) {
 	// records cannot be read, not a directory without one.
 	broken := t.TempDir()
 	os.WriteFile(filepath.Join(broken, DirName), nil, 0o644)
-	if got, err := FindRoot(broken); err != nil || got != broken {
+	if got, err := FindRoot(broken); err != nil || !SameDir(got, broken) {
 		t.Fatalf("FindRoot = %q, %v", got, err)
 	}
 	if c := Load(broken); len(c.Errors()) == 0 {
@@ -300,12 +310,12 @@ func TestRelPathsSeeTheStoredCase(t *testing.T) {
 	root := newRoot(t)
 	os.MkdirAll(filepath.Join(root, "src", "ast"), 0o755)
 	os.WriteFile(filepath.Join(root, "src", "ast", "X.java"), nil, 0o644)
-	other := filepath.Join(root, "SRC", "Ast", "X.java")
-	if _, err := os.Stat(other); err != nil {
-		t.Skip("case-sensitive file system")
-	}
-	for _, p := range []string{other, filepath.Join(root, "SRC", "Ast", "New.java"), strings.ToUpper(root[:3]) + root[3:] + "/src/ast/X.java"} {
-		rels := RelPaths(root, p)
+	other := insensitive(t, root, filepath.Join("SRC", "Ast", "X.java"))
+	// The root spelled otherwise meets it at the directory it is: the
+	// directory above the root, which is where the file system folds case
+	// when only part of it does.
+	for _, p := range []string{other, filepath.Join(root, "SRC", "Ast", "New.java"), filepath.Join(filepath.Dir(filepath.Dir(root)), strings.ToUpper(filepath.Base(filepath.Dir(root))), filepath.Base(root), "src", "ast", "X.java")} {
+		rels := relPaths(t, root, p)
 		want := "src/ast/" + filepath.Base(p)
 		if !slices.Contains(rels, want) {
 			t.Errorf("%s: %v, want %s among them", p, rels, want)

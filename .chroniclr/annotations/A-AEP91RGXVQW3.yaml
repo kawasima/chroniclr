@@ -1,0 +1,16 @@
+id: A-AEP91RGXVQW3
+target:
+  decision: D-HRX96X2NYFSS
+  claim: C4
+status: confirmed
+text: 'The casefold job passed on ubuntu-latest: the image mounted, chattr +F took, and the case and normalization tests ran there without skipping. Two fixes were needed first: GOTMPDIR had put the tests'' temporary directories outside the folding directory, and one test upper-cased the top of the path, which folds only where the whole file system does.'
+provenance:
+  source: https://github.com/kawasima/chroniclr/actions/runs/47742805969/job/146377712415
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-07T03:35:20Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 223b1d45b88433a5f65f49c1980f3a9669c6891e

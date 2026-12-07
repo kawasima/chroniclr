@@ -1,7 +1,9 @@
 package claudecode
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,23 +59,22 @@ const maxFilesNamed = 3
 // and the binding decisions beyond the required reading that known does
 // not hold. Files under .chroniclr/ are not code.
 func (h *handler) unreadChanges(s *session.State, root string, rels []string, skip, known func(id, hash string) bool) corpusChanges {
-	g := corpusChanges{root: root, inv: invocationFor(h.input.Cwd, root), complete: true}
+	g := corpusChanges{root: root, inv: h.invocationFor(root), complete: true}
 	c := h.corpus(root)
-	s.Loaded(root, c.Diagnostics)
+	s.Loaded(c)
 	byID := map[string]*unreadChange{}
 	beyond := map[string]pendingDecision{}
 	hashes := map[string]string{} // many files share decisions
-	// Git reports paths as the repository stores them, so they need none
-	// of the forms corpus.RelPaths derives for a path an agent wrote.
 	for _, rel := range rels {
-		t := fileTarget{corpus: c, rels: []string{rel}, inv: g.inv}
+		spelled, ok := h.spellings(root, rel)
+		t := fileTarget{corpus: c, rels: spelled, inv: g.inv}
 		if t.inCorpusDir() {
 			continue
 		}
 		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
 		ds, res := pending(t, hashes)
-		g.complete = g.complete && res.Complete
-		required, more := requiredReading(ds)
+		g.complete = g.complete && ok && res.Complete
+		required, more := requiredReading(ds, render.MaxRequired)
 		for _, d := range more {
 			if !known(d.Decision.ID, d.hash) {
 				beyond[d.Decision.ID] = d
@@ -156,9 +157,9 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 			w.TellOf(g.root, a.told, u.Decision.ID, u.hash)
 		}
 		beyond := tellBeyond(n, a.ctx, g.beyond, "the files observed to change"+inCorpus(g.root, g.inv, several), g.inv, "")
-		unshown := a.ctx.Unshown(g.root, g.unreadable)
-		unreadable := tellUnreadable(n, a.ctx, g.root, unshown, g.inv, several)
-		if observed[g.root] && g.complete && told == len(g.unread) && beyond == len(g.beyond) && unreadable == len(unshown) {
+		tellUnreadable(n, a.ctx, g.root, a.ctx.Unshown(g.root, g.unreadable), g.inv, several)
+		// A record file that cannot be read leaves the check incomplete.
+		if observed[g.root] && g.complete && told == len(g.unread) && beyond == len(g.beyond) {
 			done = append(done, g.root)
 		}
 	}
@@ -208,71 +209,87 @@ func pendingOf(us []unreadChange) []pendingDecision {
 	return out
 }
 
+// spellings returns the spellings of rel, a path Git reports in the working
+// tree of the corpus at root, and whether all were found: Git names a file
+// as its index does, which after a rename that changed only case is not as
+// its directory stores it (corpus.Names.Stored). A directory keeps its
+// trailing slash, and "./", the whole tree, is already every spelling.
+func (h *handler) spellings(root, rel string) ([]string, bool) {
+	name, dir := strings.CutSuffix(rel, "/")
+	rels := []string{rel}
+	if name == "." {
+		return rels, true
+	}
+	stored, err := h.names.Stored(root, name)
+	if err != nil {
+		h.fail(unspelled(filepath.Join(root, name), err))
+	} else if stored != name {
+		if dir {
+			stored += "/"
+		}
+		rels = append(rels, stored)
+	}
+	return rels, err == nil
+}
+
 // maxNamedFiles is the most files named in one command that are looked up.
 const maxNamedFiles = 10
 
-// namedFiles returns the existing regular files that the Bash command names
-// as words of its own, as absolute paths. It is a guess, and decides only
-// what the agent is told and which working trees are watched: a command
-// can reach files it does not name, and what it changed is found from the
-// working tree.
-func (h *handler) namedFiles() ([]string, error) {
+// namedPlaces returns where the existing regular files are that the Bash
+// command names as words of its own (handler.places). It is a guess, and
+// decides only what the agent is told and which working trees are
+// watched: a command can reach files it does not name, and what it changed
+// is found from the working tree. A command that cannot be read names no
+// file, which is a failure.
+func (h *handler) namedPlaces() [][]corpus.Place {
 	command, err := h.input.bashCommand()
-	if err != nil {
-		return nil, err
-	}
+	h.fail(err)
 	words := strings.FieldsFunc(command, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("\"'`;|&<>(){}=,", r)
 	})
-	var out []string
+	var named []string
 	for _, w := range words {
-		if len(out) == maxNamedFiles {
+		if len(named) == maxNamedFiles {
 			break
 		}
 		if strings.HasPrefix(w, "-") {
 			continue
 		}
-		path := w
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(h.input.Cwd, path)
+		path := corpus.Abs(h.input.Cwd, w)
+		fi, err := os.Stat(path)
+		if errors.Is(err, fs.ErrPermission) {
+			// A word is only taken for a path; one that cannot be one
+			// fails as nothing there, and only one that may be a file the
+			// system will not show leaves whether the command names a
+			// file unknown.
+			h.fail(unspelled(path, err))
 		}
-		path = filepath.Clean(path)
-		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() || slices.Contains(out, path) {
+		if err != nil || !fi.Mode().IsRegular() || slices.Contains(named, path) {
 			continue
 		}
-		out = append(out, path)
+		named = append(named, path)
 	}
-	return out, nil
+	var out [][]corpus.Place
+	for _, path := range named {
+		out = append(out, h.places(path))
+	}
+	return out
 }
 
 // watchedRoots returns the corpus roots a Bash command may touch, as far as
-// can be told before it runs: the working directory's and those of the
-// files it names.
-func (h *handler) watchedRoots(named []string) []string {
+// can be told before it runs: the working directory's and those holding
+// the files it names.
+func (h *handler) watchedRoots(named [][]corpus.Place) []string {
 	var roots []string
-	add := func(dir string) {
-		if r, err := findRoot(dir); err == nil && !slices.Contains(roots, r) {
-			roots = append(roots, r)
-		}
+	if root, ok := h.findRoot(h.input.Cwd); ok {
+		roots = append(roots, root)
 	}
-	add(h.input.Cwd)
-	for _, p := range named {
-		add(filepath.Dir(p))
+	for _, places := range named {
+		for _, p := range places {
+			if !slices.Contains(roots, p.Root) {
+				roots = append(roots, p.Root)
+			}
+		}
 	}
 	return roots
-}
-
-// namedTargets returns the files of named that are inside a corpus.
-func (h *handler) namedTargets(named []string) []fileTarget {
-	var out []fileTarget
-	for _, path := range named {
-		root, err := findRoot(filepath.Dir(path))
-		if err != nil {
-			continue
-		}
-		if t, ok := newTarget(h.corpus(root), h.input.Cwd, path); ok && !t.inCorpusDir() {
-			out = append(out, t)
-		}
-	}
-	return out
 }

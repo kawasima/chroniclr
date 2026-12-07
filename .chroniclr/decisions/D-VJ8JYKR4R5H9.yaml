@@ -1,0 +1,79 @@
+id: D-VJ8JYKR4R5H9
+question: Q-GJ21T1C70WHK
+statement: 'Hold each rule of the hooks and of the observation of a working tree in one place in the code, and test it with a table over the ways its input varies, each case built with the least it needs; check the tests by mutation, every rule changed in turn must fail one, and answer a mutation that survives with a test or by removing a check that another already makes. Run no random sequences against a model: a test that fails names the rule and the case.'
+rationale: 'The random tests found defects, but only after runs of a minute or more, with failures that had to be reduced by hand to a case, and an oracle of their own that could be wrong: on Windows one folded case with strings.ToLower, merging the Kelvin sign with k, which NTFS keeps apart, and failed CI with the product right. A mutation survey of the code without them showed what they held that nothing else did: seven rules, two of which were held twice, once in loops and once where the result leaves, so that removing either changed nothing. A table per rule makes each such rule visible and checked in seconds, and removing the duplicate check left one place to hold it.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/changes_test.go
+  - internal/worktree/names_test.go
+  - internal/session/incomplete_test.go
+  - .github/workflows/ci.yml
+context: 'On PR #21 the person asked what the random tests that took 60 to 90 seconds a run were, said they did not want to rely on them ("こんなのに頼りたくはない") and asked for a design that does not need them ("ランダムテストなくて良いようにしたい"). A review of 6baee91 found the Windows CI failure in the random test''s oracle (F24).'
+criteria:
+- id: K1
+  text: Every rule fails a test when it is changed
+  priority: must
+- id: K2
+  text: A failing test names the rule and the case
+  priority: high
+- id: K3
+  text: The tests of a package run in seconds
+  priority: high
+options:
+- id: O1
+  text: One place per rule, table tests over its input, checked by mutation
+  chosen: true
+- id: O2
+  text: Invariants checked over random event sequences against a model
+  chosen: false
+  rejectedBecause: Runs of a minute or more, failures to be reduced by hand, and an oracle that was itself wrong on Windows; every rule it alone held is held by a table test now.
+- id: O3
+  text: A test per review finding
+  chosen: false
+  rejectedBecause: Tests the instance found and not the rule; a mutation survey asks of every rule instead.
+claims:
+- id: C1
+  text: With the random tests removed, each of 47 mutations of internal/worktree, internal/session and internal/claudecode fails a test, except one that drops the mode from a file's hash, which runs only where no change time is kept, a platform CI does not run.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/session ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: The random test of the observation failed on Windows because its oracle folded case with strings.ToLower, which merges the Kelvin sign with k, while NTFS keeps the two names apart.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of 6baee91 on PR #21 (F24), pasted into session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: 'Before the random tests were removed, seven mutations survived every other test: the exit filter of unknown places, the fallback for an unexplained warning, other names of one file, file holes, a dirty file that cannot be examined, and two conditions of settling a tree.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: mutation runs at git:f591c86
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - A rule changed without a test failing is found by the next mutation survey, not by CI.
+  acceptedTradeoffs:
+  - A combination of rules no table names is not tried.
+  - The mutation survey is run by hand, not by CI.
+reconsiderWhen:
+- text: A review finds a defect in a combination of rules that each table passes.
+  claims:
+  - C1
+supersedes:
+- D-YRX2EEMWAWBT
+recorded:
+  at: '2026-12-07T12:58:41Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: f591c860a1ad2522e474d20aea7098e5ed57f645

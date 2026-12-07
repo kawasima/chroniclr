@@ -18,17 +18,21 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/filelock"
+	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
@@ -142,6 +146,48 @@ type Tree struct {
 	// Told holds, per agent ID or EndOfTurn, the decisions it was told
 	// that changes of this tree fall under.
 	Told map[string]map[string]Hashes `json:"told,omitempty"`
+	// lost is whether the tree's key no longer leads to the directory it
+	// was made for (Work.verify), found each time the state is read.
+	lost bool
+}
+
+// stale reports whether key, a path with its links resolved, no longer
+// leads to the directory it was made for: it does not resolve to itself,
+// as when a link is now in place of the directory or of one on the way,
+// or no directory is there.
+func stale(key string) bool {
+	if r, err := corpus.Resolve(key); err != nil || r != key {
+		return true
+	}
+	fi, err := os.Stat(key)
+	return err != nil || !fi.IsDir()
+}
+
+// verify finds, each time the state is read, the trees whose key no longer
+// leads to the directory it was made for. Nothing is recorded, observed or
+// checked at such a key, since what is there is another directory, or
+// none: that is told, an attempt to record or observe the tree there
+// fails, and its changes stay until the key leads to its directory again.
+func (w *Work) verify() {
+	for root, tree := range w.Trees {
+		tree.lost = stale(root)
+	}
+}
+
+// gone says that the tree at root is not where its key leads (verify).
+func gone(root string) string {
+	return fmt.Sprintf("the directory observed, %s, cannot be reached at its path: the path leads elsewhere, nowhere, or through a directory that cannot be read", render.Word(root))
+}
+
+// gap adds why to the reasons part of the work went unobserved: each is a
+// fact until the changes are settled, and a later one does not undo it.
+func (t *Tree) gap(why string) {
+	switch {
+	case t.Gap == "":
+		t.Gap = why
+	case !strings.Contains(t.Gap, why):
+		t.Gap += "; " + why
+	}
 }
 
 // EndOfTurn is the key in Tree.Told of what the end of a turn told the
@@ -174,10 +220,15 @@ func (w *Work) Settle(root string) {
 // recorded in this turn. A directory outside Git is recorded as such, so it
 // is not tried again; any other failure is kept in Failed and tried again
 // the next time. A record taken after a failure leaves a Gap: the work
-// until then was not observed.
+// until then was not observed, as does a tree that was in Git and no
+// longer is.
 func (w *Work) Meet(root string) {
 	tree := w.Trees[root]
-	if tree != nil && tree.Met {
+	switch {
+	case tree != nil && tree.Met:
+		return
+	case tree != nil && tree.lost:
+		tree.Failed = gone(root)
 		return
 	}
 	if tree == nil {
@@ -188,12 +239,22 @@ func (w *Work) Meet(root string) {
 		w.Trees[root] = tree
 	}
 	snap, err := worktree.Take(root, tree.Last)
-	if err != nil && !errors.Is(err, worktree.ErrNotGit) {
+	_, incomplete := errors.AsType[*worktree.Incomplete](err)
+	if err != nil && !errors.Is(err, worktree.ErrNotGit) && !incomplete {
 		tree.Failed = err.Error()
 		return
 	}
 	if tree.Failed != "" {
-		tree.Gap = tree.Failed
+		tree.gap(tree.Failed)
+	}
+	if errors.Is(err, worktree.ErrNotGit) && tree.Last != nil {
+		tree.gap(fmt.Sprintf("%s was in a Git working tree and no longer is", render.Word(root)))
+	}
+	// A record that may not hold all of the tree is a record still: what
+	// changes from what it holds is found, and what it may not hold is a
+	// gap in what is observed.
+	if incomplete {
+		tree.gap(err.Error())
 	}
 	tree.Met, tree.Last, tree.Failed = true, snap, ""
 }
@@ -215,11 +276,19 @@ func (w *Work) Observe(root string) error {
 	case !tree.Met:
 		w.Meet(root)
 		return ErrNotMet
+	case tree.lost:
+		tree.Failed = gone(root)
+		return errors.New(tree.Failed)
 	case tree.Last == nil:
+		tree.Failed = ""
 		return nil
 	}
 	changed, now, err := worktree.Since(root, tree.Last)
-	if err != nil {
+	// What an observation found holds even when it could not find all:
+	// the changes are kept, and what it could not see is a gap.
+	if _, incomplete := errors.AsType[*worktree.Incomplete](err); incomplete {
+		tree.gap(err.Error())
+	} else if err != nil {
 		tree.Failed = err.Error()
 		return err
 	}
@@ -244,12 +313,16 @@ func (w *Work) ObserveAll() map[string]bool {
 }
 
 // Unobserved returns, per root, why work in its tree went or goes
-// unobserved: the last attempt to record or observe it failed, or a record
-// taken after a failure left a gap not yet settled.
+// unobserved: its key leads elsewhere, the last attempt to record or
+// observe it failed, or a gap was left that is not yet settled.
 func (w *Work) Unobserved() map[string]string {
 	out := map[string]string{}
 	for root, tree := range w.Trees {
-		if why := cmp.Or(tree.Failed, tree.Gap); why != "" {
+		why := cmp.Or(tree.Failed, tree.Gap)
+		if tree.lost {
+			why = gone(root)
+		}
+		if why != "" {
 			out[root] = why
 		}
 	}
@@ -266,11 +339,12 @@ func (w *Work) Roots() []string {
 	return roots
 }
 
-// Changed returns the changes of the tree at root, relative to the corpus
-// root, sorted.
+// Changed returns the changes of the tree at root to check, relative to
+// the corpus root, sorted: none while its key leads to another directory,
+// whose corpus is not the one they fall under (verify).
 func (w *Work) Changed(root string) []string {
 	var out []string
-	if tree := w.Trees[root]; tree != nil {
+	if tree := w.Trees[root]; tree != nil && !tree.lost {
 		for rel := range tree.Changed {
 			out = append(out, rel)
 		}
@@ -334,6 +408,40 @@ type State struct {
 	Agents map[string]*Context `json:"agents,omitempty"`
 	Turn   Turn                `json:"turn"`
 	Work   Work                `json:"work"`
+}
+
+// Root returns the path under which s keeps what concerns the repository at
+// dir: the one it already keeps that is the same directory, whichever path
+// reached it, through a symbolic link or in another case, or else dir with
+// its symbolic links resolved. A key is kept for the session and its tree
+// is observed through it, so it must lead to the same directory as long as
+// it is kept: a link on the way could be pointed elsewhere, or removed,
+// and the key would then observe another repository's tree, or none.
+// Sameness is the file system's (os.SameFile), not a spelling, so it needs
+// no name to be read; a directory that cannot be looked at is kept under
+// the path given, which is at worst a second key for it.
+func (s *State) Root(dir string) string {
+	if r, err := corpus.Resolve(dir); err == nil {
+		dir = r
+	}
+	known := slices.Collect(maps.Keys(s.Work.Trees))
+	known = append(known, s.Turn.Roots...)
+	for _, c := range append([]*Context{&s.Context}, slices.Collect(maps.Values(s.Agents))...) {
+		known = slices.AppendSeq(known, maps.Keys(c.Problems))
+	}
+	if slices.Contains(known, dir) {
+		return dir
+	}
+	slices.Sort(known)
+	for _, k := range slices.Compact(known) {
+		// A key whose path now goes through a link, put in place of the
+		// directory or of one on the way, no longer leads to the directory
+		// it was made for, and is not where any path leads.
+		if !stale(k) && corpus.SameDir(k, dir) {
+			return k
+		}
+	}
+	return dir
 }
 
 // Agent returns the context of the subagent id, or the main one for "".
@@ -507,13 +615,18 @@ func (s *Context) Reached(root string, d corpus.Diagnostic, r Reach) {
 	}
 }
 
-// Loaded drops, in every context, the problems of the corpus at root that
-// it no longer has. A fixed problem is fixed for every agent, whichever
-// hook read the corpus, so it is told again if it comes back.
-func (s *State) Loaded(root string, current []corpus.Diagnostic) {
-	s.Context.Forget(root, current)
-	for _, c := range s.Agents {
-		c.Forget(root, current)
+// Loaded drops, in every context, the problems corpus c no longer has. A
+// fixed problem is fixed for every agent, whichever hook read the corpus,
+// so it is told again if it comes back. While a record file cannot be
+// read, a problem missing may be one it holds, not one fixed, and none is
+// dropped.
+func (s *State) Loaded(c *corpus.Corpus) {
+	if len(c.Unreadable(decision.KindQuestion, decision.KindDecision, decision.KindReframing, decision.KindWithdrawal, decision.KindAnnotation)) > 0 {
+		return
+	}
+	s.Context.Forget(c.Root, c.Diagnostics)
+	for _, a := range s.Agents {
+		a.Forget(c.Root, c.Diagnostics)
 	}
 }
 
@@ -551,7 +664,7 @@ var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 func Dir() (string, error) {
 	if d := os.Getenv("CHRONICLR_STATE_DIR"); d != "" {
 		if !filepath.IsAbs(d) {
-			return "", fmt.Errorf("CHRONICLR_STATE_DIR must be an absolute path, not %q", d)
+			return "", fmt.Errorf("CHRONICLR_STATE_DIR must be an absolute path, not %s", render.PathWord(d))
 		}
 		return d, nil
 	}
@@ -593,6 +706,7 @@ func Update(sessionID string, create bool, fn func(*State) error) error {
 	if err != nil && !lost {
 		return err
 	}
+	s.Work.verify()
 	if err := fn(s); err != nil {
 		return err
 	}

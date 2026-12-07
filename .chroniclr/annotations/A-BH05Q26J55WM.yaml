@@ -1,0 +1,14 @@
+id: A-BH05Q26J55WM
+target:
+  decision: D-HRX96X2NYFSS
+text: One hook event asked Canonical of the same directories up to ten times (findRoot for the working directory and each named file, invocationFor per corpus), each answer listing every directory above it where F_GETPATH is not used. The hooks now find each answer once per event (handler.canonicalDir). With the listing forced on macOS, a Bash hook naming three files went from 10 calls and 79 listings to 1 and 16, and in a repository under a temporary directory of 82,000 entries from 0.29 s to 0.06 s; F_GETPATH takes 0.02 s.
+provenance:
+  source: measurement with a probe build of feature/issue-4 on macOS
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-07T03:54:33Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 425264b225eb4a2ea023b4b7ebdc850fdfa42949

@@ -50,10 +50,22 @@ func fixture(t *testing.T) string {
 	return repo(t)
 }
 
+// canonicalTemp returns a new temporary directory with its symbolic links
+// resolved, so that paths the hooks show, and Git's, are spelled as the
+// tests spell them.
+func canonicalTemp(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func repo(t *testing.T) string {
 	t.Helper()
 	// The hooks speak of a repository by its canonical path (findRoot).
-	root := corpus.Canonical(t.TempDir())
+	root := canonicalTemp(t)
 	writeFixture(t, root)
 	return root
 }
@@ -94,6 +106,9 @@ func sessionID(t *testing.T) string {
 	return id
 }
 
+// expected holds, per test, which failures of a hook it expects.
+var expected sync.Map // *testing.T → func(error) bool
+
 func fire(t *testing.T, root string, fields map[string]any) (hookOut, string) {
 	t.Helper()
 	in := map[string]any{"session_id": sessionID(t), "cwd": root}
@@ -103,7 +118,9 @@ func fire(t *testing.T, root string, fields map[string]any) (hookOut, string) {
 	raw, _ := json.Marshal(in)
 	var out bytes.Buffer
 	if err := Handle(bytes.NewReader(raw), &out); err != nil {
-		t.Fatal(err)
+		if expects, ok := expected.Load(t); !ok || !expects.(func(error) bool)(err) {
+			t.Fatal(err)
+		}
 	}
 	var o hookOut
 	if out.Len() > 0 {

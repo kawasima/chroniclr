@@ -7,11 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
@@ -36,7 +37,7 @@ func gitFixture(t *testing.T) string {
 		git(t, dir, "add", ".")
 		git(t, dir, "commit", "-qm", "init")
 	})
-	root := corpus.Canonical(t.TempDir())
+	root := canonicalTemp(t)
 	if err := os.CopyFS(root, os.DirFS(gitTemplate.dir)); err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +676,7 @@ func TestPowerShellCommandsAreCheckedLikeBash(t *testing.T) {
 // that reads them, once.
 func TestDecisionsBeyondTheRequiredOnesAreToldWithTheirCorpus(t *testing.T) {
 	t.Parallel()
-	here := corpus.Canonical(t.TempDir())
+	here := canonicalTemp(t)
 	there := gitFixture(t)
 	binding(t, there, render.MaxRequired+2)
 	preShell(t, here, nil, "cat "+filepath.Join(there, "src/util/Strings.java"))
@@ -822,5 +823,148 @@ func TestARemovedNestedRepositoryTellsTheDecisionsUnderIt(t *testing.T) {
 	os.RemoveAll(filepath.Join(root, "nested"))
 	if ctx := shell(t, root, nil, "rm -rf nested", ""); !strings.Contains(ctx, d.ID) || !strings.Contains(ctx, "nested/") {
 		t.Fatalf("not told:\n%s", ctx)
+	}
+}
+
+// The end of a turn settles a tree, dropping its changes and its gap, only
+// when it checked them to the end: every record could be read, every
+// decision to name reached the agent, and the gap was told.
+func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		before  func(t *testing.T, root string)
+		settled bool
+	}{
+		{"checked to the end", nil, true},
+		{"a record cannot be read", func(t *testing.T, root string) {
+			os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
+		}, false},
+		{"decisions not reaching the agent", func(t *testing.T, root string) {
+			binding(t, root, 1)
+			fillNotice(t)
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			root := gitFixture(t)
+			start(t, root)
+			if c.before != nil {
+				c.before(t, root)
+			}
+			write(t, root, "src/hot/A.java", "x")
+			stop(t, root)
+			var kept []string
+			session.Update(sessionID(t), false, func(s *session.State) error {
+				for _, r := range s.Work.Roots() {
+					kept = append(kept, s.Work.Changed(r)...)
+				}
+				return nil
+			})
+			if settled := len(kept) == 0; settled != c.settled {
+				t.Errorf("settled %v, want %v (kept %v)", settled, c.settled, kept)
+			}
+		})
+	}
+	t.Run("a gap not told", func(t *testing.T) {
+		t.Parallel()
+		root := gitFixture(t)
+		start(t, root)
+		session.Update(sessionID(t), false, func(s *session.State) error {
+			for _, r := range s.Work.Roots() {
+				s.Work.Trees[r].Gap = "a gap"
+			}
+			return nil
+		})
+		fillNotice(t)
+		stop(t, root)
+		session.Update(sessionID(t), false, func(s *session.State) error {
+			if s.Work.Unobserved()[s.Root(root)] == "" {
+				t.Error("settled a gap that was not told")
+			}
+			return nil
+		})
+	})
+}
+
+// fillNotice gives the session trees elsewhere that could not be observed,
+// which the end of a turn tells first and whose lines fill its notice.
+func fillNotice(t *testing.T) {
+	t.Helper()
+	session.Update(sessionID(t), false, func(s *session.State) error {
+		for i := range HookBudget / 64 {
+			s.Work.Trees[fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i)] = &session.Tree{Met: true, Gap: "a gap"}
+		}
+		return nil
+	})
+}
+
+// The problems of the records are told to an agent once, not with every
+// file it reads after.
+func TestProblemsOfTheRecordsAreToldOnce(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	rival := newDecision("D-0000000000P2", decision.ForcePreferred, "src/ast/**")
+	rival.Relations = []decision.Relation{{Type: "conflicts_with", Target: preferredID}}
+	mustCreate(t, root, rival.ID, rival)
+	o, _ := read(t, root, "src/x.java")
+	again, _ := read(t, root, "src/y.java")
+	const told = "problem(s) you have not been shown"
+	if !strings.Contains(o.HookSpecificOutput.AdditionalContext, told) || strings.Contains(again.HookSpecificOutput.AdditionalContext, told) {
+		t.Fatalf("first:\n%s\nthen:\n%s", o.HookSpecificOutput.AdditionalContext, again.HookSpecificOutput.AdditionalContext)
+	}
+}
+
+// A repository a shell command ran in is watched from its end on, even
+// when nothing was told before the command: what changes there later is
+// found.
+func TestARepositoryFirstWorkedInByACommandIsWatched(t *testing.T) {
+	t.Parallel()
+	here, there := gitFixture(t), gitFixture(t)
+	start(t, here)
+	in := map[string]any{"cwd": there}
+	shell(t, here, in, "ls", "")
+	write(t, there, "src/ast/Node.java", "class Changed {}\n")
+	if ctx := shell(t, here, in, "ls", ""); !strings.Contains(ctx, "Node.java") {
+		t.Fatalf("not found:\n%s", ctx)
+	}
+}
+
+// section returns the decision IDs named under heading in out, up to the
+// line saying how to read them, each once and sorted.
+func section(out, heading string) []string {
+	i := strings.Index(out, heading)
+	if i < 0 {
+		return nil
+	}
+	s := out[i:]
+	if j := strings.Index(s, "\nRun `"); j >= 0 {
+		s = s[:j]
+	}
+	ids := regexp.MustCompile(`D-[0-9A-Z]{12}`).FindAllString(s, -1)
+	slices.Sort(ids)
+	return slices.Compact(ids) // a line can name an ID twice
+}
+
+// A problem told is forgotten only once it is known to be fixed: while a
+// record file cannot be read, a problem missing may be in it, and is not
+// told again when the file can be read.
+func TestAProblemIsNotTakenForFixedWhileARecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	rival := newDecision("D-0000000000P2", decision.ForcePreferred, "src/ast/**")
+	rival.Relations = []decision.Relation{{Type: "conflicts_with", Target: preferredID}}
+	mustCreate(t, root, rival.ID, rival)
+	read(t, root, "src/x.java")
+	file := filepath.Join(root, ".chroniclr", "decisions", rival.ID+".yaml")
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(file, []byte(": : :"), 0o644)
+	read(t, root, "src/y.java")
+	os.WriteFile(file, text, 0o644)
+	if o, _ := read(t, root, "src/z.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, rival.ID) {
+		t.Fatalf("told again:\n%s", o.HookSpecificOutput.AdditionalContext)
 	}
 }

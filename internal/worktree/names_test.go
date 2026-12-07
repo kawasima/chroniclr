@@ -1,0 +1,708 @@
+package worktree
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The part of a tree a corpus below the top is watched in is a directory,
+// whatever names Git's index, the directory itself and the session have
+// for it: where the file system takes them for one, by case, by Unicode
+// case or by Unicode normalization, every change Git names in it is seen,
+// and none elsewhere. Where the file system tells two of the names apart,
+// the combination is not one directory and is left out. Git names a file
+// its core.ignorecase does not match to its index entry, which folds ASCII
+// only, as untracked too, which can hide a tracked file left out; a file
+// the index holds that Git ignores is named only as the index has it.
+func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
+	t.Parallel()
+	nfc, nfd := "café", "café"
+	type names struct{ indexed, stored, asked []string }
+	var cases []names
+	for _, family := range [][]string{{"module", "MODULE", "MoDuLe"}, {"ärea", "Ärea"}, {nfc, nfd}} {
+		for _, i := range family {
+			for _, s := range family {
+				for _, a := range family {
+					cases = append(cases, names{[]string{i}, []string{s}, []string{a}})
+				}
+			}
+		}
+	}
+	// Two levels, each named otherwise by each.
+	cases = append(cases,
+		names{[]string{"Pkg", "Ärea"}, []string{"pkg", "ärea"}, []string{"PKG", "ÄREA"}},
+		names{[]string{"pkg", nfd}, []string{"PKG", nfc}, []string{"Pkg", "CAFÉ"}})
+	for _, c := range cases {
+		t.Run(fmt.Sprintf("%q/%q/%q", c.indexed, c.stored, c.asked), func(t *testing.T) {
+			t.Parallel()
+			top, _ := filepath.EvalSymlinks(t.TempDir())
+			indexed := filepath.Join(append([]string{top}, c.indexed...)...)
+			put(t, filepath.Join(indexed, "a"), "a\n")
+			put(t, filepath.Join(indexed, "b"), "b\n")
+			put(t, filepath.Join(indexed, "i"), "i\n")
+			put(t, filepath.Join(top, ".gitignore"), "i\n")
+			put(t, filepath.Join(top, "other"), "o\n")
+			run(t, top, "init", "-q", "--template=")
+			// Git on macOS stores a name as NFC unless told not to; a
+			// repository made elsewhere holds the name as it was written.
+			run(t, top, "-c", "core.precomposeunicode=false", "add", ".")
+			run(t, top, "-c", "core.precomposeunicode=false", "add", "-f", filepath.Join(indexed, "i"))
+			run(t, top, "commit", "-qm", "init")
+			// Store each level under its own name, through another so
+			// that a rename that changes only case takes.
+			at := top
+			for i, name := range c.stored {
+				from := filepath.Join(at, c.indexed[i])
+				os.Rename(from, filepath.Join(at, "tmp"))
+				os.Rename(filepath.Join(at, "tmp"), filepath.Join(at, name))
+				at = filepath.Join(at, name)
+			}
+			asked := filepath.Join(append([]string{top}, c.asked...)...)
+			for _, p := range []string{indexed, asked} {
+				if fi, err := os.Stat(p); err != nil || !os.SameFile(fi, mustStat(t, at)) {
+					if os.Getenv("CHRONICLR_CASEFOLD") != "" && strings.EqualFold(p, at) {
+						t.Fatalf("%s is not %s", p, at)
+					}
+					t.Skip("the file system tells these names apart")
+				}
+			}
+			before, err := Take(asked, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(at, "a"), "changed\n")
+			os.Remove(filepath.Join(at, "b"))
+			put(t, filepath.Join(at, "c"), "new\n")
+			put(t, filepath.Join(at, "i"), "changed\n")
+			put(t, filepath.Join(top, "other"), "changed\n")
+			changed, _ := since(t, asked, before)
+			if !slices.Equal(unique(changed), []string{"a", "b", "c", "i"}) {
+				t.Errorf("got %q, want a, b, c and i", changed)
+			}
+		})
+	}
+}
+
+// A directory Git names that only differs in case from the one watched is
+// another directory where the file system tells them apart, and so is one
+// put in its place that is a link to the one watched: Git follows no link
+// in the tree, so what it names under the link is not a file of the
+// directory watched.
+func TestSinceLeavesOutADirectoryNamedAlikeOrLinked(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprint("linked ", linked), func(t *testing.T) {
+			t.Parallel()
+			top, _ := filepath.EvalSymlinks(t.TempDir())
+			put(t, filepath.Join(top, "module", "a"), "a\n")
+			if _, err := os.Lstat(filepath.Join(top, "MODULE")); err == nil {
+				t.Skip("the file system takes the two names for one")
+			}
+			put(t, filepath.Join(top, "MODULE", "a"), "A\n")
+			run(t, top, "init", "-q", "--template=")
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "init")
+			mod := filepath.Join(top, "module")
+			before, err := Take(mod, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if linked {
+				os.RemoveAll(filepath.Join(top, "MODULE"))
+				if err := os.Symlink("module", filepath.Join(top, "MODULE")); err != nil {
+					t.Skip(err)
+				}
+			} else {
+				put(t, filepath.Join(top, "MODULE", "a"), "changed\n")
+			}
+			if changed, _ := since(t, mod, before); len(changed) != 0 {
+				t.Errorf("got %q, want nothing", changed)
+			}
+		})
+	}
+}
+
+// unique leaves one of the names a file has in each Unicode normalization:
+// Git names a file whose index name is not the one the directory gives
+// both ways, each of which leads to the file.
+func unique(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if c := strings.ReplaceAll(n, "e\u0301", "\u00e9"); !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Two snapshots are compared only when they are of one tree: where the
+// tree's top is found elsewhere, as when a nested repository's .git is
+// removed and the tree above holds the directory, the paths of the two
+// are not paths of one tree, and the whole is reported.
+func TestSinceComparesOnlySnapshotsOfOneTree(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, ".gitignore"), "n/\n")
+	n := filepath.Join(top, "n")
+	nest(t, n)
+	put(t, filepath.Join(n, "sub", "a"), "dirty\n")
+	before, err := Take(n, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(n, ".git"))
+	put(t, filepath.Join(n, "sub", "a"), "dirty again\n")
+	if changed, _ := since(t, n, before); !slices.Equal(changed, []string{"./"}) {
+		t.Errorf("got %q, want the whole tree", changed)
+	}
+}
+
+// Git is asked about the whole tree, so what it cannot read may be outside
+// the directory watched: then the changes there are all known. What it
+// cannot read inside leaves the observation incomplete, and what it found
+// is reported all the same.
+func TestWhatGitCannotReadElsewhereLeavesTheDirectoryObserved(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	for _, blocked := range []string{"elsewhere", "sub/blocked"} {
+		t.Run(blocked, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			sub := filepath.Join(top, "sub")
+			before, err := Take(sub, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(top, filepath.FromSlash(blocked))
+			put(t, filepath.Join(dir, "new"), "n\n")
+			os.Chmod(dir, 0)
+			t.Cleanup(func() { os.Chmod(dir, 0o755) })
+			put(t, filepath.Join(sub, "a"), "changed\n")
+			changed, _, err := Since(sub, before)
+			_, incomplete := errors.AsType[*Incomplete](err)
+			inside := blocked != "elsewhere"
+			if !slices.Contains(changed, "a") || incomplete != inside || (err != nil && !incomplete) {
+				t.Errorf("got %q, %v; want a, incomplete %v", changed, err, inside)
+			}
+		})
+	}
+}
+
+// What Git reads above the directory watched decides what it finds there:
+// a directory on the way it cannot list may hide what is below it, and a
+// file of rules there it cannot read holds for all of it. Either the
+// directory is found, or it is not known, as a whole: read before and not
+// now, all of it may have changed.
+func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being listed")
+	}
+	for _, c := range []struct {
+		name, locked string
+		mode         os.FileMode
+	}{{"a directory not listed", "mid", 0o311}, {"its rules", "mid/.gitignore", 0}} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			sub := filepath.Join(top, "mid", "sub")
+			put(t, filepath.Join(sub, "a"), "a\n")
+			put(t, filepath.Join(top, "mid", ".gitignore"), "*.tmp\n")
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "mid")
+			before, err := Take(sub, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(sub, "new"), "n\n")
+			locked := filepath.Join(top, filepath.FromSlash(c.locked))
+			was, _ := os.Stat(locked)
+			os.Chmod(locked, c.mode)
+			t.Cleanup(func() { os.Chmod(locked, was.Mode()) })
+			changed, _, err := Since(sub, before)
+			_, incomplete := errors.AsType[*Incomplete](err)
+			if !(slices.Equal(changed, []string{"new"}) && err == nil) && !(slices.Equal(changed, []string{"./"}) && incomplete) {
+				t.Errorf("got %q, %v; want new, or ./ and incomplete", changed, err)
+			}
+		})
+	}
+}
+
+// A directory renamed only in case is the directory its path still leads
+// to, where the file system ignores case, and is observed as before.
+func TestSinceObservesADirectoryRenamedInCase(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	key := filepath.Join(top, "Sub")
+	if _, err := os.Lstat(key); err != nil {
+		if os.Getenv("CHRONICLR_CASEFOLD") != "" {
+			t.Fatal(err)
+		}
+		t.Skip("the file system tells the two names apart")
+	}
+	before, err := Take(key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Rename(filepath.Join(top, "sub"), filepath.Join(top, "tmp"))
+	os.Rename(filepath.Join(top, "tmp"), filepath.Join(top, "SUB"))
+	put(t, filepath.Join(top, "SUB", "a"), "changed\n")
+	if changed, _, err := Since(key, before); err != nil || !slices.Contains(changed, "a") {
+		t.Errorf("got %q, %v, want a", changed, err)
+	}
+}
+
+// What Git ignores in the directory watched is not read, by Git or here,
+// so a directory there that cannot be read leaves the observation
+// complete, whatever else in the tree Git could not read.
+func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	top := repo(t)
+	sub := filepath.Join(top, "sub")
+	put(t, filepath.Join(top, ".gitignore"), "build/\n")
+	before, err := Take(sub, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(sub, "build"), filepath.Join(top, "elsewhere")} {
+		put(t, filepath.Join(d, "f"), "f\n")
+		os.Chmod(d, 0)
+		t.Cleanup(func() { os.Chmod(d, 0o755) })
+	}
+	put(t, filepath.Join(sub, "a"), "changed\n")
+	if changed, _, err := Since(sub, before); err != nil || !slices.Equal(changed, []string{"a"}) {
+		t.Errorf("got %q, %v, want a and no gap", changed, err)
+	}
+}
+
+// A file Git cannot read in the directory watched is no gap, whatever
+// else in the tree Git could not read and in whichever form the index
+// names it: Git takes it for one that differs and says nothing, and its
+// metadata tells whether it changed, as for a file the status asked about
+// the directory leaves out, where the index names it in a form Git does
+// not match with the directory's path, as on macOS, where Git turns the
+// path to NFC and an index name in NFD is left out.
+func TestAFileGitCannotReadIsNoGap(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read")
+	}
+	nfc, nfd := "caf\u00e9", "cafe\u0301"
+	for _, stored := range []string{nfc, nfd} {
+		for _, precompose := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%+q/precompose=%v", stored, precompose), func(t *testing.T) {
+				t.Parallel()
+				top := repo(t)
+				dir := filepath.Join(top, stored)
+				put(t, filepath.Join(dir, "locked"), "l\n")
+				put(t, filepath.Join(dir, "a"), "a\n")
+				run(t, top, "-c", fmt.Sprintf("core.precomposeunicode=%v", precompose), "add", ".")
+				run(t, top, "commit", "-qm", "dir")
+				before, err := Take(dir, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				elsewhere := filepath.Join(top, "elsewhere")
+				put(t, filepath.Join(elsewhere, "f"), "f\n")
+				os.Chmod(elsewhere, 0)
+				t.Cleanup(func() { os.Chmod(elsewhere, 0o755) })
+				locked := filepath.Join(dir, "locked")
+				os.Chmod(locked, 0)
+				t.Cleanup(func() { os.Chmod(locked, 0o644) })
+				put(t, filepath.Join(dir, "a"), "changed\n")
+				changed, _, err := Since(dir, before)
+				if err != nil || !slices.Equal(changed, []string{"a", "locked"}) {
+					t.Errorf("got %q, %v, want a and locked, whose mode changed, and no gap", changed, err)
+				}
+			})
+		}
+	}
+}
+
+// Each line Git writes on stderr names the place it could not read, in one
+// of a few forms, confirmed on the file system; any other line, or one the
+// file system does not confirm, leaves the whole directory unknown, as a
+// file of rules Git could not read does, but a linked one in the tree, which
+// Git never reads.
+func TestEachLineGitWritesNamesWhatItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	top := repo(t)
+	for _, f := range []string{"locked/f", "open/f", "rules/.gitignore", "q': d/f", "real"} {
+		put(t, filepath.Join(top, filepath.FromSlash(f)), "x\n")
+	}
+	if err := os.Symlink("../real", filepath.Join(top, "open", ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"locked", "q': d"} {
+		os.Chmod(filepath.Join(top, d), 0)
+		t.Cleanup(func() { os.Chmod(filepath.Join(top, d), 0o755) })
+	}
+	os.Chmod(filepath.Join(top, "rules", ".gitignore"), 0)
+	t.Cleanup(func() { os.Chmod(filepath.Join(top, "rules", ".gitignore"), 0o644) })
+	const whole, none = "", "none"
+	for _, c := range []struct{ line, unknown string }{
+		{"warning: could not open directory 'locked/': Permission denied", "locked/"},
+		{"warning: could not open directory 'q': d/': Permission denied", "q': d/"},
+		{"warning: could not open directory '.': Permission denied", whole},
+		{"warning: could not open directory 'open/': Permission denied", whole},
+		{"warning: could not open directory 'missing/': Permission denied", whole},
+		{"warning: unable to access 'rules/.gitignore': Permission denied", whole},
+		{"warning: unable to access '.git/info/exclude': Permission denied", whole},
+		{"warning: unable to access 'open/.gitignore': Too many levels of symbolic links", none},
+		{"warning: unable to access 'rules/.gitignore': Too many levels of symbolic links", whole},
+		{"locked/f: Permission denied", "locked/f"},
+		{"locked/g: Permission denied", "locked/g"},
+		{"open/f: Permission denied", whole},
+		{"locked/h: Permission denied", whole}, // no file of the index
+		{"hint: " + strings.Repeat("x", 300) + ": too long", whole},
+		{"warning: the hook could not run: no such file", whole},
+		{"hint: something", whole},
+	} {
+		s := observing(t, top, "")
+		s.indexed = map[string]bool{"locked/f": true, "locked/g": true, "open/f": true}
+		s.account(c.line + "\r\n")
+		want := []string{c.unknown}
+		if c.unknown == none {
+			want = nil
+		}
+		if got := slices.Sorted(maps.Keys(s.Unknown)); !slices.Equal(got, want) {
+			t.Errorf("%q: unknown %q, want %q", c.line, got, want)
+		}
+	}
+}
+
+// observing returns a snapshot of the tree at top that observes prefix, as
+// take starts one.
+func observing(t *testing.T, top, prefix string) *Snapshot {
+	t.Helper()
+	s := &Snapshot{Top: top, prefix: prefix}
+	in, err := s.under(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.in = in
+	return s
+}
+
+// Git is asked once about the whole tree, and each place it could not read
+// is sorted by the directory observed, as the file system says: one under
+// it is a place of its own, one that holds it stands for all of it, and one
+// elsewhere is none of its concern, however Git spells them.
+func TestWhatGitCouldNotReadIsSortedByTheDirectoryObserved(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	probe := t.TempDir()
+	put(t, filepath.Join(probe, "case"), "c\n")
+	_, err := os.Lstat(filepath.Join(probe, "CASE"))
+	folds := err == nil
+	for _, c := range []struct {
+		name, observed string
+		tracked        []string // added under the names the index keeps
+		locked         []string
+		want           []string
+		folding        bool
+	}{
+		// Git ignores the places locked, so it names only the files it
+		// could not examine there.
+		{"elsewhere", "sub/", []string{"far/locked/a"}, []string{"far/locked"}, nil, false},
+		{"under it", "sub/", []string{"sub/locked/a"}, []string{"sub/locked"}, []string{"sub/locked/a"}, false},
+		{"under it and elsewhere", "sub/", []string{"sub/locked/a", "far/locked/a"}, []string{"sub/locked", "far/locked"}, []string{"sub/locked/a"}, false},
+		{"holding it", "sub/in/", []string{"sub/in/a"}, []string{"sub"}, []string{"sub/in/"}, false},
+		// The index spells the directory otherwise than the corpus, and
+		// Git names the file in the index's spelling.
+		{"spelled otherwise", "module/", []string{"MODULE/locked/a"}, []string{"module/locked"}, []string{"MODULE/locked/a"}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if c.folding && !folds {
+				t.Skip("the file system tells case apart")
+			}
+			top := repo(t)
+			put(t, filepath.Join(top, ".gitignore"), "locked/\n")
+			put(t, filepath.Join(top, filepath.FromSlash(c.observed), "keep"), "k\n")
+			for _, f := range c.tracked {
+				full := filepath.Join(top, filepath.FromSlash(strings.ToLower(f)))
+				put(t, full, "a\n")
+				blob, err := exec.Command("git", "-C", top, "hash-object", "-w", full).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				run(t, top, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(string(blob))+","+f)
+			}
+			run(t, top, "add", ".gitignore", filepath.FromSlash(c.observed+"keep"))
+			run(t, top, "commit", "-qm", "files")
+			for _, d := range c.locked {
+				d := filepath.Join(top, filepath.FromSlash(d))
+				mode := os.FileMode(0)
+				if d == filepath.Join(top, "sub") {
+					mode = 0o311 // its way stays open, its listing not
+				}
+				os.Chmod(d, mode)
+				t.Cleanup(func() { os.Chmod(d, 0o755) })
+			}
+			s, err := take(top, c.observed, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Sorted(maps.Keys(s.Unknown)); !slices.Equal(got, c.want) {
+				t.Errorf("unknown %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A directory Git could not read is a place of its own, whatever holds it
+// and whatever else could not be read: in a directory holding .git that
+// the outer repository still tracks, Git reads on and names it; in a
+// repository nested whole, its own Git does.
+func TestEveryDirectoryGitCouldNotReadIsKnown(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a directory from being read")
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, top string) string // the directory to lock
+		want  string
+	}{
+		{"a directory", func(t *testing.T, top string) string { return "d/locked" }, "d/locked/"},
+		{"in a directory with .git the outer repository tracks", func(t *testing.T, top string) string {
+			put(t, filepath.Join(top, "x", "a"), "a\n")
+			run(t, top, "add", "x/a")
+			run(t, top, "commit", "-qm", "x")
+			run(t, filepath.Join(top, "x"), "init", "-q")
+			return "x/locked"
+		}, "x/locked/"},
+		{"in a repository nested whole", func(t *testing.T, top string) string {
+			run(t, filepath.Join(top, "n"), "init", "-q")
+			return "n/locked"
+		}, "n/locked/"},
+	} {
+		for _, other := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, another %v", c.name, other), func(t *testing.T) {
+				t.Parallel()
+				top := repo(t)
+				os.MkdirAll(filepath.Join(top, "n"), 0o755)
+				dir := c.setup(t, top)
+				locked := []string{dir}
+				want := []string{c.want}
+				if other {
+					locked, want = append(locked, "y"), append(want, "y/")
+				}
+				for _, d := range locked {
+					put(t, filepath.Join(top, filepath.FromSlash(d), "u"), "u\n")
+				}
+				for _, d := range locked {
+					d := filepath.Join(top, filepath.FromSlash(d))
+					os.Chmod(d, 0)
+					t.Cleanup(func() { os.Chmod(d, 0o755) })
+				}
+				s, err := Take(top, nil)
+				got := slices.Sorted(maps.Keys(s.holes()))
+				if !slices.Equal(got, want) {
+					t.Errorf("unknown %q, want %q (%v)", got, want, err)
+				}
+			})
+		}
+	}
+}
+
+// Git takes a directory holding an empty .git for none and answers of the
+// repository above, whose paths are not the directory's: the observation
+// fails rather than take them for its own, wherever the directory is.
+func TestADirectoryGitDoesNotTakeForARepositoryIsNotObservedAsOne(t *testing.T) {
+	t.Parallel()
+	parents := []string{"p"}
+	if runtime.GOOS != "windows" {
+		// A name holding the separator of a list of paths.
+		parents = append(parents, "p:q")
+	}
+	for _, parent := range parents {
+		t.Run(parent, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			s := filepath.Join(top, parent, "s")
+			put(t, filepath.Join(s, "a"), "a\n")
+			os.Mkdir(filepath.Join(s, ".git"), 0o755)
+			if snap, err := Take(s, nil); err == nil {
+				t.Errorf("observed %v, want a failure", snap.Dirty)
+			}
+		})
+	}
+}
+
+// What Git warns of while it compares, but that changes nothing compared,
+// such as line endings it would change, is no place it could not read.
+func TestLineEndingsGitWouldChangeAreNoPlaceNotRead(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, ".gitattributes"), "* text=auto eol=lf\n")
+	put(t, filepath.Join(top, "a"), "1\n")
+	run(t, top, "add", ".")
+	run(t, top, "commit", "-qm", "a")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(top, "a"), "2\n")
+	run(t, top, "commit", "-qam", "2")
+	// Staged with other line endings, then changed again: compared with
+	// the earlier commit through Git, which warns of the line endings.
+	put(t, filepath.Join(top, "a"), "3\r\n")
+	run(t, top, "add", "a")
+	put(t, filepath.Join(top, "a"), "1\r\n")
+	if _, now, err := Since(top, before); err != nil || len(now.Unknown) > 0 {
+		t.Errorf("got %v, unknown %v", err, now.Unknown)
+	}
+}
+
+// Advice Git gives, such as on a deprecated file, is not what it could not
+// read.
+func TestGitsAdviceIsNoWarning(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	head, err := exec.Command("git", "-C", top, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(top, ".git", "info", "grafts"), string(head))
+	cmd := exec.Command("git", "-C", top, "status", "--porcelain")
+	cmd.Env = append(os.Environ(), "GIT_ADVICE=0")
+	if out, _ := cmd.CombinedOutput(); strings.Contains(string(out), "hint:") {
+		t.Skip("this Git gives advice whatever GIT_ADVICE says")
+	}
+	if _, err := Take(top, nil); err != nil {
+		t.Errorf("got %v, want a complete record", err)
+	}
+}
+
+// A file Git names otherwise from one observation to the next, as once
+// untracked and then added under another case, is one file where the file
+// system takes the two names for one, and did not change.
+func TestAFileNamedOtherwiseIsOneFile(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "file"), "x\n")
+	if a, err := os.Lstat(filepath.Join(top, "File")); err != nil || !sameAs(t, a, filepath.Join(top, "file")) {
+		t.Skip("the file system tells the two names apart")
+	}
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := exec.Command("git", "-C", top, "hash-object", "-w", "file").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, top, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(string(blob))+",File")
+	if got, _, err := Since(top, before); err != nil || len(got) > 0 {
+		t.Errorf("got %q, %v; want nothing changed", got, err)
+	}
+}
+
+func sameAs(t *testing.T, a os.FileInfo, other string) bool {
+	t.Helper()
+	b, err := os.Lstat(other)
+	return err == nil && os.SameFile(a, b)
+}
+
+// A place not read holds a path when the path leads into it: a file hole
+// holds its file under any name of the same entry, a directory hole what
+// is under it, under any name of the same directory, and nothing else.
+func TestAPlaceNotReadHoldsWhatLeadsIntoIt(t *testing.T) {
+	t.Parallel()
+	top := t.TempDir()
+	put(t, filepath.Join(top, "dir", "file"), "x\n")
+	_, err := os.Lstat(filepath.Join(top, "DIR", "FILE"))
+	folds := err == nil
+	// Where case is told apart, a hard link under a name that folds to the
+	// file's own is another entry.
+	linked := !folds && os.Link(filepath.Join(top, "dir", "file"), filepath.Join(top, "dir", "File")) == nil
+	s := &Snapshot{Top: top}
+	for _, c := range []struct {
+		hole, rel string
+		want      bool
+	}{
+		{"", "anything", true},
+		{"dir/file", "dir/file", true},
+		{"dir/file", "dir/FILE", folds},
+		{"dir/file", "dir/file/x", false},
+		{"dir/", "dir/file", true},
+		{"dir/", "DIR/file", folds},
+		{"dir/", "dir", false},
+		{"dir/", "dir/", true},
+		{"dir/", "dirt/file", false},
+	} {
+		if got := s.within(c.hole, c.rel); got != c.want {
+			t.Errorf("within(%q, %q) = %v, want %v", c.hole, c.rel, got, c.want)
+		}
+	}
+	if linked && s.within("dir/file", "dir/File") {
+		t.Error("a hard link was taken for the file it links")
+	}
+}
+
+// Git reads the files of rules in the working tree when it compares files
+// with an earlier commit, and one it cannot read then is a place not read,
+// when it is in the directory observed.
+func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read")
+	}
+	for _, c := range []struct {
+		observed string
+		unknown  bool
+	}{{"", true}, {"sub/", false}} {
+		// The rules of rules/ may hold for any file Git compares.
+		t.Run(c.observed, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			put(t, filepath.Join(top, "rules", ".gitattributes"), "f -text\n")
+			put(t, filepath.Join(top, "rules", "f"), "1\n")
+			put(t, filepath.Join(top, "sub", "s"), "s\n")
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "rules")
+			before, err := take(top, c.observed, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, filepath.Join(top, "rules", "f"), "2\n")
+			run(t, top, "commit", "-qam", "f")
+			// Dirty now, it is compared with what the earlier commit held.
+			put(t, filepath.Join(top, "rules", "f"), "1\n")
+			now, err := take(top, c.observed, before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Only after the status, which would have said so.
+			attrs := filepath.Join(top, "rules", ".gitattributes")
+			os.Chmod(attrs, 0)
+			t.Cleanup(func() { os.Chmod(attrs, 0o644) })
+			if _, err := now.since(before); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := now.Unknown[c.observed]; ok != c.unknown || len(now.Unknown) > 1 {
+				t.Errorf("unknown %v, want the whole directory %v", now.Unknown, c.unknown)
+			}
+		})
+	}
+}

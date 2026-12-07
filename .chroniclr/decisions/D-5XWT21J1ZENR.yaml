@@ -1,0 +1,84 @@
+id: D-5XWT21J1ZENR
+question: Q-AWH14X3Q2AWP
+statement: Ask Git about the part of the tree under a corpus below the top with the corpus's path below the top spelled as the directories store it, as one literal pathspec without regard to case (gitcmd.Folded), and keep a path Git names when its first names lead to the corpus's directory, as the file system says (os.SameFile), not when it is spelled as the corpus's path; ls-tree, which takes no magic, lists the whole tree and the same rule keeps what is under the corpus.
+rationale: Git names a directory as its index does, which where the file system ignores case can differ from the directory's own name and from the path the session reached the corpus by, so a pathspec or a prefix compared as a string left changes out. Whether a path is under a directory is a question about the directory, which the file system answers whatever the spelling. Asking Git without regard to case only widens what Git returns; the identity check narrows it to the corpus's directory, also where the file system tells two directories apart by case.
+force: precedent
+scope:
+  include:
+  - internal/worktree/worktree.go
+  - internal/gitcmd/gitcmd.go
+context: 'A review of PR #21 at 8733b48, pasted into the session without an author, reported F12: with the corpus in module/ under a Git top, reaching it as MODULE made the observation ask Git for MODULE/ and keep only paths spelled so, and Git''s index can name module/ as MODULE/ after a rename that changed only case. The person asked for the root cause and a design that leaves none.'
+criteria:
+- id: K1
+  text: Every change Git names under the corpus's directory is kept, whatever case Git, the directory and the session spell it in
+  priority: must
+- id: K2
+  text: A path is read as a file, never a pattern
+  priority: must
+- id: K3
+  text: Observing a corpus below the top asks Git about that part of the tree only
+  priority: high
+options:
+- id: O1
+  text: Stored spelling, literal pathspec without regard to case, and paths kept by directory identity
+  chosen: true
+- id: O2
+  text: Spell the prefix as the directories store it, and compare as strings
+  chosen: false
+  rejectedBecause: Git's index can name the directory in another case than it has, and Git, asked with the stored case, leaves those files out, as it does when run from that directory.
+- id: O3
+  text: Observe the whole tree and keep paths by directory identity
+  chosen: false
+  rejectedBecause: Every hook would run Git over the whole of a monorepo and every repository nested anywhere in it.
+- id: O4
+  text: Find Git's spelling of the directory from the whole index
+  chosen: false
+  rejectedBecause: It lists every file of the index at every observation, and an index can hold more than one spelling.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: With the index naming MODULE/a and the directory module, git status -- module/ leaves the change to MODULE/a out.
+  claims:
+  - C1
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Changes are told with the corpus reached as MoDuLe and the index naming it module or MODULE, in the turn and the next.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: In a repository on macOS whose index names MODULE/a and whose directory is module, git 2.54.0 status reports M MODULE/a for the whole tree and for MODULE/, nothing of it for module/, and the same from inside module.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0 on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestChangesUnderACorpusBelowTheTopAreSeenInAnyCase passes at ff8a49e and fails at 8733b48 for both cases of the index.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/spelling_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ff8a49e
+consequences:
+  expected:
+  - A corpus below the top is watched however it is reached and named.
+  acceptedTradeoffs:
+  - Where the file system tells directories apart by case, Git also reports those differing only in case from the corpus's, which are then left out.
+  - When one side of a comparison has no commit, ls-tree lists the whole tree.
+  - A directory Git's index names in another Unicode normalization than the directory has is not asked of Git.
+reconsiderWhen:
+- text: ls-tree comes to take icase magic.
+- text: Git comes to allow a global case-insensitive pathspec setting together with the literal one.
+recorded:
+  at: '2026-12-07T07:53:52Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: ff8a49e1f5b5bef6979b115b80db9c1d694a6cc8

@@ -48,13 +48,25 @@ func Handle(in io.Reader, out io.Writer) error {
 		// (session.State.Agent).
 		return nil
 	default:
-		result, err = (&handler{input: &input}).dispatch()
+		h := &handler{input: &input}
+		if filepath.IsAbs(input.Cwd) {
+			// Claude Code gives the directory as the session spelled it,
+			// which can go through links; the system, and Git, resolve
+			// from where it is (corpus.Workdir).
+			cwd, err := corpus.Workdir(input.Cwd)
+			if err != nil {
+				h.fail(fmt.Errorf("could not tell where the working directory %s is: %w", render.PathWord(input.Cwd), err))
+			}
+			input.Cwd = cwd
+		}
+		result = h.dispatch()
+		err = errors.Join(h.failures...)
+		if h.lost {
+			// The hook did its work, on a state started over and saved.
+			result = tell(input.HookEventName, result, "Chroniclr: "+session.ErrLost.Error()+".")
+		}
 	}
-	switch {
-	case errors.Is(err, session.ErrLost):
-		// The hook did its work, on a state started over and saved.
-		result, err = tell(input.HookEventName, result, "Chroniclr: "+err.Error()+"."), nil
-	case err != nil:
+	if err != nil {
 		result = failed(result, input.HookEventName, err)
 	}
 	if result != nil {
@@ -95,6 +107,30 @@ type handler struct {
 	// corpora are the corpora this hook has loaded, by root: one hook reads
 	// each at most once.
 	corpora map[string]*corpus.Corpus
+	// names looks up the places and spellings of paths, reading each
+	// directory once in this hook. Repositories are told apart by the
+	// file system, by the session (session.State.Root), not by name.
+	names corpus.Names
+	// invocations holds how to reach each corpus from the working
+	// directory (invocationFor), by root.
+	invocations map[string]render.Invocation
+	// required is how many summaries this edit has required so far, of
+	// render.MaxRequired, whichever corpora they are in (beforeEdit).
+	required int
+	// failures are what this hook could not do. Each leaves the rest of
+	// its work to be done, and all are told (failed).
+	failures []error
+	// lost is whether the session's state could not be read and was
+	// started over (session.ErrLost). It is a fact the agent is told, not
+	// a failure: the hook did its work on the new state.
+	lost bool
+}
+
+// fail records err, unless it is nil, as something this hook could not do.
+func (h *handler) fail(err error) {
+	if err != nil {
+		h.failures = append(h.failures, err)
+	}
 }
 
 // corpus returns the corpus at root, loaded once per hook.
@@ -114,45 +150,49 @@ func (h *handler) corpus(root string) *corpus.Corpus {
 func (h *handler) ctx(s *session.State) *session.Context { return s.Agent(h.input.AgentID) }
 
 // update runs fn on the session's state and saves it. Its output is
-// returned even when saving failed, with the error.
-func (h *handler) update(create bool, fn func(*session.State) *output) (*output, error) {
+// returned even when saving failed, which is a failure. A state started
+// over is not one (handler.lost).
+func (h *handler) update(create bool, fn func(*session.State) *output) *output {
 	var result *output
 	err := session.Update(h.input.SessionID, create, func(s *session.State) error {
 		result = fn(s)
 		return nil
 	})
-	return result, err
+	if errors.Is(err, session.ErrLost) {
+		h.lost, err = true, nil
+	}
+	h.fail(err)
+	return result
 }
 
 // events maps each hook event the plugin registers to what handles it.
 // The plugin registers every tool for the tool events; which tools are
 // handled is decided here alone.
-var events = map[string]func(*handler) (*output, error){
+var events = map[string]func(*handler) *output{
 	// Whether the releases match does not depend on the records or the
 	// session's state, and a start that failed is when it matters most. A
 	// prompt asks again, since either may be updated during a session.
-	"SessionStart": func(h *handler) (*output, error) {
-		out, err := h.sessionStart()
-		return tell("SessionStart", out, releaseNotice()), err
+	"SessionStart": func(h *handler) *output {
+		return tell("SessionStart", h.sessionStart(), releaseNotice())
 	},
-	"UserPromptSubmit": func(h *handler) (*output, error) {
+	"UserPromptSubmit": func(h *handler) *output {
 		// It also arrives when a background subagent reports back: work
 		// not settled stays (session.Work).
-		root, rerr := findRoot(h.input.Cwd)
-		out, err := h.update(false, func(s *session.State) *output {
+		root, found := h.findRoot(h.input.Cwd)
+		out := h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
 			s.Work.Restart()
-			if rerr == nil {
-				s.Work.Meet(root)
+			if found {
+				s.Work.Meet(s.Root(root))
 			}
 			n := newNotice()
 			person, _ := unobserved(n, &s.Work)
 			return told("UserPromptSubmit", nil, n, person)
 		})
-		return tell("UserPromptSubmit", out, releaseNotice()), err
+		return tell("UserPromptSubmit", out, releaseNotice())
 	},
-	"Stop": func(h *handler) (*output, error) { return h.update(false, h.beforeStop) },
-	"SubagentStop": func(h *handler) (*output, error) {
+	"Stop": func(h *handler) *output { return h.update(false, h.beforeStop) },
+	"SubagentStop": func(h *handler) *output {
 		// What the subagent changed is observed before its context goes, so
 		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
@@ -165,16 +205,16 @@ var events = map[string]func(*handler) (*output, error){
 			return told("SubagentStop", nil, n, person)
 		})
 	},
-	"PreToolUse": func(h *handler) (*output, error) {
+	"PreToolUse": func(h *handler) *output {
 		switch t := h.input.ToolName; {
 		case shellTools[t]:
 			return h.beforeBash()
 		case editTools[t]:
 			return h.withFile(h.beforeEdit)
 		}
-		return nil, nil
+		return nil
 	},
-	"PostToolUse": func(h *handler) (*output, error) {
+	"PostToolUse": func(h *handler) *output {
 		switch t := h.input.ToolName; {
 		case shellTools[t]:
 			return h.afterBash(true)
@@ -183,28 +223,28 @@ var events = map[string]func(*handler) (*output, error){
 		case editTools[t]:
 			return h.withFile(h.afterEdit)
 		}
-		return nil, nil
+		return nil
 	},
 	// A command that failed may still have changed files.
-	"PostToolUseFailure": func(h *handler) (*output, error) {
+	"PostToolUseFailure": func(h *handler) *output {
 		if shellTools[h.input.ToolName] {
 			return h.afterBash(false)
 		}
-		return nil, nil
+		return nil
 	},
 }
 
-func (h *handler) dispatch() (*output, error) {
+func (h *handler) dispatch() *output {
 	if handle := events[h.input.HookEventName]; handle != nil {
 		return handle(h)
 	}
-	return nil, nil
+	return nil
 }
 
 // fileTarget is the file a tool acts on, within the corpus that covers it.
 type fileTarget struct {
 	corpus *corpus.Corpus
-	// rels are the repository-relative forms of the path (see corpus.RelPaths).
+	// rels are the repository-relative forms of the path (see corpus.Names.RelPaths).
 	rels []string
 	// inv is how the agent reaches this corpus from its working directory.
 	inv render.Invocation
@@ -221,102 +261,138 @@ func (t fileTarget) inCorpusDir() bool {
 	return false
 }
 
-// withFile finds the corpus that covers the tool's file, from the file's own
-// location, and runs fn on it. Files outside every corpus are left alone.
-func (h *handler) withFile(fn func(*session.State, fileTarget) *output) (*output, error) {
+// withFile runs fn on the tool's file in every corpus that holds it
+// (places), each writing to one notice, and reports whether one stopped the
+// tool: an edit is then refused, with the notice. Files outside every
+// corpus are left alone.
+//
+// What a hook establishes is kept whatever else it could not establish:
+// when some spelling of the file cannot be found, the corpus is still
+// watched and fn still runs on the spellings that were found, and the
+// failure is told with what fn decided (failed). When none was found, an
+// edit is still an edit of code.
+func (h *handler) withFile(fn func(*session.State, fileTarget, *notice) bool) *output {
 	path, err := h.input.filePath()
-	if path == "" || err != nil {
-		return nil, err
+	h.fail(err)
+	if path == "" {
+		return nil
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(h.input.Cwd, path)
+	places := h.places(path)
+	if len(places) == 0 {
+		return nil
 	}
-	root, err := findRoot(nearestDir(filepath.Dir(path)))
-	if err != nil {
-		return nil, nil
-	}
-	if len(corpus.RelPaths(root, path)) == 0 {
-		return nil, nil
-	}
-	c := h.corpus(root)
-	t, _ := newTarget(c, h.input.Cwd, path)
+	edited := h.input.HookEventName == "PostToolUse" && editTools[h.input.ToolName]
 	return h.update(true, func(s *session.State) *output {
-		s.Loaded(c.Root, c.Diagnostics)
-		s.Work.Meet(c.Root)
-		return fn(s, t)
+		n := newNotice()
+		stop := false
+		for _, p := range keyed(s, places) {
+			t := h.target(p)
+			s.Loaded(t.corpus)
+			s.Work.Meet(t.corpus.Root)
+			switch {
+			case len(t.rels) > 0:
+				stop = fn(s, t, n) || stop
+			case edited:
+				markEdited(s, t.corpus.Root)
+			}
+		}
+		switch {
+		case stop:
+			return deny(n.String())
+		case n.b.Len() > 0:
+			// The permission decision stays with Claude Code.
+			return addContext(h.input.HookEventName, n.String())
+		}
+		return nil
 	})
 }
 
-// newTarget is the file at path, which is inside the corpus c.
-func newTarget(c *corpus.Corpus, cwd, path string) (fileTarget, bool) {
-	rels := corpus.RelPaths(c.Root, path)
-	if len(rels) == 0 {
-		return fileTarget{}, false
+// places returns every corpus that holds the file at path, written
+// relative to the working directory or not (corpus.Names.Places), with the
+// file's spellings in it. What could not be found is a failure.
+func (h *handler) places(path string) []corpus.Place {
+	found, err := h.names.Places(corpus.Abs(h.input.Cwd, path))
+	if err != nil {
+		h.fail(unspelled(path, err))
 	}
-	return fileTarget{corpus: c, rels: rels, inv: invocationFor(cwd, c.Root)}, true
+	return found
+}
+
+// unspelled is the failure of finding every spelling of path, and says
+// what the decisions told for it are then: those that the spellings found
+// reach, which a spelling not found could add to or, by an exclusion,
+// take from.
+func unspelled(path string, err error) error {
+	return fmt.Errorf("could not tell every repository and spelling of %s, so the decisions told for it are those its spellings found reach, which a spelling not found could add to or exclude it from: %w", render.PathWord(path), err)
+}
+
+// keyed returns the places of one file (corpus.Names.Places) under the
+// roots the session keeps them by (session.State.Root).
+func keyed(s *session.State, places []corpus.Place) []corpus.Place {
+	out := slices.Clone(places)
+	for i := range out {
+		out[i].Root = s.Root(out[i].Root)
+	}
+	return out
+}
+
+// target is the file of p in its corpus.
+func (h *handler) target(p corpus.Place) fileTarget {
+	return fileTarget{corpus: h.corpus(p.Root), rels: p.Rels, inv: h.invocationFor(p.Root)}
 }
 
 // invocationFor returns how to run chroniclr on the corpus at root from cwd:
 // plainly when cwd is inside that repository, else with --root. The hooks
 // find the corpus from the file being edited; the commands they suggest
 // must reach the same one.
-func invocationFor(cwd, root string) render.Invocation {
-	r, err := corpus.FindRoot(cwd)
-	// Paths are shown relative to the working directory, in the spelling
-	// roots are kept in (findRoot).
-	return render.NewInvocation(corpus.Canonical(cwd), root, err != nil || !sameDir(r, root))
+func (h *handler) invocationFor(root string) render.Invocation {
+	if inv, ok := h.invocations[root]; ok {
+		return inv
+	}
+	inv := h.newInvocation(root)
+	if h.invocations == nil {
+		h.invocations = map[string]render.Invocation{}
+	}
+	h.invocations[root] = inv
+	return inv
 }
 
-// findRoot finds the corpus above start, spelled canonically: everything
-// the hooks keep per corpus is keyed by its root, and two paths to one
-// repository must not make two of it.
-func findRoot(start string) (string, error) {
+func (h *handler) newInvocation(root string) render.Invocation {
+	// Paths are shown relative to the working directory when it is in the
+	// repository, from the root as the working directory spells it.
+	cwd := h.input.Cwd
+	if r, err := corpus.FindRoot(cwd); err == nil && corpus.SameDir(r, root) {
+		return render.NewInvocation(cwd, r, false)
+	}
+	return render.NewInvocation(cwd, root, true)
+}
+
+// findRoot finds the corpus above start and reports whether there is one.
+func (h *handler) findRoot(start string) (string, bool) {
 	root, err := corpus.FindRoot(start)
-	if err != nil {
-		return "", err
+	if !errors.Is(err, corpus.ErrNoCorpus) {
+		h.fail(err)
 	}
-	return corpus.Canonical(root), nil
+	return root, err == nil
 }
 
-func sameDir(a, b string) bool {
-	fa, err1 := os.Stat(a)
-	fb, err2 := os.Stat(b)
-	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
-}
-
-// nearestDir returns dir or its closest existing ancestor; a file being
-// created may sit in directories that do not exist yet.
-func nearestDir(dir string) string {
-	for {
-		if fi, err := os.Stat(dir); err == nil && fi.IsDir() {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return dir
-		}
-		dir = parent
-	}
-}
-
-func (h *handler) sessionStart() (*output, error) {
+func (h *handler) sessionStart() *output {
 	session.Prune(sessionsKept)
-	root, err := findRoot(h.input.Cwd)
-	var c *corpus.Corpus
-	if err == nil {
-		c = h.corpus(root)
-	}
-	return h.update(c != nil, func(s *session.State) *output {
+	// A context that was reset is reset whether or not a corpus is found.
+	root, found := h.findRoot(h.input.Cwd)
+	return h.update(found, func(s *session.State) *output {
 		if h.input.Source == "compact" || h.input.Source == "clear" {
 			s.NextEpoch(h.input.AgentID)
 		}
-		if c == nil {
+		if !found {
 			return nil
 		}
+		root := s.Root(root)
+		c := h.corpus(root)
 		// What is told is told to the context of the agent that starts.
 		ctx := h.ctx(s)
-		s.Loaded(c.Root, c.Diagnostics)
-		inv := invocationFor(h.input.Cwd, root)
+		s.Loaded(c)
+		inv := h.invocationFor(root)
 		current := 0
 		var repoWide []pendingDecision
 		for _, id := range sortedDecisionIDs(c) {
@@ -454,11 +530,11 @@ func (n *notice) list(heading string, lines, names []string, all, trailer string
 }
 
 // afterEdit notes that this turn changed code in a repository with a corpus.
-func (h *handler) afterEdit(s *session.State, t fileTarget) *output {
+func (h *handler) afterEdit(s *session.State, t fileTarget, _ *notice) bool {
 	if !t.inCorpusDir() {
 		markEdited(s, t.corpus.Root)
 	}
-	return nil
+	return false
 }
 
 func markEdited(s *session.State, root string) {
@@ -533,7 +609,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 	}
 	s.Turn.Prompted = true
 	for _, root := range s.Turn.Roots {
-		if inv := invocationFor(h.input.Cwd, root); inv.Rooted() {
+		if inv := h.invocationFor(root); inv.Rooted() {
 			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
 		}
 	}
@@ -584,13 +660,9 @@ func (p pendingDecision) line() string {
 	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, plain.OneLine(p.Decision.Statement), note)
 }
 
-func (h *handler) afterRead(s *session.State, t fileTarget) *output {
-	n := newNotice()
+func (h *handler) afterRead(s *session.State, t fileTarget, n *notice) bool {
 	meetFile(n, s, h.ctx(s), t, explainHint(t.inv))
-	if n.b.Len() == 0 {
-		return nil
-	}
-	return addContext("PostToolUse", n.String())
+	return false
 }
 
 // meetFile is what the hooks do when an agent reads a file, with Read or
@@ -600,7 +672,7 @@ func (h *handler) afterRead(s *session.State, t fileTarget) *output {
 // problems. hint goes with the list of decisions. It reports whether it
 // listed a decision.
 func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget, hint string) bool {
-	s.Loaded(t.corpus.Root, t.corpus.Diagnostics)
+	s.Loaded(t.corpus)
 	s.Work.Meet(t.corpus.Root)
 	shown := tellCovering(n, c, t, hint)
 	appendProblems(n, c, t.corpus, t.inv)
@@ -673,9 +745,10 @@ func lines(ds []pendingDecision) []string {
 }
 
 // beforeEdit refuses an edit until the agent has read the summaries of the
-// binding decisions that cover the file. Progress is guaranteed: at most
-// render.MaxRequired summaries are required for one edit, each at most
-// render.SummaryBudget bytes.
+// binding decisions that cover the file, telling them in n, and reports
+// whether it refuses. Progress is guaranteed: at most render.MaxRequired
+// summaries are required for one edit, each at most render.SummaryBudget
+// bytes, in whichever corpora hold the file, the first corpus's first.
 //
 // Refusing is how the hook stops an edit, not how it tells things. Only two
 // conditions stop one: a required summary that has not been read, and a
@@ -684,10 +757,11 @@ func lines(ds []pendingDecision) []string {
 // else the agent should know before editing, such as binding decisions
 // beyond the required ones or a further unreadable file, goes with the
 // edit as context. However many there are, none of it adds a refusal.
-func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
+func (h *handler) beforeEdit(st *session.State, t fileTarget, n *notice) bool {
 	s := h.ctx(st)
 	ds, res := pending(t, map[string]string{})
-	required, beyond := requiredReading(ds)
+	required, beyond := requiredReading(ds, render.MaxRequired-h.required)
+	h.required += len(required)
 	var missing, unknownBeyond []pendingDecision
 	for _, d := range required {
 		if !s.Explained(d.Decision.ID, d.hash) {
@@ -700,7 +774,6 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 		}
 	}
 	all := t.inv.Cmd("resolve", "--path", t.inv.Path(t.display()))
-	n := newNotice()
 	if len(missing) > 0 {
 		var ls []string
 		for _, d := range missing {
@@ -722,16 +795,10 @@ func (h *handler) beforeEdit(st *session.State, t fileTarget) *output {
 	if tellUnreadable(n, s, t.corpus.Root, unknown, t.inv, false) == 0 {
 		newlyIncomplete = false
 	}
-	switch {
-	case len(missing) > 0:
-		return deny(n.String())
-	case newlyIncomplete:
+	if newlyIncomplete {
 		n.add("The edit was stopped once so that you know this before making it; retry it to go ahead.")
-		return deny(n.String())
-	case n.b.Len() > 0:
-		return addContext("PreToolUse", n.String()) // the permission decision stays with Claude Code
 	}
-	return nil
+	return len(missing) > 0 || newlyIncomplete
 }
 
 // tellUnreadable tells the agent that the decisions listed for a file may
@@ -750,14 +817,14 @@ func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diag
 
 // requiredReading splits the binding decisions among ds, which pending
 // returned, into those an edit requires reading and the rest.
-func requiredReading(ds []pendingDecision) (required, beyond []pendingDecision) {
+func requiredReading(ds []pendingDecision, limit int) (required, beyond []pendingDecision) {
 	for _, d := range ds {
 		if d.Decision.Force.MustExplain() {
 			required = append(required, d)
 		}
 	}
-	if len(required) > render.MaxRequired {
-		required, beyond = required[:render.MaxRequired], required[render.MaxRequired:]
+	if len(required) > limit {
+		required, beyond = required[:limit], required[limit:]
 	}
 	return required, beyond
 }
@@ -792,18 +859,14 @@ const ShellChangeHeading = "Chroniclr: files observed to change in the working t
 
 // beforeBash watches the working trees the command may touch before it
 // runs, so that its own changes are found afterwards.
-func (h *handler) beforeBash() (*output, error) {
-	named, err := h.namedFiles()
-	if err != nil {
-		return nil, err
-	}
-	roots := h.watchedRoots(named)
+func (h *handler) beforeBash() *output {
+	roots := h.watchedRoots(h.namedPlaces())
 	if len(roots) == 0 {
-		return nil, nil
+		return nil
 	}
 	return h.update(true, func(s *session.State) *output {
 		for _, root := range roots {
-			s.Work.Meet(root)
+			s.Work.Meet(s.Root(root))
 		}
 		return nil
 	})
@@ -814,7 +877,7 @@ func (h *handler) beforeBash() (*output, error) {
 // summary with the receipt. Then the working trees are observed and the
 // changes checked against what the agent knows. Files the command names
 // are told as reading them would.
-func (h *handler) afterBash(succeeded bool) (*output, error) {
+func (h *handler) afterBash(succeeded bool) *output {
 	event := "PostToolUse"
 	var r render.Receipt
 	receipt := false
@@ -823,12 +886,8 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 	} else {
 		event = "PostToolUseFailure"
 	}
-	named, err := h.namedFiles()
-	if err != nil {
-		return nil, err
-	}
-	roots := h.watchedRoots(named)
-	targets := h.namedTargets(named)
+	places := h.namedPlaces()
+	roots := h.watchedRoots(places)
 	agent := h.input.AgentID
 	return h.update(receipt || len(roots) > 0, func(s *session.State) *output {
 		c := h.ctx(s)
@@ -836,7 +895,7 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 			c.Receive(r.DecisionID, r.ContentHash)
 		}
 		for _, root := range roots {
-			s.Work.Meet(root) // first met here: compared from now on
+			s.Work.Meet(s.Root(root)) // first met here: compared from now on
 		}
 		observed := s.Work.ObserveAll()
 		n := newNotice()
@@ -849,13 +908,17 @@ func (h *handler) afterBash(succeeded bool) (*output, error) {
 			howToRead: "and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
 		})
 		hinted := map[string]bool{}
-		for _, target := range targets {
+		for _, p := range keyed(s, slices.Concat(places...)) {
+			target := h.target(p)
+			if len(target.rels) == 0 || target.inCorpusDir() {
+				continue
+			}
 			hint := ""
-			if !hinted[target.corpus.Root] {
+			if !hinted[p.Root] {
 				hint = explainHint(target.inv)
 			}
 			if meetFile(n, s, c, target, hint) {
-				hinted[target.corpus.Root] = true
+				hinted[p.Root] = true
 			}
 		}
 		return told(event, nil, n, person)

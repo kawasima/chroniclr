@@ -1,0 +1,107 @@
+id: D-YRX2EEMWAWBT
+question: Q-GJ21T1C70WHK
+statement: 'State the hooks'' promises about changes as invariants (changes kept, reach, told once, settle, ask, problems told once per breaking), and what the observation of a working tree reports as what the file system shows changed, and check them after every step of random sequences, driven through the code, against a model that shares nothing with its state. The generators cover every dimension of what the hooks and the observation take in: agent and user events, failures of Git and of loading the records, Git''s operations and state, where a corpus is and how a path reaches it (links, case and normalization, renames, hard links, from inside or outside), and what cannot be read. A defect a review finds outside them is answered by adding its dimension to the generator before a case test; keep a case test only where a model cannot reach, such as a notice too small to name every decision.'
+rationale: 'A test per review finding checks the instance found and nothing like it, so each review found the next instance. Checking the promises themselves over many event orders finds instances before a reviewer does: reverting eleven of the twelve fixes made over five reviews fails it at the size CI runs. The lesson was applied to the order of events and not to the paths this branch began to take in: every finding of PR #21 lay in a dimension no generator made, each was answered with a case test, and the next review found the next instance. Generating those dimensions found at once what case tests had not: Git''s names compared as strings across observations.'
+force: precedent
+scope:
+  include:
+  - internal/claudecode/model_test.go
+  - internal/claudecode/changes_test.go
+  - internal/worktree/model_test.go
+  - internal/corpus/paths_test.go
+context: 'After a review of PR #21 at 5e7a07b, the person, pasting the same request again, said the analyses so far had not reached the root cause of findings raised again and again. The findings of PR #21, F5 to F20, all lay in dimensions the random tests did not generate: links on the way, case and normalization, a corpus below the top, what cannot be read, and Git''s warnings; the path resolver, given a random test against the system''s own .. at d3da564, had no finding after it.'
+criteria:
+- id: K1
+  text: Finds defects of the kinds reviews found, not only the instances
+  priority: must
+- id: K2
+  text: Keeps the package's tests near one second
+  priority: high
+- id: K3
+  text: Every dimension of input the code takes is generated, not only the ones a review named
+  priority: must
+options:
+- id: O1
+  text: Invariants checked over random event sequences against a model
+  chosen: true
+- id: O2
+  text: A test per review finding
+  chosen: false
+  rejectedBecause: Each review found new instances of the kinds already fixed.
+- id: O3
+  text: Only acceptance runs with Claude Code
+  chosen: false
+  rejectedBecause: They cost API money per run and cover few event orders; they verify what Claude Code sends, which the model cannot.
+claims:
+- id: C1
+  text: At 80 runs of 60 steps, as CI runs it, the model test fails when any of eleven fixes from the five reviews is reverted; the twelfth, recording as told what a notice could not name, is caught by TestACheckSettlesOnlyWhatReachedTheAgent. At the default 6 runs of 30 steps it catches seven.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: mutation runs of internal/claudecode tests
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:6ea0540
+- id: C2
+  text: 300 runs of 60 steps found no violation in the hooks at this revision.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: exploratory run of TestHooksKeepTheirPromisesOverRandomWork
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:3c43775
+- id: C3
+  text: The model assumes the hook event orders it generates are those Claude Code can send.
+  kind: assumption
+  status: unverified
+  assumed: true
+  provenance:
+    source: code:internal/claudecode/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Log hook input in an acceptance run with subagents and background commands and compare the orders.
+- id: C4
+  text: The hooks' random test, reaching the repository through links, in another case and from inside it, passes 300 runs of 60 steps at f0eb28a; it first failed only where the model did not follow what the start of a context and a prompt tell, and where it read the session's work without taking the repository to its key.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/model_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f0eb28a
+- id: C5
+  text: 'Every finding of PR #21, F5 to F20, lay in links, case and normalization, a corpus below the top, permissions or Git''s warnings, none of which a random test generated when it was found.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: contexts of the decisions recorded on feature/issue-4
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - A combination of the dimensions the code takes in is found by a random test before a review.
+  acceptedTradeoffs:
+  - The default run, about half a second, misses defects that need longer sequences; CI runs the longer one, about ten seconds.
+  - A promise the model does not state is not checked.
+  - Permissions are generated only where the test does not run as root, and links and hard links only off Windows.
+  - A case-sensitive file system is generated only where the test runs on one, as on Linux; on macOS it needs a volume made for it.
+reconsiderWhen:
+- text: A review finds a defect the invariants do not state; add the invariant rather than a case.
+  claims:
+  - C1
+- text: Acceptance runs show event orders the model does not generate.
+  claims:
+  - C3
+supersedes:
+- D-158NH7J9SWHH
+recorded:
+  at: '2026-12-07T09:49:29Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: f0eb28ab647ff8390bf6263bff8a5fa9be1349c3

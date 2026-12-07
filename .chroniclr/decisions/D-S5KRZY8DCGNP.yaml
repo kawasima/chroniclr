@@ -1,0 +1,218 @@
+id: D-S5KRZY8DCGNP
+question: Q-62SAMZ9FHN43
+statement: 'Every path the hooks check, written by an agent or reported by Git, is looked up through corpus.Names, which reads each directory at most once per hook. A path is resolved as the system resolves it, each name in turn, a .. leaving the directory reached so far once looked up in it, and going only through directories it may search, so that a path through a file is refused as the system refuses it (on Windows, which takes .. by the name before it, the path is cleaned first); the written form, cleaned, is a spelling only when it reaches where the path does, and a path the CLI takes in goes through corpus.Path once. A path is in the corpus holding each symbolic link it goes through and in the one holding it, or, when it cannot be resolved to the end, in the one of the directory it reached, each found from the directory reached, never by going up a path through a link, and is checked in each under its spellings there, an edit requiring at most eight summaries across them, the first corpus''s first. A spelling is the written or resolved form, each with the names below the root as their directories store them; a link whose target is not there yet is followed to it; a path Git reports gets its stored names only, following no link, and from a name that is not a directory the rest is kept as Git reports it. The spellings of one file are matched together, its places merged by directory identity (corpus.SameDir), and the places of different files are kept apart. MatchScope compares in Unicode NFC, with golang.org/x/text. FindRoot and --root decide whether a corpus is at a directory by corpus.IsRoot. A check from some of a file''s spellings is provisional both ways, since a spelling not found could add a decision or exclude the file from one listed: the hook records it as a failure, tells it, and goes on with every fact that does not depend on it, and resolve says so.'
+rationale: 'D-276BMWVXM5H8 cleaned a path before resolving its links, with filepath.Abs on the input and filepath.Join and Dir on link targets. Cleaning takes .. by the name before it, while Linux and macOS leave the directory a link led to, so a path through a link and .. was checked as another file than the one writing creates, with no error to make the check incomplete; checking a wrong file as if correct is worse than telling a check not made. Resolving name by name as the kernel does needs no rule per case, and the file system that writing creates is the test''s oracle. A path taken in once in a form that cleaning keeps lets every later join and clean stay as they are, rather than asking each of them not to clean. D-8E3Q47FNRC2Q said that the decisions the spellings found reach cover the file; with an exclusion that only a spelling not found matches, they do not, so scope matching is not monotone in the spellings, and a partial result is a candidate, not a fact. The bound of eight summaries holds across the corpora of one edit, since it exists so that an edit can always go ahead. D-S4WDYMP40WDQ held this but two walks did not check what each name is: resolve went through a file as if through a directory, and Stored, meant to follow no link, looked up names behind one; a path walk that checks each name''s kind is the one rule both needed. The places a command''s files are in were one list, deduplicated by repository, so only the first file of a repository was checked; a scope''s exclusion makes merging spellings of different files wrong too, so places stay per file and are merged only within one. D-DS3GDYD85RVY found the corpus of the written form by going up the written path, which after a link to another repository''s root goes up into that repository, so the corpus holding the link was lost; and it took .. by the string after a directory it may not search. The corpus a path is in through a link is the one holding the link, found from the directory the walk reached there; this needs no rule for where links lead, and gives a path through two links the middle one''s corpus too. D-0JZ7C17RKKZC dropped the directory a walk had reached when it then failed, keeping a corpus only when no link came before, so a failure past a link into another repository lost that repository; a walk returns the directory it reached with its error, which is a fact found before the failure.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/paths.go
+  - internal/corpus/scope.go
+  - internal/corpus/corpus.go
+  - internal/decision/decision.go
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/cli/cli.go
+  - internal/cli/commands.go
+context: 'A review of PR #21 at 90f9d34, pasted into the session without an author, reported F15: a pathspec of :(literal,icase) misses a directory named in another Unicode case or normalization; F16: a path Git names was kept as the corpus''s by following a link put in place of a directory; F17: a path that failed past a link lost the corpus of the directory it reached. A review of the fix by another agent, before it was pushed, found that a pathspec of every spelling the index holds still misses a directory the index names in NFD on macOS, since Git turns each argument to NFC there, and that a corpus directory that is gone made the observation report nothing. The person asked for the root cause and a design that leaves none. A review of PR #21 at 8733b48, pasted into the session without an author, reported F13, that a link to another repository''s root lost the corpus holding the link, and F14, that a .. after a directory that cannot be searched resolved where the system refuses. Looking for the same cause found that a path through two links lost the corpus of the middle one. A review of PR #21 at 6882490, pasted into the session without an author, reported F8, that a shell command naming two files of one repository had only the first checked, F10, that Git''s names were spelled through a link that replaced a directory, and F11, that a path through a regular file resolved to a path the system refuses. The person asked for the root cause of each, for others of the same cause, and for a design that leaves none. Looking for the same cause found that keyed also dropped the spellings of one file whose root two paths reach. Before that, a review at d14365a reported F5 and F6, as D-S4WDYMP40WDQ records.'
+criteria:
+- id: K1
+  text: Two files a file system tells apart are never taken for one
+  priority: must
+- id: K2
+  text: A file reached by a spelling the file system folds is in the scopes of its stored name, on any platform
+  priority: must
+- id: K3
+  text: Every path that reaches a scope, from an edit tool, from Git or from the CLI, is compared the same way
+  priority: must
+- id: K4
+  text: A hook stays within milliseconds wherever the repository is
+  priority: high
+- id: K5
+  text: A check that could not be made is told, not passed, and a file is never checked as another file
+  priority: must
+- id: K6
+  text: A fact a hook could establish is recorded whatever else it could not establish, and a conclusion from part of the facts is told as provisional
+  priority: must
+- id: K7
+  text: A file is checked against every repository whose scopes hold it
+  priority: must
+options:
+- id: O1
+  text: Resolve paths name by name as the system does, keep the written form only when it reaches the file, take CLI paths in through corpus.Path, and tell partial checks as provisional both ways
+  chosen: true
+- id: O2
+  text: Clean a path and then resolve it
+  chosen: false
+  rejectedBecause: Cleaning takes .. by the name before it, which after a symbolic link is another directory on Linux and macOS; chosen first, in D-276BMWVXM5H8 and before.
+- id: O3
+  text: Join paths without cleaning everywhere they are built
+  chosen: false
+  rejectedBecause: Every later filepath.Join or Clean would clean again, as joining .chroniclr to a root given with .. did; a rule for every place a path is joined is the rule that kept failing.
+- id: O4
+  text: Spell Git's paths with RelPaths, following links as for a path an agent wrote
+  chosen: false
+  rejectedBecause: Git follows no link inside the tree, so a change to a link would fall under its target's scopes, and it cost 24 microseconds a changed file against 3.
+- id: O5
+  text: Bound required reading at eight per corpus
+  chosen: false
+  rejectedBecause: An edit of a file in two corpora could then require sixteen summaries, past the bound that keeps every edit possible.
+- id: O6
+  text: Evaluate scopes over partial spellings in three-valued logic
+  chosen: false
+  rejectedBecause: A partial check already never refuses (D-Z0Y6DJKV346V); telling its result as provisional is all that the third value would change.
+- id: O7
+  text: Fold case and normalization in Go when comparing names
+  chosen: false
+  rejectedBecause: It takes two files of a case-sensitive file system for one, and Go's folding need not be the file system's.
+- id: O8
+  text: Deduplicate places by repository wherever they are used
+  chosen: false
+  rejectedBecause: 'Places of different files are not the same check: only the first file of a repository was checked, and merging their spellings would let one file''s exclusion take another out.'
+- id: O9
+  text: Find the corpus of the path as written by going up the written path
+  chosen: false
+  rejectedBecause: 'Going up a path through a link goes up the link''s directory: through a link to another repository''s root it finds that repository, not the one holding the link; chosen first, in D-DS3GDYD85RVY.'
+- id: O10
+  text: Check every corpus above the path
+  chosen: false
+  rejectedBecause: A corpus nested in another would then be checked with the outer one's decisions, which nearest-root finding keeps apart.
+arguments:
+- option: O1
+  criterion: K5
+  stance: pro
+  text: Every spelling found before writing reaches the file writing creates, over the reviewed cases and random paths of links and ..
+  claims:
+  - C2
+- option: O2
+  criterion: K5
+  stance: con
+  text: The same test fails 26 times against the cleaning resolution.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: pro
+  text: Stored names with listings and names cached for the hook add 10 ms to a Bash hook with 3,000 changed files.
+  claims:
+  - C3
+- option: O8
+  criterion: K7
+  stance: con
+  text: After cat of two files of one repository, the second was not told its decisions.
+  claims:
+  - C6
+- option: O9
+  criterion: K7
+  stance: con
+  text: An edit through a link to the other repository's root was not told the decisions of the repository holding the link.
+  claims:
+  - C7
+- option: O1
+  criterion: K7
+  stance: pro
+  text: A path that fails past a link keeps the place of the directory it reached.
+  claims:
+  - C8
+claims:
+- id: C1
+  text: With jump -> src/deep and alias.java -> jump/../New.java, writing through alias.java on macOS created src/New.java, and writing to jump/../Written.java created src/Written.java, while Places at 7ff6443 gave New.java and Written.java with no error.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a probe test on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7ff6443
+- id: C2
+  text: TestSpellingsReachTheFileWritingCreates passes, and fails 26 times with paths.go as at 7ff6443.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/paths_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:50cc7ce
+- id: C3
+  text: A Bash hook after 3,000 files changed in 30 directories took 34 ms with Git's paths unspelled, 107 ms with each spelled by RelPaths, and 44 ms with stored names cached for the hook.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: measurement with a probe test on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7ff6443
+- id: C4
+  text: The person asked that review findings be traced to their root cause, others of the same cause be found, and the fix be a design that leaves none.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: 'message in the session for issue #4'
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: レビュー指摘はまず根本原因を特定することをお願いします。同根の不具合が他にないか? それから禍根を残さないレベルの設計で対処してほしいです
+- id: C5
+  text: The person chose to make golang.org/x/text a direct dependency for NFC, and to tell a stored name that cannot be found as a check not made.
+  kind: decision
+  status: unverified
+  provenance:
+    source: 'answers to two questions asked in the session for issue #4'
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+    excerpt: x/text を直接依存にする; 検査不能として通知する
+- id: C6
+  text: TestEveryFileACommandNamesIsChecked, TestAPathGoesOnlyThroughDirectories and TestGitNamesAreNotSpelledThroughALink fail at 6882490 and pass at 50cc7ce; TestSpellingsReachTheFileWritingCreates fails 61 times with the resolver as at 6882490, and 18 times when the resolved form is dropped.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/spelling_test.go and internal/corpus/paths_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:50cc7ce
+- id: C7
+  text: 'TestPlacesAreEveryRepositoryAPathReaches, TestAPathGoesOnlyThroughDirectories and TestAnEditThroughALinkIntoAnotherRepositoryIsCheckedInBoth fail at 8733b48 and pass at ff8a49e: a link to the other repository''s root, to a directory in no repository, and a .. after a directory that cannot be searched.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/paths_test.go and internal/claudecode/spelling_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ff8a49e
+- id: C8
+  text: TestPlacesAreEveryRepositoryOnTheWay passes at 021494d and fails with paths.go as at 90f9d34, which gives no place past the link for a path through a directory it may not search.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/paths_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:021494d
+consequences:
+  expected:
+  - A write through links and .. is checked as the file it creates.
+  - resolve and the hooks say that a partial result could gain or lose a decision.
+  acceptedTradeoffs:
+  - A file whose spellings cannot all be found is told the decisions its spellings found reach, which can be more or fewer than those that cover it.
+  - A path with a .. after a directory that is not there is a check not made, though nothing can be created there.
+  - Two files whose names differ only in normalization are in the same scopes.
+  - A path through a file is a check not made, told as a failure, though the tool using it fails too.
+reconsiderWhen:
+- text: A platform resolves .. otherwise than by the directory reached on Unix or by name on Windows.
+- text: Hooks become slow after commands that change tens of thousands of files.
+  claims:
+  - C3
+- text: A scope is wanted that tells apart two names differing only in normalization.
+supersedes:
+- D-0JZ7C17RKKZC
+recorded:
+  at: '2026-12-07T08:12:46Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 021494ddb61afa7b21e4482a634af34d6acc10fe

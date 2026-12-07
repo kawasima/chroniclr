@@ -1,0 +1,196 @@
+id: D-276BMWVXM5H8
+question: Q-62SAMZ9FHN43
+statement: 'Every path the hooks check, written by an agent or reported by Git, is looked up through corpus.Names, which reads each directory at most once per hook. A path is in the corpus above it as written and in the one above it with symbolic links resolved, and is checked in each under its spellings there, an edit requiring at most eight summaries across them, the first corpus''s first. A spelling is the path as written or resolved, and each with the names below the root as their directories store them: an entry spelled as written, or else the one entry that is the same file (os.SameFile); a link whose target is not there yet is followed to it. A path Git reports gets its stored names only, following no link. Canonical takes macOS''s F_GETPATH and lists the directories elsewhere; MatchScope compares patterns and paths in Unicode NFC, with golang.org/x/text. FindRoot and --root decide whether a corpus is at a directory by one predicate, corpus.IsRoot. A spelling or corpus that cannot be found makes the check incomplete, not absent: the hook records it in one list of failures, tells it, and goes on with every fact that does not depend on it; a state started over is told apart from failures.'
+rationale: Whether names differ only in case or normalization is a property of a file system, a mount or a directory, so only the directory knows the stored name; folding case in Go would confuse two files a file system tells apart. D-8E3Q47FNRC2Q took paths Git reports as already stored, but Git names a file as its index does, which after a rename that changed only case is the old name; and it found one corpus, from the path as written, so a file reached through a link into another repository was never checked against that repository's decisions, though its scopes hold it. Both came from giving each kind of path its own way in. One lookup for every path makes them one rule, and it removed nearestDir, newTarget, the canonical memo and the error plumbing of each hook. A path Git reports names an entry of the tree, and Git follows no link inside the tree, so following links there would put a change to a link in its target's scopes; it is also what made spelling every reported path cost 24 microseconds a file, against 3 for stored names with the names cached. The eight-summary bound exists so that an edit can always go ahead; it holds across the corpora of one edit, not per corpus. The hooks collected errors by passing them up from every function, which let an early return skip what did not depend on them; recording a failure where it happens and going on keeps the policy in one place.
+force: precedent
+scope:
+  include:
+  - internal/corpus/paths.go
+  - internal/corpus/realpath_*.go
+  - internal/corpus/scope.go
+  - internal/corpus/corpus.go
+  - internal/decision/decision.go
+  - internal/claudecode/hooks.go
+  - internal/claudecode/changes.go
+  - internal/cli/cli.go
+  - internal/cli/commands.go
+context: 'After review F1 to F4 were fixed in D-8E3Q47FNRC2Q, the person asked for places where similar bugs might lurk to be investigated thoroughly. Sorting the problems found by cause (one failure stopping unrelated facts; not there taken from calls that follow links or fail for other reasons; which file a path is decided by its spelling; one fact decided by several rules) and sweeping the code for each found the two defects above, FindRoot taking a path through a file for a corpus root while --root wanted a directory, nearestDir taking any failure of Stat for absence, and worktree errors naming the tree''s path unquoted. The person asked for all of it to be fixed in PR #21, without ad hoc or case-by-case fixes, aiming for a simpler design with less code.'
+criteria:
+- id: K1
+  text: Two files a file system tells apart are never taken for one
+  priority: must
+- id: K2
+  text: A file reached by a spelling the file system folds is in the scopes of its stored name, on any platform
+  priority: must
+- id: K3
+  text: Every path that reaches a scope, from an edit tool or from Git, is compared the same way
+  priority: must
+- id: K4
+  text: A hook stays within milliseconds wherever the repository is
+  priority: high
+- id: K5
+  text: A check that could not be made is told, not passed
+  priority: must
+- id: K6
+  text: A fact a hook could establish is recorded whatever else it could not establish
+  priority: must
+- id: K7
+  text: A file is checked against every repository whose scopes hold it
+  priority: must
+- id: K8
+  text: One rule, in one place, for each fact about a path
+  priority: high
+options:
+- id: O1
+  text: 'One lookup, corpus.Names, for every path: its corpora as written and resolved, its spellings in each, stored names for Git''s paths without following links, one predicate for a corpus root, and one list of failures per hook'
+  chosen: true
+- id: O2
+  text: Keep one corpus per path, found from the path as written, and Git's paths as Git names them
+  chosen: false
+  rejectedBecause: A file reached through a link into another repository escaped that repository's required decisions, and a change Git names in the old case escaped the scopes of the stored name; both were reproduced.
+- id: O3
+  text: Spell Git's paths with RelPaths, following links as for a path an agent wrote
+  chosen: false
+  rejectedBecause: Git follows no link inside the tree, so a change to a link would fall under its target's scopes, and it cost 24 microseconds a changed file against 3.
+- id: O4
+  text: Bound required reading at eight per corpus
+  chosen: false
+  rejectedBecause: An edit of a file in two corpora could then require sixteen summaries, past the bound that keeps every edit possible.
+- id: O5
+  text: Fold case and normalization in Go when comparing names
+  chosen: false
+  rejectedBecause: It takes two files of a case-sensitive file system for one, and Go's folding need not be the file system's.
+- id: O6
+  text: List every directory from the top for every path and for Canonical, with no platform call
+  chosen: false
+  rejectedBecause: 'Measured: a listing of a temporary directory of 82,000 entries takes 40 ms and the hook tests went from 1.4 s to 27 s.'
+- id: O7
+  text: Stop the hook at a spelling that cannot be found, checking nothing
+  chosen: false
+  rejectedBecause: It skipped a context reset, the watching of the tree and the counting of an edit, which do not depend on the spelling. Chosen first, in D-HRX96X2NYFSS.
+- id: O8
+  text: Keep passing errors up from each function and join them where the hook ends
+  chosen: false
+  rejectedBecause: Each function had to remember to keep going past an error and to pass it on; an early return in any of them skipped facts that did not depend on it.
+arguments:
+- option: O1
+  criterion: K7
+  stance: pro
+  text: The corpus above the resolved path is found as the one above the written path is.
+  claims:
+  - C7
+- option: O1
+  criterion: K3
+  stance: pro
+  text: A path Git names in its index's case gets the stored name as an agent's path does.
+  claims:
+  - C6
+  - C7
+- option: O1
+  criterion: K4
+  stance: pro
+  text: Stored names with listings and names cached for the hook add 10 ms to a Bash hook with 3,000 changed files.
+  claims:
+  - C8
+- option: O3
+  criterion: K4
+  stance: con
+  text: Resolving links for each reported path added 73 ms for 3,000 changed files.
+  claims:
+  - C8
+claims:
+- id: C1
+  text: Listing a temporary directory of 82,067 entries took 39.8 ms, and with Canonical listing every directory from the top the claudecode tests took 27 s against 1.4 s before; with F_GETPATH for Canonical and RelPaths looking only below the root they took 1.5 to 2.1 s.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'measurement on macOS in the session for issue #4'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:a53b24d
+- id: C2
+  text: The person chose to make golang.org/x/text a direct dependency for NFC, and to tell a stored name that cannot be found as a check not made.
+  kind: decision
+  status: unverified
+  provenance:
+    source: 'answers to two questions asked in the session for issue #4'
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+    excerpt: x/text を直接依存にする; 検査不能として通知する
+- id: C3
+  text: 'The person asked that the problems found be fixed in PR #21, thoroughly, without ad hoc or case-by-case fixes, by a simpler design with less code if possible.'
+  kind: requirement
+  status: unverified
+  provenance:
+    source: 'message in the session for issue #4'
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: このPRで徹底的にやる。場当たり対応には絶対ならないようにし、個別対応もできるだけ避けてシンプルであわよくばコード量も減る方向の設計を目指しましょう。
+- id: C4
+  text: 'The casefold job runs on ubuntu-latest: the image mounts, chattr +F takes, and the case and normalization tests run there without skipping.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://github.com/kawasima/chroniclr/actions/runs/47742805969/job/146377712415
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C6
+  text: On macOS with core.ignorecase true, after src/AST was renamed on disk to src/ast and a file in it modified, git status and git ls-files named it src/AST/Node.java.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a repository made in the session's scratchpad
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C7
+  text: TestPlacesAreEveryRepositoryAPathReaches, TestAnEditThroughALinkIntoAnotherRepositoryIsCheckedInBoth, TestAChangeGitNamesInAnotherCaseIsInTheScopesOfTheStoredName and TestRootIsFoundByOneRule pass, and the first three fail with Places taking only the path as written, FindRoot taking any error but not-exist for a root, Git's paths left unspelled, or the bound applied per corpus.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/spelling_test.go, internal/corpus/paths_test.go and internal/cli/spelling_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7ff6443
+- id: C8
+  text: A Bash hook after 3,000 files changed in 30 directories took 34 ms with Git's paths unspelled, 107 ms with each spelled by RelPaths, 52 ms by stored names alone, and 44 ms with stored names cached for the hook.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: measurement with a probe test on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7ff6443
+consequences:
+  expected:
+  - An edit through a link into another repository requires the reading that repository's decisions ask for, and both working trees are watched.
+  - A change Git names in another case than stored falls under the stored name's scopes.
+  - --root accepts what FindRoot finds, and a path through a file finds the corpus above it.
+  acceptedTradeoffs:
+  - A file whose spellings cannot all be found may be refused or told under the spellings found, with the failure, which can be less than every decision covering it.
+  - Canonical on Linux and Windows lists each directory above the repository once per hook.
+  - Two files whose names differ only in normalization are in the same scopes.
+  - An edit of a file in two corpora names the decisions of the corpus above the written path first, which can leave the other's for a later edit.
+  - Each path Git reports costs a few microseconds more in the hooks after a shell command and at the end of a turn.
+reconsiderWhen:
+- text: Hooks become slow in repositories under large directories on Linux or Windows, or after commands that change tens of thousands of files.
+  claims:
+  - C8
+- text: A scope is wanted that tells apart two names differing only in normalization.
+- text: Git starts reporting paths through links or in their stored case.
+  claims:
+  - C6
+- text: A hook needs to stop on a failure because continuing would record something false.
+supersedes:
+- D-8E3Q47FNRC2Q
+recorded:
+  at: '2026-12-07T04:57:31Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 7ff6443c2ea23102ed9c02e36a53479a336c57ee

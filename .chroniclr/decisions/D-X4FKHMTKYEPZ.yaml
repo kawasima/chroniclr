@@ -1,0 +1,52 @@
+id: D-X4FKHMTKYEPZ
+question: Q-YHHNTG4XG5TP
+statement: 'The working tree of a corpus is the nearest directory, from the corpus up, that holds .git, found on the file system; only a corpus with none is outside Git. Git runs at the top of that tree, with every path relative to the top. What a path holds, a file, nothing, a repository, is decided in one place (worktree look) from the file system alone, resolving the path as Git does: nothing is there under a path that is not a directory of the tree, since Git follows no link inside it. Git only names paths: the status vouches for a file it compared, and every other path Git names is looked at, a file or nothing there listed whatever Git said. Every nested repository is compared with itself, its files counted as files of the outer tree; one that appeared changed every file it holds, one that is gone every file under its directory, kept as the directory with a trailing slash. Git failing in the tree fails the observation. What cannot be read is unknown, neither absent nor what HEAD holds: a directory Git warned of, found on the file system outside what Git ignores, or the whole directory observed when no place there or in a repository nested there is found, or when a file of rules Git reads for that directory from outside it, above it, in the repository or the user''s configuration, cannot be read; a file that cannot be examined; a nested repository where Git fails. The snapshot keeps it, persisted; the comparison runs as if every place were read, and what it finds in a place unknown at either snapshot is dropped where its result leaves, the one place this rule is kept, and no place is recorded inside one already unknown; a place unknown at one of two snapshots only is reported as changed, as itself, and one unknown at both is not; the rest is observed. Which files are files of the tree is Git''s to say; a file dirty before that is no longer one is compared as gone. Tests of each way a place cannot be read, of which places hold a path, and of the warnings Git gives, hold these rules, with no random test.'
+rationale: 'An observation that could not read part of the tree was compared as if it were complete: a file in a directory that became unreadable was taken for gone, then for new, and what was not read was not saved with the snapshot. One unread file failed the whole observation. Both came from one model in which a file Git did not name held what HEAD holds, with no room for what is not known. Keeping unknown places in the snapshot and comparing nothing there removes both. What a place held while it could not be read is not known, so a place read at one end only may have changed and is reported as itself, as a nested repository that is gone is: this needs no earlier snapshot kept, holds when the unread place moves and across a turn''s new record, and costs a report only when a place''s readability changes. Git''s warnings have no fixed form, are translated and are relative to a submodule inside one, so where it could not read is found on the file system, and the rule files it reads from outside the tree, which the walk cannot see and which change what it lists anywhere, are opened to check. The rule that nothing in an unknown place is compared was kept at every loop of the comparison and again where its result leaves, so the checks in the loops were never the ones that held it: a mutation removing the last check went unnoticed by every test but the random one. Keeping it at the exit alone leaves one place to hold it, which a test that removes it fails.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+  - internal/corpus/scope.go
+context: 'On PR #21 the person asked to stop relying on random tests ("ランダムテストなくて良いようにしたい"). A mutation survey of the observation and the hooks without the random tests showed which rules no other test held; each was given a table test or, where a rule was checked in several places, reduced to one.'
+claims:
+- id: C1
+  text: With the random tests removed, each of 47 mutations of internal/worktree, internal/session and internal/claudecode, one per rule, fails a test, except one that drops the mode from a file's hash, which runs only where no change time is kept, a platform CI does not run.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/session ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Git with GIT_ADVICE=0 gives no hint on stderr for a deprecated info/grafts file, which it otherwise does; a hint is not something it could not read.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git 2.54.0 (Apple Git-157) run in the session's scratchpad
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: Git warns that it cannot run a missing core.fsmonitor hook and still lists the tree, a warning no place explains.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: git 2.54.0 (Apple Git-157) run in the session's scratchpad
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: Repositories with many submodules make observation noticeably slower.
+- text: Git gives a machine-readable report of what it could not read.
+- text: Walking a directory Git warned about becomes too slow for a hook.
+- text: Directories that change readability often make the reports of whole directories a burden.
+- text: Git starts following links inside the working tree, or Windows junctions turn out to be read by Git as directories.
+supersedes:
+- D-1ADP4B77GZGR
+recorded:
+  at: '2026-12-07T12:58:41Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: f591c860a1ad2522e474d20aea7098e5ed57f645

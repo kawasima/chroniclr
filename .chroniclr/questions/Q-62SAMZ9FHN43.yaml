@@ -1,0 +1,8 @@
+id: Q-62SAMZ9FHN43
+text: How are the spellings of a path found, and how are names compared with scope patterns?
+background: 'A file is in a scope when one of its spellings matches (D-628VH5PKKY5X). Issue #4: on Linux file systems that fold case, and wherever a name''s Unicode normalization differs from the pattern''s, a spelling was missing or did not match.'
+recorded:
+  at: '2026-12-07T03:12:16Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: a53b24d953b09b51918b6b5b79bf35aae6f95ace

@@ -1,0 +1,30 @@
+id: D-F7W289RMJ2WQ
+question: Q-AWH14X3Q2AWP
+statement: Ask Git about the whole working tree, the status, the index and the diff between commits alike, and keep a path Git names as the corpus's when its first names are directories of the tree, read following no link (Snapshot.stat), that are the corpus's directory, as the file system says (os.SameFile), before anything there is looked at; which nested repository holds a path is decided the same way. No pathspec is given but the corpus's own path, once, when Git warns that it could not read part of the tree. Whether the key the session keeps for a corpus still leads to its directory is the session's to check, before it observes anything there; a corpus that is not a directory of the tree fails the observation; two snapshots are compared only when their tops are one directory, and otherwise the whole tree is reported.
+rationale: The check that the key still leads to its directory lived in Since alone, so the record taken at a turn's start, and the corpus loaded to check changes, went through a key that led to another directory. Checking it where the state is read covers every use of the key; the observation needs it no more.
+force: precedent
+scope:
+  include:
+  - internal/worktree/worktree.go
+  - internal/gitcmd/gitcmd.go
+context: 'A review of c449baa on PR #21 found that the record taken at a turn''s start did not check the key. The same key was used to load the corpus the changes were checked against.'
+claims:
+- id: C1
+  text: A review of c449baa reports that the record at a turn's start (Restart, Meet, Take) does not check that the key leads to its directory.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of c449baa (PR #21, "包括的再レビュー") pasted into Claude Code session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+reconsiderWhen:
+- text: Git comes to match pathspecs by the file system's identity of names, or to take them without rewriting.
+- text: Observation of a large monorepo becomes too slow for a hook.
+supersedes:
+- D-1ZH5352580HB
+recorded:
+  at: '2026-12-07T11:45:49Z'
+  by: agent:claude-code
+  session: deb00e90-11ae-48a8-a9e8-42ececc8e901
+  baseCommit: 3a6653c7a42fd82e9322815f6eaa5b2b5feb4cdb
