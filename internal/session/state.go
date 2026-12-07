@@ -366,6 +366,15 @@ func (w *Work) Unobserved() map[string]string {
 	return out
 }
 
+// Failing reports whether the tree at root cannot be observed now: the last
+// attempt failed, or its key no longer leads to its directory. Telling it
+// does not take it out of what Unobserved returns, unlike a gap alone,
+// which an end of a turn that told it settles.
+func (w *Work) Failing(root string) bool {
+	tree := w.Trees[root]
+	return tree != nil && (tree.Failed != "" || tree.lost)
+}
+
 // Roots returns the roots of the trees, sorted.
 func (w *Work) Roots() []string {
 	roots := make([]string, 0, len(w.Trees))

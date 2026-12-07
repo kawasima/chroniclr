@@ -936,7 +936,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 			}
 			return nil
 		})
-		fillNotice(t)
+		fillNotice(t, root)
 		stop(t, root)
 		session.Update(sessionID(t), false, func(s *session.State) error {
 			if s.Work.Unobserved()[s.Root(root)] == "" {
@@ -947,13 +947,18 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 	})
 }
 
-// fillNotice gives the session trees elsewhere that could not be observed,
-// which the end of a turn tells first and whose lines fill its notice.
-func fillNotice(t *testing.T) {
+// fillNotice gives the session trees beside root with only a gap, named
+// before it, which the end of a turn tells first and whose lines fill half
+// of its notice, so that root's gap is not told.
+func fillNotice(t *testing.T, root string) {
 	t.Helper()
 	session.Update(sessionID(t), false, func(s *session.State) error {
-		for i := range HookBudget / 64 {
-			s.Work.Trees[fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i)] = &session.Tree{Met: true, Gap: "a gap"}
+		for i := range HookBudget / 32 {
+			dir := filepath.Join(filepath.Dir(s.Root(root)), fmt.Sprintf("000-a-repository-with-a-rather-long-name-%03d", i))
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.Work.Trees[dir] = &session.Tree{Met: true, Gap: "a gap"}
 		}
 		return nil
 	})

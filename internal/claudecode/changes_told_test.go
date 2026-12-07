@@ -281,29 +281,45 @@ func TestWhatIsToldOnceGoesBeforeWhatComesBack(t *testing.T) {
 // are settled, so it takes at most half of what is left of the notice,
 // however long the reasons or many the trees: the rest is room for the
 // decisions, whose telling in full settles the trees (a check without that
-// room settles nothing: TestACheckWithoutRoomRecordsNothing).
+// room settles nothing: TestACheckWithoutRoomRecordsNothing). Review of PR
+// #22, fifth round: when not one name fits, how many trees went unobserved
+// is still told, and none is reached, so none is settled. A tree with only
+// a gap goes before one that cannot be observed now, which telling does not
+// take out of the list.
 func TestTheUnobservedTreesLeaveRoomForTheDecisions(t *testing.T) {
 	t.Parallel()
+	limit := newNotice().limit
 	// A line that fits the notice, and more names than fit half of it.
-	long := strings.Repeat("x", newNotice().limit*3/4)
-	for name, gaps := range map[string]map[string]string{
-		"one long reason": {"/r/a": long},
-		"many trees":      manyTrees(HookBudget / 8),
+	long := strings.Repeat("x", limit*3/4)
+	for name, c := range map[string]struct {
+		gaps, failed map[string]string
+		reached      int // how many trees, -1 for some
+		told         string
+	}{
+		"one long reason":            {gaps: map[string]string{"/r/a": long}, reached: 1, told: "/r/a"},
+		"many trees":                 {gaps: manyTrees(HookBudget / 8), reached: -1, told: "/r/000"},
+		"a name that does not fit":   {gaps: map[string]string{"/" + long: "gone"}, reached: 0, told: "in 1 working tree(s), whose names did not fit"},
+		"a gap before trees failing": {failed: manyTrees(HookBudget / 8), gaps: map[string]string{"/z/recovered": "a gap"}, reached: -1, told: "/z/recovered"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := &session.Work{Trees: map[string]*session.Tree{}}
-			for root, why := range gaps {
+			for root, why := range c.gaps {
 				w.Trees[root] = &session.Tree{Met: true, Gap: why}
+			}
+			for root, why := range c.failed {
+				w.Trees[root] = &session.Tree{Met: true, Failed: why}
 			}
 			n := newNotice()
 			_, reached := unobserved(n, w)
-			if n.b.Len() > n.limit/2 || len(reached) == 0 {
-				t.Fatalf("took %d of %d, reached %d of %d", n.b.Len(), n.limit, len(reached), len(gaps))
+			if n.b.Len() > limit/2 || !strings.Contains(n.String(), c.told) {
+				t.Fatalf("took %d of %d:\n%.300s", n.b.Len(), limit, n.String())
+			}
+			if c.reached >= 0 && len(reached) != c.reached || c.reached < 0 && len(reached) == 0 {
+				t.Fatalf("reached %v", reached)
 			}
 		})
 	}
 }
-
 func manyTrees(k int) map[string]string {
 	out := map[string]string{}
 	for i := range k {

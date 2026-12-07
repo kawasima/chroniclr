@@ -949,27 +949,55 @@ const UnobservedHeading = "Chroniclr could not observe all the work in these wor
 // The list comes back at every check until the trees are settled, which
 // takes their decisions told in full, so it takes at most half of what is
 // left of n: a reason of any length, or many trees, then never leaves the
-// decisions without room, and the trees it does not show are named.
+// decisions without room, and the trees it does not show are named. Of a
+// list cut short, the trees with only a gap go first: an end of a turn that
+// told one settles it and it leaves the list, while a tree that cannot be
+// observed now stays however often it is told, and before them would keep
+// them from being told for as long as it fails. When not one tree fits,
+// how many there are is told, and none is reached.
 func unobserved(n *notice, w *session.Work) (string, map[string]bool) {
 	why := w.Unobserved()
-	var roots, lines, names []string
+	var roots []string
 	for _, root := range w.Roots() {
 		if why[root] != "" {
 			roots = append(roots, root)
-			lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), plain.OneLine(why[root])))
-			names = append(names, render.PathWord(root))
 		}
 	}
-	half := &notice{limit: (n.limit - n.b.Len()) / 2}
-	_, k := half.list(UnobservedHeading, lines, names, "", "")
+	slices.SortStableFunc(roots, func(a, b string) int {
+		return b2i(w.Failing(a)) - b2i(w.Failing(b))
+	})
+	var lines, names []string
+	for _, root := range roots {
+		lines = append(lines, fmt.Sprintf("- %s: %s", render.PathWord(root), plain.OneLine(why[root])))
+		names = append(names, render.PathWord(root))
+	}
 	reached := map[string]bool{}
-	if k == 0 || !n.add(half.String()) {
+	half := &notice{limit: (n.limit - n.b.Len()) / 2}
+	if _, k := half.list(UnobservedHeading, lines, names, "", ""); k > 0 && n.add(half.String()) {
+		for _, root := range roots[:k] {
+			reached[root] = true
+		}
+		return strings.TrimSpace(half.String()), reached
+	}
+	if len(roots) == 0 {
 		return "", reached
 	}
-	for _, root := range roots[:k] {
-		reached[root] = true
+	short := fmt.Sprintf(UnobservedUnnamed, len(roots))
+	if !n.add(short) {
+		return "", reached
 	}
-	return strings.TrimSpace(half.String()), reached
+	return short, reached
+}
+
+// UnobservedUnnamed says how many working trees went unobserved when not
+// one of their names fits.
+const UnobservedUnnamed = "Chroniclr could not observe all the work in %d working tree(s), whose names did not fit in this notice, so files changed there other than with the edit tools are not all checked against their decisions; tell the person you work for."
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // appendProblems tells the agent about errors in a corpus it has not been
