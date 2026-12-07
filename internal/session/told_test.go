@@ -72,6 +72,25 @@ func TestWhatWasToldConcernsOneChangeOfOneFile(t *testing.T) {
 	}
 }
 
+// Review of PR #22, third round: deliveries are numbered in the order they
+// happen, across trees, and not by the changes they were about: a decision
+// told late of an old change was told after one told early of a new
+// change. Telling nothing numbers nothing.
+func TestDeliveriesAreNumberedInTheOrderTheyHappen(t *testing.T) {
+	w := &Work{Trees: map[string]*Tree{
+		"a": {Seq: 1000, Changed: map[string]uint64{"x": 1000}},
+		"b": {Seq: 2, Changed: map[string]uint64{"old": 1, "new": 2}},
+	}}
+	w.TellOf("b", "", "D-new", "h", []string{"new"})
+	w.TellOf("a", "", "D-a", "h", []string{"x"})
+	w.TellOf("b", "", "D-old", "h", []string{"old"})
+	w.TellOf("b", "", "D-none", "h", nil)
+	got := []uint64{w.LastTold("b", "", "D-new", "h"), w.LastTold("a", "", "D-a", "h"), w.LastTold("b", "", "D-old", "h")}
+	if !(0 < got[0] && got[0] < got[1] && got[1] < got[2]) || w.Delivered != got[2] || w.LastTold("b", "", "D-none", "h") != 0 {
+		t.Fatalf("delivery numbers %v, last %d", got, w.Delivered)
+	}
+}
+
 // A second change of a file is a change of its own: the observation that
 // finds it gives the file a higher number, and one that finds nothing
 // leaves every number as it was.
@@ -103,18 +122,19 @@ func TestAStateOfTheFormerFormIsStartedOverAndTold(t *testing.T) {
 	}{
 		"changes without numbers": {`{"met":true,"changed":{"x":true}}`, true},
 		"told without changes":    {`{"met":true,"told":{"":{"D-1":["h"]}}}`, true},
-		"the current form":        {`{"met":true,"seq":1,"changed":{"x":1},"told":{"":{"D-1":[{"hash":"h","changes":{"x":1}}]}}}`, false},
+		"the current form":        {`{"met":true,"seq":1,"changed":{"x":1},"told":{"":{"D-1":[{"hash":"h","changes":{"x":1},"at":7}]}}}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := stateDir(t)
 			os.WriteFile(filepath.Join(dir, "s1.json"), []byte(`{"context":{"decisions":{}},"work":{"trees":{"/r":`+c.tree+`}}}`), 0o644)
 			var told bool
+			var at uint64
 			err := Update("s1", false, func(s *State) error {
-				told = s.Work.ToldOf("/r", "", "D-1", "h", "x")
+				told, at = s.Work.ToldOf("/r", "", "D-1", "h", "x"), s.Work.LastTold("/r", "", "D-1", "h")
 				return nil
 			})
-			if errors.Is(err, ErrLost) != c.lost || told == c.lost {
-				t.Fatalf("err %v, the change told read back: %v", err, told)
+			if errors.Is(err, ErrLost) != c.lost || told == c.lost || (at == 7) == c.lost {
+				t.Fatalf("err %v, read back: told %v at %d", err, told, at)
 			}
 		})
 	}

@@ -1,8 +1,11 @@
 package claudecode
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
-	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -94,7 +97,7 @@ func TestACheckTellsADecisionAgainForEachChangeItCovers(t *testing.T) {
 				aud := audience{told: who, ctx: &s.Context, read: read, heading: "Heading", howToRead: "and check."}
 				check := func() map[string]string {
 					n := &notice{limit: HookBudget}
-					h.checkChanges(s, n, map[string]bool{root: true}, aud)
+					h.checkChanges(s, n, map[string]bool{root: true}, aud, nil)
 					return listed(n.String())
 				}
 				first := check()
@@ -116,71 +119,160 @@ func TestACheckTellsADecisionAgainForEachChangeItCovers(t *testing.T) {
 	}
 }
 
-// Review of PR #22, second round: a decision never told comes before one
-// told for an earlier change, whatever their force and IDs, so a list cut
-// short goes on to what it left out even while the file keeps changing:
-// each check delivers at least its first line, and what it delivered then
-// waits behind everything else (unreadChange.before).
-func TestADecisionNeverToldGoesBeforeOneToldAgain(t *testing.T) {
+// Reviews of PR #22, second and third rounds: while changes go on, every
+// decision covering them reaches the agent within as many checks as there
+// are such decisions, with room for one in each check. The order is by when
+// a decision was last told, never by the changes it was told for: not by a
+// file's change number, which the third case would let a decision with a
+// new file at every check keep first, nor across trees, whose numbers are
+// apart. At the end of a turn a tree told in full is settled, and when its
+// decisions were told stays: settling it does not put them first again.
+// The room is the least in which a check delivers a decision of any one
+// tree, so that whichever decision comes first fits.
+func TestEveryDecisionIsToldWhileChangesGoOn(t *testing.T) {
 	t.Parallel()
-	root := fixture(t)
-	ids := binding(t, root, 3)
-	e, err := query.Explain(corpus.Load(root), ids[0])
-	if err != nil {
-		t.Fatal(err)
+	const hot, node = "src/hot/A.java", "src/ast/Node.java"
+	change := func(tree *session.Tree, rel string) {
+		if tree.Changed == nil { // settled
+			tree.Changed = map[string]uint64{}
+		}
+		tree.Seq++
+		tree.Changed[rel] = tree.Seq
 	}
-	const hot = "src/hot/A.java"
-	h := &handler{input: &Input{Cwd: root}}
-	for _, who := range []string{"", session.EndOfTurn} {
-		t.Run(who, func(t *testing.T) {
-			tree := &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{hot: 1}}
-			s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{root: tree}}}
-			s.Context.Decisions = map[string]session.Seen{}
-			s.Work.TellOf(root, who, ids[0], e.ContentHash(), []string{hot})
-			tree.Seq++
-			tree.Changed[hot] = tree.Seq
-			aud := audience{told: who, ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}
-			n := &notice{limit: HookBudget}
-			h.checkChanges(s, n, map[string]bool{root: true}, aud)
-			var got []string
-			for _, m := range listedLine.FindAllStringSubmatch(n.String(), -1) {
-				got = append(got, m[1])
-			}
-			if !slices.Equal(got, []string{ids[1], ids[2], ids[0]}) {
-				t.Fatalf("listed %v, want the decisions never told first", got)
-			}
-		})
+	type world struct {
+		s       *session.State
+		roots   []string
+		between func(check int)
+	}
+	oneFile := fixture(t)
+	eight := binding(t, oneFile, render.MaxRequired)
+	newFiles := fixture(t)
+	binding(t, newFiles, 1)
+	far, near := fixture(t), fixture(t)
+	binding(t, near, 1)
+	// Outside every corpus, each list is headed by its corpus however many
+	// there are, so the room a tree needs alone is the room it needs with
+	// the others.
+	outside := canonicalTemp(t)
+	for name, c := range map[string]struct {
+		build func() world
+		want  int // decisions to tell
+	}{
+		"one file changing before every check": {func() world {
+			tree := &session.Tree{Met: true, Changed: map[string]uint64{}}
+			return world{&session.State{Work: session.Work{Trees: map[string]*session.Tree{oneFile: tree}}}, []string{oneFile},
+				func(int) { change(tree, hot) }}
+		}, len(eight)},
+		"a new file under one decision before every check": {func() world {
+			tree := &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{node: 1}}
+			return world{&session.State{Work: session.Work{Trees: map[string]*session.Tree{newFiles: tree}}}, []string{newFiles},
+				func(i int) { change(tree, fmt.Sprintf("src/hot/F%d.java", i)) }}
+		}, 2},
+		"two trees whose changes are numbered far apart": {func() world {
+			a := &session.Tree{Met: true, Seq: 1000, Changed: map[string]uint64{node: 1000}}
+			b := &session.Tree{Met: true, Changed: map[string]uint64{}}
+			return world{&session.State{Work: session.Work{Trees: map[string]*session.Tree{far: a, near: b}}}, []string{far, near},
+				func(int) { change(a, node); change(b, hot) }}
+		}, 2},
+	} {
+		for _, who := range []string{"", session.EndOfTurn} {
+			t.Run(name+"/"+who, func(t *testing.T) {
+				check := func(w world, limit int) {
+					w.s.Context.Decisions = map[string]session.Seen{}
+					observed := map[string]bool{}
+					for _, r := range w.roots {
+						observed[r] = true
+					}
+					h := &handler{input: &Input{Cwd: outside}}
+					aud := audience{told: who, ctx: &w.s.Context, read: w.s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}
+					// The end of a turn settles a tree told in full, as
+					// beforeStop does.
+					for _, r := range h.checkChanges(w.s, &notice{limit: limit}, observed, aud, nil) {
+						if who == session.EndOfTurn {
+							w.s.Work.Settle(r)
+						}
+					}
+				}
+				// The least room in which a check delivers a decision of any
+				// one tree: room for whichever decision comes first.
+				room := 0
+				for _, r := range c.build().roots {
+					room = max(room, sort.Search(HookBudget, func(limit int) bool {
+						w := c.build()
+						w.between(0)
+						for other := range w.s.Work.Trees {
+							if other != r {
+								delete(w.s.Work.Trees, other)
+							}
+						}
+						w.roots = []string{r}
+						check(w, limit)
+						return w.s.Work.Delivered > 0
+					}))
+				}
+				w := c.build()
+				for i := range c.want {
+					w.between(i)
+					check(w, room)
+				}
+				told := 0
+				for _, r := range w.roots {
+					for _, versions := range w.s.Work.Trees[r].Told[who] {
+						if len(versions) > 0 && versions[0].At > 0 {
+							told++
+						}
+					}
+				}
+				if told != c.want {
+					t.Fatalf("told %d of %d decisions in %d checks with room for %d bytes: %v", told, c.want, c.want, room, w.s.Work.Delivered)
+				}
+			})
+		}
 	}
 }
 
-// Review of PR #22, second round: a corpus whose list starts with what
-// waited longer goes first, so that a corpus whose decisions come back
-// with each change does not take the room of another's never told.
-func TestACorpusNeverToldGoesBeforeOneToldAgain(t *testing.T) {
+// A check with no room for any decision records none as told and numbers
+// no delivery: what did not reach the agent is told later, from where it
+// was.
+func TestACheckWithoutRoomRecordsNothing(t *testing.T) {
 	t.Parallel()
-	busy, quiet := fixture(t), fixture(t)
-	if quiet < busy {
-		busy, quiet = quiet, busy // busy comes first by path
-	}
-	binding(t, busy, 1)
-	const hot, node = "src/hot/A.java", "src/ast/Node.java"
-	tree := &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{hot: 1}}
-	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{busy: tree}}}
+	root := fixture(t)
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+		root: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+	}}}
 	s.Context.Decisions = map[string]session.Seen{}
-	h := &handler{input: &Input{Cwd: busy}}
-	aud := audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}
-	check := func() string {
-		n := &notice{limit: HookBudget}
-		h.checkChanges(s, n, map[string]bool{busy: true, quiet: true}, aud)
-		return n.String()
+	h := &handler{input: &Input{Cwd: root}}
+	done := h.checkChanges(s, &notice{limit: 10}, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}, nil)
+	if s.Work.Delivered != 0 || len(s.Work.Trees[root].Told) != 0 || len(done) != 0 {
+		t.Fatalf("delivered %d, told %v, settled %v", s.Work.Delivered, s.Work.Trees[root].Told, done)
 	}
-	check()
-	s.Work.Trees[quiet] = &session.Tree{Met: true, Seq: 1, Changed: map[string]uint64{node: 1}}
-	tree.Seq++
-	tree.Changed[hot] = tree.Seq
-	out := check()
-	q, b := strings.Index(out, render.PathWord(quiet)+")"), strings.Index(out, render.PathWord(busy)+")")
-	if q < 0 || b < 0 || q > b {
-		t.Fatalf("the corpus never told is not first:\n%s", out)
+}
+
+// What is told once, the record files that could not be read and news the
+// caller adds, goes before the decisions, which come back with every
+// change: after them it could be left out at every check while changes go
+// on, the record files of a corpus listed after another's decisions
+// included.
+func TestWhatIsToldOnceGoesBeforeWhatComesBack(t *testing.T) {
+	t.Parallel()
+	busy, broken := fixture(t), fixture(t)
+	binding(t, busy, render.MaxRequired)
+	os.WriteFile(filepath.Join(broken, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
+	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+		busy:   {Met: true, Seq: 1, Changed: map[string]uint64{"src/hot/A.java": 1}},
+		broken: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+	}}}
+	s.Context.Decisions = map[string]session.Seen{}
+	n := &notice{limit: HookBudget}
+	h := &handler{input: &Input{Cwd: canonicalTemp(t)}}
+	h.checkChanges(s, n, map[string]bool{busy: true, broken: true},
+		audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."},
+		func() { n.add("News.") })
+	got := n.String()
+	decisions := strings.Index(got, "Heading")
+	for _, once := range []string{"could not read 1 decision or withdrawal file", "News."} {
+		if i := strings.Index(got, once); i < 0 || decisions < 0 || i > decisions {
+			t.Fatalf("%q is not before the decisions:\n%s", once, got)
+		}
 	}
 }

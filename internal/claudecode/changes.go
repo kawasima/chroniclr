@@ -35,18 +35,22 @@ type unreadChange struct {
 	// required is whether an edit of one of the files would require its
 	// reading (requiredReading).
 	required bool
-	// last is the number of the oldest change among the files that the
-	// agent was last told of for this decision, 0 when one of them was
-	// never told (session.Work.ToldAt). What waited longest comes first.
+	// last is the number of the last delivery that told the agent of this
+	// decision, 0 if none did (session.Work.LastTold).
 	last uint64
 }
 
-// before orders what a check lists: what waited longest since the agent
-// was last told of it first, then the reading an edit would require, then
-// strongest force first, then by ID. A list cut short goes on from there
-// at the next check; ordering by force alone let decisions told again for
-// each new change take the room of those never told, as long as changes
-// went on.
+// before orders what a check lists: the decision told longest ago first,
+// one never told before any, then, among those told at once or never, the
+// reading an edit would require, strongest force and ID. A list cut short
+// goes on from there at the next check. The order is by when a decision
+// was told, a number of the session's deliveries, never by the changes it
+// was told for: a change's number names the change within its tree, and a
+// decision told late of an old change, or of a new file, was still told.
+// Each check delivers at least the first decision it lists, which is the
+// one told longest ago of all corpora (checkChanges), so while the
+// decisions covering the changes stay the same, each reaches the agent
+// within as many checks as there are of them.
 func (u unreadChange) before(v unreadChange) bool {
 	switch {
 	case u.last != v.last:
@@ -79,12 +83,14 @@ const maxFilesNamed = 3
 // unreadChanges returns the binding decisions of the corpus at root that
 // cover the files rels (relative to the corpus root) and are not read,
 // each with the files whose latest change told does not report, in the
-// order of before. told gives the change of a file the agent was last told
-// of for a decision, and whether it is the latest. A decision required for
+// order of before: told reports whether the agent was told that a file's
+// latest change falls under a decision, which decides what is listed, and
+// last when it was last told of the decision, which decides only the
+// order. A decision required for
 // one file and beyond the required ones for another is one entry with both
 // files: what is asked after a change is the same of both, and what reached
 // the agent is recorded per file. Files under .chroniclr/ are not code.
-func (h *handler) unreadChanges(s *session.State, root string, rels []string, read func(id, hash string) bool, told func(rel, id, hash string) (uint64, bool)) corpusChanges {
+func (h *handler) unreadChanges(s *session.State, root string, rels []string, read func(id, hash string) bool, told func(rel, id, hash string) bool, last func(id, hash string) uint64) corpusChanges {
 	g := corpusChanges{root: root, inv: h.invocationFor(root), complete: true}
 	c := h.corpus(root)
 	s.Loaded(c)
@@ -104,16 +110,14 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 			if read(d.Decision.ID, d.hash) {
 				return
 			}
-			last, latest := told(rel, d.Decision.ID, d.hash)
-			if latest {
+			if told(rel, d.Decision.ID, d.hash) {
 				return
 			}
 			u := byID[d.Decision.ID]
 			if u == nil {
-				u = &unreadChange{pendingDecision: d, last: last}
+				u = &unreadChange{pendingDecision: d, last: last(d.Decision.ID, d.hash)}
 				byID[d.Decision.ID] = u
 			}
-			u.last = min(u.last, last)
 			u.files = append(u.files, t.display())
 			u.rels = append(u.rels, rel)
 			u.required = u.required || req
@@ -157,9 +161,14 @@ type audience struct {
 // tells it. Shell commands and the end of a turn both check this way; they
 // differ only in a.
 //
+// What is told once, the record files that could not be read and news, a
+// function that adds the caller's own, goes before the decisions: they can
+// come back with every change and take the room of what follows them,
+// whereas what is told once leaves room for them once told.
+//
 // It returns the roots whose changes it checked to the end: observed,
 // resolved completely and everything found told.
-func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]bool, a audience) (done []string) {
+func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]bool, a audience, news func()) (done []string) {
 	w := &s.Work
 	var groups []corpusChanges
 	for _, root := range w.Roots() {
@@ -171,23 +180,30 @@ func (h *handler) checkChanges(s *session.State, n *notice, observed map[string]
 			continue
 		}
 		read := func(id, hash string) bool { return a.read(root, id, hash) }
-		told := func(rel, id, hash string) (uint64, bool) { return w.ToldAt(root, a.told, id, hash, rel) }
-		groups = append(groups, h.unreadChanges(s, root, rels, read, told))
+		told := func(rel, id, hash string) bool { return w.ToldOf(root, a.told, id, hash, rel) }
+		last := func(id, hash string) uint64 { return w.LastTold(root, a.told, id, hash) }
+		groups = append(groups, h.unreadChanges(s, root, rels, read, told, last))
 	}
-	// A corpus whose list starts with what waited longest goes first, so
-	// that one whose decisions come back with each change does not keep
-	// another's from being told.
+	// The corpus whose list starts with the decision told longest ago goes
+	// first, so that the first decision of the notice is that of all
+	// corpora: a corpus whose decisions come back with each change does not
+	// keep another's from being told.
 	sort.SliceStable(groups, func(i, j int) bool {
 		gi, gj := groups[i].unread, groups[j].unread
 		return len(gi) > 0 && (len(gj) == 0 || gi[0].before(gj[0]))
 	})
 	several := len(groups) > 1
 	for _, g := range groups {
+		tellUnreadable(n, a.ctx, g.root, a.ctx.Unshown(g.root, g.unreadable), g.inv, several)
+	}
+	if news != nil {
+		news()
+	}
+	for _, g := range groups {
 		told := tellChanges(n, a.ctx, a.heading, a.howToRead, g, several)
 		for _, u := range g.unread[:told] {
 			w.TellOf(g.root, a.told, u.Decision.ID, u.hash, u.rels)
 		}
-		tellUnreadable(n, a.ctx, g.root, a.ctx.Unshown(g.root, g.unreadable), g.inv, several)
 		// A record file that cannot be read leaves the check incomplete.
 		if observed[g.root] && g.complete && told == len(g.unread) {
 			done = append(done, g.root)

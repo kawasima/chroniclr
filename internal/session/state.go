@@ -113,6 +113,11 @@ type Turn struct {
 type Work struct {
 	// Trees holds, per corpus root, the working trees met in the session.
 	Trees map[string]*Tree `json:"trees,omitempty"`
+	// Delivered numbers the deliveries of the session (Told.At), whatever
+	// the tree, the agent or the decision: it orders what was told, and
+	// only that. A tree's Seq names changes of that tree and orders nothing
+	// across trees, nor when a change was told.
+	Delivered uint64 `json:"delivered,omitempty"`
 }
 
 // Tree is what was observed of one working tree and what agents received
@@ -217,9 +222,23 @@ func (w *Work) Restart() {
 // Settle drops the changes of the tree at root, which the end of a turn
 // checked to the end, and what agents read and were told while they were
 // made: from now on only what is read and told afterwards counts for it.
+// When each decision was last told stays.
 func (w *Work) Settle(root string) {
 	if tree := w.Trees[root]; tree != nil {
-		tree.Changed, tree.Ended, tree.Told, tree.Gap = nil, nil, nil, ""
+		tree.Changed, tree.Ended, tree.Gap = nil, nil, ""
+		// The changes told are settled, but not when each decision was
+		// told (Told.At): it orders what comes first after the tree is
+		// settled too, or a tree settled at each end of a turn would put its
+		// decisions before those of a tree never told.
+		for _, ids := range tree.Told {
+			for id, versions := range ids {
+				kept := make([]Told, len(versions))
+				for i, t := range versions {
+					kept[i] = Told{Hash: t.Hash, At: t.At}
+				}
+				ids[id] = kept
+			}
+		}
 	}
 }
 
@@ -373,10 +392,13 @@ func (w *Work) Changed(root string) []string {
 
 // Told is what an agent was told of one version of a decision: the changes,
 // each a file with the number of its change (Tree.Changed), that it was
-// told the decision covers.
+// told the decision covers, which decides whether a change still has to be
+// told; and the number of the last delivery that told it (Work.Delivered),
+// which decides what is told first when not all fits.
 type Told struct {
 	Hash    string            `json:"hash"`
 	Changes map[string]uint64 `json:"changes"`
+	At      uint64            `json:"at,omitempty"`
 }
 
 // TellOf records that agent was told that the latest changes of the files
@@ -399,12 +421,17 @@ func (w *Work) TellOf(root, agent, id, hash string, rels []string) {
 	if i >= 0 {
 		t = versions[i]
 		versions = slices.Delete(slices.Clone(versions), i, i+1)
+		if t.Changes == nil { // settled
+			t.Changes = map[string]uint64{}
+		}
 	}
 	for _, rel := range rels {
 		if seq, ok := tree.Changed[rel]; ok {
 			t.Changes[rel] = seq
 		}
 	}
+	w.Delivered++
+	t.At = w.Delivered
 	versions = append(versions, t)
 	if len(versions) > maxHashes {
 		versions = versions[len(versions)-maxHashes:]
@@ -412,30 +439,40 @@ func (w *Work) TellOf(root, agent, id, hash string, rels []string) {
 	tree.Told[agent][id] = versions
 }
 
-// ToldAt returns the number of the change of the file rel of the tree at
-// root that agent was last told falls under the decision with this hash, 0
-// if none, and whether that is the file's latest change. Being told of
-// another file's change counts for none of rel's: what was told concerned
-// that change.
-func (w *Work) ToldAt(root, agent, id, hash, rel string) (at uint64, latest bool) {
+// ToldOf reports whether agent was told that the latest change of the file
+// rel of the tree at root falls under the decision with this hash. Being
+// told of another file's change, or of an earlier change of rel, does not
+// count: what was told concerned that change.
+func (w *Work) ToldOf(root, agent, id, hash, rel string) bool {
 	tree := w.Trees[root]
 	if tree == nil {
-		return 0, false
+		return false
+	}
+	seq, ok := tree.Changed[rel]
+	if !ok {
+		return false
 	}
 	for _, t := range tree.Told[agent][id] {
 		if t.Hash == hash {
-			at = t.Changes[rel]
+			told, ok := t.Changes[rel]
+			return ok && told == seq
 		}
 	}
-	seq, ok := tree.Changed[rel]
-	return at, ok && at != 0 && at == seq
+	return false
 }
 
-// ToldOf reports whether agent was told that the latest change of the file
-// rel of the tree at root falls under the decision with this hash.
-func (w *Work) ToldOf(root, agent, id, hash, rel string) bool {
-	_, latest := w.ToldAt(root, agent, id, hash, rel)
-	return latest
+// LastTold returns the number of the last delivery (Work.Delivered) that
+// told agent of the decision with this hash for changes of the tree at
+// root, or 0 if none did. Numbers of different trees compare.
+func (w *Work) LastTold(root, agent, id, hash string) uint64 {
+	if tree := w.Trees[root]; tree != nil {
+		for _, t := range tree.Told[agent][id] {
+			if t.Hash == hash {
+				return t.At
+			}
+		}
+	}
+	return 0
 }
 
 // forget drops what agent was told in every tree. The end of a turn tells

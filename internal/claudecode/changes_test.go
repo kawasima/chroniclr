@@ -562,7 +562,7 @@ func TestACheckAfterAChangeTellsRecordFilesThatCannotBeRead(t *testing.T) {
 	s.Context.Decisions = map[string]session.Seen{}
 	n := &notice{limit: HookBudget}
 	h := &handler{input: &Input{Cwd: root}}
-	h.checkChanges(s, n, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."})
+	h.checkChanges(s, n, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}, nil)
 	for _, want := range []string{"- " + preferredID, "could not read 1 decision or withdrawal file"} {
 		if !strings.Contains(n.String(), want) {
 			t.Fatalf("missing %q:\n%s", want, n.String())
@@ -733,7 +733,7 @@ func TestDecisionsCoveringChangesInAnotherCorpusAreToldWithIt(t *testing.T) {
 	h := &handler{input: &Input{Cwd: here}}
 	check := func() string {
 		n := &notice{limit: HookBudget}
-		h.checkChanges(s, n, map[string]bool{there: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: ShellChangeHeading, howToRead: "and check."})
+		h.checkChanges(s, n, map[string]bool{there: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: ShellChangeHeading, howToRead: "and check."}, nil)
 		return n.String()
 	}
 	if out := check(); !strings.Contains(out, ShellChangeHeading+" (decisions recorded in "+render.PathWord(there)+")") || !strings.Contains(out, "- "+preferredID) ||
@@ -780,7 +780,7 @@ func TestACheckSettlesOnlyWhatReachedTheAgent(t *testing.T) {
 	observed := map[string]bool{root: true}
 	check := func(limit int) (string, []string) {
 		n := &notice{limit: limit}
-		done := h.checkChanges(s, n, observed, a)
+		done := h.checkChanges(s, n, observed, a, nil)
 		return n.String(), done
 	}
 	// With little room, each check tells what fits of what has not reached

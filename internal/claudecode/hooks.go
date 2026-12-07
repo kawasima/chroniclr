@@ -589,13 +589,24 @@ func (h *handler) beforeStop(s *session.State) *output {
 			}
 		}
 	}
+	// Where records of a corpus are written, if the question is asked.
+	hints := func() {
+		if !s.Turn.Edited {
+			return
+		}
+		for _, root := range s.Turn.Roots {
+			if inv := h.invocationFor(root); inv.Rooted() {
+				n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
+			}
+		}
+	}
 	for _, root := range h.checkChanges(s, n, observed, audience{
 		told:      session.EndOfTurn,
 		ctx:       &s.Context,
 		read:      s.ExplainedByAnyone,
 		heading:   StopChangeHeading,
 		howToRead: "and check that the changes agree with it; fix what does not, or depart from the decision as it says. If a change was not made in this turn, say so.",
-	}) {
+	}, hints) {
 		// Settling drops a gap in what was observed, which must have been
 		// told first.
 		if _, gap := s.Work.Unobserved()[root]; !gap || reached[root] {
@@ -608,11 +619,6 @@ func (h *handler) beforeStop(s *session.State) *output {
 		return told("Stop", nil, n, person)
 	}
 	s.Turn.Prompted = true
-	for _, root := range s.Turn.Roots {
-		if inv := h.invocationFor(root); inv.Rooted() {
-			n.add(fmt.Sprintf("Records about code in %s belong to its corpus: run the commands as `%s ...`.", render.PathWord(root), inv.Cmd()))
-		}
-	}
 	reason := n.String()
 	if reason != "" {
 		reason += "\n"
@@ -905,27 +911,30 @@ func (h *handler) afterBash(succeeded bool) *output {
 		observed := s.Work.ObserveAll()
 		n := newNotice()
 		person, _ := unobserved(n, &s.Work)
+		// The files the command names are told as when read.
+		named := func() {
+			hinted := map[string]bool{}
+			for _, p := range keyed(s, slices.Concat(places...)) {
+				target := h.target(p)
+				if len(target.rels) == 0 || target.inCorpusDir() {
+					continue
+				}
+				hint := ""
+				if !hinted[p.Root] {
+					hint = explainHint(target.inv)
+				}
+				if meetFile(n, s, c, target, hint) {
+					hinted[p.Root] = true
+				}
+			}
+		}
 		h.checkChanges(s, n, observed, audience{
 			told:      agent,
 			ctx:       c,
 			read:      func(_, id, hash string) bool { return c.Explained(id, hash) },
 			heading:   ShellChangeHeading,
 			howToRead: "and check that the change agrees with it. If you made the change and it does not agree, fix it or depart from the decision as it says; if you did not make it, say so rather than change it.",
-		})
-		hinted := map[string]bool{}
-		for _, p := range keyed(s, slices.Concat(places...)) {
-			target := h.target(p)
-			if len(target.rels) == 0 || target.inCorpusDir() {
-				continue
-			}
-			hint := ""
-			if !hinted[p.Root] {
-				hint = explainHint(target.inv)
-			}
-			if meetFile(n, s, c, target, hint) {
-				hinted[p.Root] = true
-			}
-		}
+		}, named)
 		return told(event, nil, n, person)
 	})
 }
