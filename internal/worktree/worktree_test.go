@@ -373,6 +373,21 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 				os.RemoveAll(at(top, "sub"))
 				put(t, at(top, "sub"), "a file\n")
 			}, []string{"sub", "sub/a", "sub/b"}},
+			// Review of PR #19: Git follows no link in the tree, so the
+			// files under a directory moved out and linked back are gone,
+			// though the operating system reaches them unchanged.
+			{"changed, then its directory moved out and linked back", steps(edit("sub/a", "x\n"), marked), func(t *testing.T, top string) {
+				if runtime.GOOS == "windows" {
+					t.Skip("links need a privilege on Windows")
+				}
+				out := filepath.Join(t.TempDir(), "sub")
+				if err := os.Rename(at(top, "sub"), out); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(out, at(top, "sub")); err != nil {
+					t.Fatal(err)
+				}
+			}, []string{"sub", "sub/a", "sub/b"}},
 			{"the mark taken off", marked, git("update-index", strings.Replace(mark, "--", "--no-", 1), "sub/a"), nil},
 		} {
 			if mark == "" && c.name == "the mark taken off" {

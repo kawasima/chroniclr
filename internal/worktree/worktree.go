@@ -51,6 +51,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,6 +79,9 @@ type Snapshot struct {
 	// something other than HEAD does. It is not kept: it is only true of
 	// this HEAD.
 	differs map[string]bool
+	// dirs caches which paths, relative to Top, are directories of the
+	// tree (stat).
+	dirs map[string]bool
 }
 
 // File identifies what a file held when a snapshot was taken. Two Files
@@ -370,12 +374,12 @@ func (s *Snapshot) look(rel string, prev *Snapshot) error {
 	}
 	s.Dirty[rel] = f
 	delete(s.differs, rel)
-	dir := filepath.Join(s.Top, filepath.FromSlash(rel))
-	if fi, err := os.Lstat(dir); absent(err) || err == nil && !fi.IsDir() {
+	if fi, err := s.stat(rel); absent(err) || err == nil && !fi.IsDir() {
 		return nil
 	} else if err != nil {
 		return err
 	}
+	dir := filepath.Join(s.Top, filepath.FromSlash(rel))
 	_, err = os.Lstat(filepath.Join(dir, ".git"))
 	switch {
 	case err == nil:
@@ -405,6 +409,35 @@ func (s *Snapshot) look(rel string, prev *Snapshot) error {
 		}
 	}
 	return nil
+}
+
+// stat describes what is at rel in the tree, as os.Lstat does, except that
+// nothing is there under a path that is not a directory of the tree, a
+// symbolic link to a directory included: the operating system follows a
+// link on the way to a path, and Git does not, so a file reached through
+// one is not a file of the tree. Which paths are directories is found once
+// for a snapshot.
+func (s *Snapshot) stat(rel string) (fs.FileInfo, error) {
+	if dir := path.Dir(rel); dir != "." {
+		is, ok := s.dirs[dir]
+		if !ok {
+			fi, err := s.stat(dir)
+			switch {
+			case err == nil:
+				is = fi.IsDir()
+			case !absent(err):
+				return nil, err
+			}
+			if s.dirs == nil {
+				s.dirs = map[string]bool{}
+			}
+			s.dirs[dir] = is
+		}
+		if !is {
+			return nil, fs.ErrNotExist
+		}
+	}
+	return os.Lstat(filepath.Join(s.Top, filepath.FromSlash(rel)))
 }
 
 // absent reports whether err says that nothing is at a path: the path, or
@@ -438,7 +471,7 @@ func field(e string, n int) string {
 // look the same.
 func (s *Snapshot) file(rel string) (File, error) {
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
-	fi, err := os.Lstat(path)
+	fi, err := s.stat(rel)
 	if absent(err) {
 		return File{Sum: "absent"}, nil
 	}

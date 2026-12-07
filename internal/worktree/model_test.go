@@ -7,24 +7,37 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-// view is what a working tree holds, read from the file system alone: the
-// content of every file, and the directories that are repositories, by
-// their path relative to the top.
+// view is what a working tree holds, read from the file system alone as
+// Git reads a tree, following no symbolic link: the content of every file,
+// a link's being its target, with what the file system keeps of it, and
+// the directories that are repositories, by their path relative to the
+// top.
 type view struct {
 	files map[string]string
+	infos map[string]fs.FileInfo
 	repos map[string]bool
+}
+
+// touched reports whether rel, which holds the same at a and b, may have
+// been written to in between: as a file another, or one modified since.
+// Where a change time is kept, Since takes such a file as changed.
+func touched(rel string, a, b view) bool {
+	x, y := a.infos[rel], b.infos[rel]
+	return !os.SameFile(x, y) || !x.ModTime().Equal(y.ModTime()) || x.Mode() != y.Mode()
 }
 
 func viewOf(t *testing.T, top string) view {
 	t.Helper()
-	v := view{files: map[string]string{}, repos: map[string]bool{}}
+	v := view{files: map[string]string{}, infos: map[string]fs.FileInfo{}, repos: map[string]bool{}}
 	err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -40,12 +53,25 @@ func viewOf(t *testing.T, top string) view {
 			if _, err := os.Lstat(filepath.Join(path, ".git")); err == nil && rel != "." {
 				v.repos[rel] = true
 			}
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			v.files[rel] = "link " + target
 		default:
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
 			v.files[rel] = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		if !d.IsDir() {
+			fi, err := os.Lstat(path)
+			if err != nil {
+				return err
+			}
+			v.infos[rel] = fi
 		}
 		return nil
 	})
@@ -71,6 +97,16 @@ func changed(a, b view) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// under returns the innermost repository of v that holds rel, or "".
+func (v view) under(rel string) string {
+	for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+		if v.repos[d] {
+			return d
+		}
+	}
+	return ""
 }
 
 // covers reports whether got names rel or a directory of a repository
@@ -141,6 +177,22 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				try(top, "update-index", m, p)
 				return "update-index " + m + " " + p
 			}
+			outside := t.TempDir()
+			// A directory moved out of the tree and linked back, or a link
+			// put in place of a path: Git does not follow a link in the
+			// tree, so what is under it is not there.
+			link := func() string {
+				p := paths[r.IntN(len(paths))]
+				n++
+				target := filepath.Join(outside, strconv.Itoa(n))
+				if err := os.Rename(at(p), target); err != nil {
+					os.MkdirAll(target, 0o755)
+				}
+				os.RemoveAll(at(p))
+				os.MkdirAll(filepath.Dir(at(p)), 0o755)
+				os.Symlink(target, at(p))
+				return "link " + p + " to a directory outside"
+			}
 			ops := []func() string{
 				func() string { p := paths[r.IntN(len(paths))]; write(p); return "write " + p },
 				func() string { p := paths[r.IntN(len(paths))]; write(p); return "write " + p },
@@ -164,9 +216,13 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				func() string { try(top, "init", "-q", "r"); return "init r" },
 				func() string { os.RemoveAll(at("r/.git")); return "remove r/.git" },
 			}
+			if runtime.GOOS != "windows" { // links need a privilege there
+				ops = append(ops, link, link)
+			}
 			var did []string
+			// a is what the tree held at the last observation.
+			a := viewOf(t, top)
 			for range steps {
-				a := viewOf(t, top)
 				var step []string
 				for range 1 + r.IntN(3) {
 					step = append(step, ops[r.IntN(len(ops))]())
@@ -175,6 +231,12 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 				b := viewOf(t, top)
 				got, now, err := Since(top, before)
 				if err != nil {
+					// Git refuses some trees, such as one with a link where
+					// a submodule is; that fails the observation, and the
+					// next is compared with the last that succeeded.
+					if exec.Command("git", "-C", top, "status", "--porcelain").Run() != nil {
+						continue
+					}
 					t.Fatalf("after %q: %v", did, err)
 				}
 				want := changed(a, b)
@@ -184,16 +246,19 @@ func TestSinceSeesWhatTheFileSystemShows(t *testing.T) {
 					}
 				}
 				for _, rel := range got {
-					// A repository gone stands for its files. A file
-					// rewritten with what it held may be reported: where it
+					// A repository gone stands for its files, and the files
+					// of one that appeared or went may be reported, since
+					// they cannot be compared with themselves. A file
+					// written with what it held may be reported: where it
 					// is kept, a file is known by its change time.
 					dir, isDir := strings.CutSuffix(rel, "/")
 					_, there := b.files[rel]
-					if !slices.Contains(want, rel) && !(isDir && a.repos[dir] && !b.repos[dir]) && !(there && a.files[rel] == b.files[rel]) {
+					moved := there && a.under(rel) != b.under(rel)
+					if !slices.Contains(want, rel) && !(isDir && a.repos[dir] && !b.repos[dir]) && !moved && !(there && touched(rel, a, b)) {
 						t.Fatalf("after %q: %s is reported and did not change (got %v, want %v)", did, rel, got, want)
 					}
 				}
-				before = now
+				before, a = now, b
 			}
 		})
 	}
