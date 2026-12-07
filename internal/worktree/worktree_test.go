@@ -327,16 +327,6 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		{name: "rm --cached", compared: true, during: git("rm", "-q", "--cached", "sub/a")},
 		{name: "rm --cached, then changed", compared: true, during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
 		{name: "staged, then restored in the working tree", compared: true, during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
-		// Review of PR #19: Git takes a file the index marks as assumed
-		// unchanged or to be skipped to hold what the index does.
-		{name: "assumed unchanged, then changed", before: git("update-index", "--assume-unchanged", "sub/a"), during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
-		{name: "assumed unchanged as it is changed", compared: true, during: steps(git("update-index", "--assume-unchanged", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
-		{name: "assumed unchanged, then removed", before: git("update-index", "--assume-unchanged", "sub/a"), during: remove("sub/a"), want: []string{"sub/a"}},
-		{name: "skipped, then changed", before: git("update-index", "--skip-worktree", "sub/a"), during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
-		{name: "skipped and not there, then put back as it was", compared: true, before: steps(git("update-index", "--skip-worktree", "sub/a"), remove("sub/a")),
-			during: edit("sub/a", "a\n")},
-		{name: "skipped and not there, then put back changed", compared: true, before: steps(git("update-index", "--skip-worktree", "sub/a"), remove("sub/a")),
-			during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
 		{name: "an edit staged", during: steps(edit("sub/a", "x\n"), git("add", "sub/a")), want: []string{"sub/a"}},
 		{name: "a new file staged, then deleted", during: steps(edit("sub/n", "n\n"), git("add", "sub/n"), remove("sub/n"))},
 		{name: "a new file", during: edit("sub/n", "n\n"), want: []string{"sub/n"}},
@@ -355,6 +345,43 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		// would read as a pattern must not hide another file's change.
 		{name: "files named like pathspecs", compared: true, before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
 			during: steps(git("--literal-pathspecs", "rm", "-q", "--cached", "--", "sub/a", ":(glob)g", ":x"), remove("sub/a")), want: []string{"sub/a"}},
+	}
+	// Review of PR #19: Git takes a file the index marks as assumed
+	// unchanged or to be skipped to hold what the index does, so the status
+	// says nothing true of it. Marked before, marked as it changes or not
+	// marked, a change is what the file holds, its absence included.
+	for _, mark := range []string{"", "--assume-unchanged", "--skip-worktree"} {
+		marked, label := step(func(*testing.T, string) {}), "not marked"
+		if mark != "" {
+			marked, label = git("update-index", mark, "sub/a"), "marked "+mark
+		}
+		nothing := step(func(*testing.T, string) {})
+		for _, c := range []struct {
+			name           string
+			before, during step
+			want           []string
+		}{
+			{"changed", marked, edit("sub/a", "x\n"), []string{"sub/a"}},
+			{"removed", marked, remove("sub/a"), []string{"sub/a"}},
+			{"left as it was", marked, nothing, nil},
+			{"marked as it is changed", nil, steps(marked, edit("sub/a", "x\n")), []string{"sub/a"}},
+			{"marked as it is removed", nil, steps(marked, remove("sub/a")), []string{"sub/a"}},
+			{"a change staged, then marked and put back", nil, steps(edit("sub/a", "x\n"), git("add", "sub/a"), marked, edit("sub/a", "a\n")), nil},
+			{"not there, then put back as HEAD has it", steps(marked, remove("sub/a")), edit("sub/a", "a\n"), []string{"sub/a"}},
+			{"not there, and left so", steps(marked, remove("sub/a")), nothing, nil},
+			{"the mark taken off", marked, git("update-index", strings.Replace(mark, "--", "--no-", 1), "sub/a"), nil},
+		} {
+			if mark == "" && c.name == "the mark taken off" {
+				continue
+			}
+			cases = append(cases, struct {
+				name           string
+				config         []string
+				before, during step
+				want           []string
+				compared       bool
+			}{name: label + ", " + c.name, before: c.before, during: c.during, want: c.want, compared: true})
+		}
 	}
 	// Review of PR #18: what is reported and what is left behind do not
 	// depend on how the repository keeps its index. Cases that Git compares

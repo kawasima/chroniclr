@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -417,8 +418,8 @@ func typeOf(v any) string {
 
 func isType(v any, t string) bool {
 	if n, ok := v.(json.Number); ok {
-		r, ok := new(big.Rat).SetString(string(n))
-		return ok && (t == "number" || t == "integer" && r.IsInt())
+		_, integer, ok := decimal(n)
+		return ok && (t == "number" || t == "integer" && integer)
 	}
 	return typeOf(v) == t
 }
@@ -431,8 +432,8 @@ func equalKey(v any) string {
 	write = func(v any) {
 		switch v := v.(type) {
 		case json.Number:
-			if r, ok := new(big.Rat).SetString(string(v)); ok {
-				fmt.Fprintf(&b, "n%s;", r.RatString())
+			if form, _, ok := decimal(v); ok {
+				fmt.Fprintf(&b, "n%s;", form)
 			} else {
 				fmt.Fprintf(&b, "N%q;", string(v))
 			}
@@ -457,6 +458,32 @@ func equalKey(v any) string {
 	}
 	write(v)
 	return b.String()
+}
+
+// decimal writes n as its sign, its digits without leading or trailing
+// zeros and the power of ten they are multiplied by, so that two numbers
+// are equal exactly when their forms are, and reports whether n is an
+// integer. The exponent is added to, never expanded, so the form is about
+// as long as n: 1e1000000 is not a million digits.
+func decimal(n json.Number) (form string, integer, ok bool) {
+	m, e, _ := strings.Cut(strings.ToLower(string(n)), "e")
+	sign := ""
+	if rest, neg := strings.CutPrefix(m, "-"); neg {
+		sign, m = "-", rest
+	}
+	whole, frac, _ := strings.Cut(m, ".")
+	digits := whole + frac
+	exp, ok := new(big.Int).SetString(cmp.Or(e, "0"), 10)
+	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return "", false, false
+	}
+	digits = strings.TrimLeft(digits, "0")
+	significant := strings.TrimRight(digits, "0")
+	if significant == "" {
+		return "0", true, true
+	}
+	exp.Add(exp, big.NewInt(int64(len(digits)-len(significant)-len(frac))))
+	return sign + significant + "e" + exp.String(), exp.Sign() >= 0, true
 }
 
 // equal is JSON Schema's equality, under which numbers are equal by value.

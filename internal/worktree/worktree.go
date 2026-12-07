@@ -268,7 +268,8 @@ func (s *Snapshot) since(before *Snapshot, prefix string) (map[string]bool, erro
 // The status settles a file only where Git looks: Git takes a file the
 // index marks as assumed unchanged or to be skipped to hold what the index
 // does, and does not look into a submodule's directory that is not a
-// repository. Those files are examined here, whatever Git says of them.
+// repository. Those paths are examined here instead, and nothing the
+// status said of them is kept (examine).
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 	spec := prefix
 	if spec == "" {
@@ -378,7 +379,7 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		_, err = os.Lstat(filepath.Join(dir, ".git"))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			if err := s.examine(rel); err != nil {
+			if err := s.examineUnder(rel); err != nil {
 				return nil, err
 			}
 			continue
@@ -471,14 +472,26 @@ func (s *Snapshot) file(rel string) (File, error) {
 	return File{Sum: hex.EncodeToString(h.Sum(nil))}, nil
 }
 
-// examine records what each file at rel or under it holds, without Git:
-// Git takes them as the index says, or does not look at them. A missing
-// file is left to the status, as one never there.
+// examine records what rel holds, without Git, in place of what the
+// status said: a path Git does not look at is dirty whatever it holds,
+// absent included, so that the snapshot never takes it to hold what HEAD
+// does, and whether it differs from HEAD is left to Git comparing files.
 func (s *Snapshot) examine(rel string) error {
+	f, err := s.file(rel)
+	if err != nil {
+		return err
+	}
+	s.Dirty[rel] = f
+	delete(s.differs, rel)
+	return nil
+}
+
+// examineUnder examines every file under the directory rel, which Git does
+// not look into. A file gone from there was dirty in the earlier snapshot,
+// so it is compared without being listed now.
+func (s *Snapshot) examineUnder(rel string) error {
 	return filepath.WalkDir(filepath.Join(s.Top, filepath.FromSlash(rel)), func(path string, d fs.DirEntry, err error) error {
 		switch {
-		case errors.Is(err, fs.ErrNotExist) && path == filepath.Join(s.Top, filepath.FromSlash(rel)):
-			return nil
 		case err != nil:
 			return err
 		case d.Name() == ".git" && d.IsDir():
@@ -487,11 +500,10 @@ func (s *Snapshot) examine(rel string) error {
 			return nil
 		}
 		r, err := filepath.Rel(s.Top, path)
-		if err == nil {
-			r = filepath.ToSlash(r)
-			s.Dirty[r], err = s.file(r)
+		if err != nil {
+			return err
 		}
-		return err
+		return s.examine(filepath.ToSlash(r))
 	})
 }
 

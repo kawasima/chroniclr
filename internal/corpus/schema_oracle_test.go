@@ -102,8 +102,8 @@ var values = []any{
 	"required", "preferred", "precedent", "fact", "assumption", "requirement", "unverified", "confirmed", "refuted",
 	"agent", "human:a", "human:", "quote", "summary", "inference", "observation", "pro", "con", "must", "high",
 	"broader", "narrower", "related", "refines", "supersedes", "git:abc", "code:a.go", "src/**", "./src", "/src", "src/", "a/../b",
-	true, false, json.Number("1"), json.Number("1.0"), json.Number("-2"), nil,
-	[]any{}, []any{"x"}, []any{"D-0123456789AB", "D-0123456789AB"}, []any{json.Number("1"), json.Number("1.0")},
+	true, false, json.Number("1"), json.Number("1.0"), json.Number("-2"), json.Number("10E-1"), json.Number("0.5e1"), json.Number("-0"), json.Number("1e400"), json.Number("2.5"), nil,
+	[]any{}, []any{"x"}, []any{"D-0123456789AB", "D-0123456789AB"}, []any{json.Number("1"), json.Number("1.0")}, []any{json.Number("100e-2"), json.Number("1")}, []any{json.Number("0"), json.Number("-0.0")},
 	map[string]any{}, map[string]any{"text": "x"},
 }
 
@@ -242,6 +242,26 @@ func TestAListOfItemsThatMustDifferFailsOnce(t *testing.T) {
 		ss[decision.KindDecision].check(v, nil, &fs)
 		if got := len(slices.DeleteFunc(fs, func(f failure) bool { return !slices.Equal(f.at, []string{"supersedes"}) })); got != want {
 			t.Fatalf("%d failures at supersedes, want %d", got, want)
+		}
+	}
+}
+
+// Review of PR #19: a number is compared and typed by a form about as long
+// as it is written, with no exponent expanded.
+func TestNumbersAreComparedAsWritten(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		a, b    string
+		same    bool
+		integer bool
+	}{
+		{"1", "1.0", true, true}, {"1", "10e-1", true, true}, {"0.5e1", "5", true, true}, {"-0", "0.0", true, true},
+		{"1e1000000", "1E+1000000", true, true}, {"1.5", "15e-1", true, false}, {"1", "-1", false, true}, {"1e-1000000", "0", false, false},
+	} {
+		fa, ia, oka := decimal(json.Number(c.a))
+		fb, _, okb := decimal(json.Number(c.b))
+		if !oka || !okb || (fa == fb) != c.same || ia != c.integer || len(fa) > len(c.a)+2 {
+			t.Errorf("%s as %q (integer %v), %s as %q", c.a, fa, ia, c.b, fb)
 		}
 	}
 }
