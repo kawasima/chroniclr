@@ -1,0 +1,10 @@
+id: R-KK7HZP2TG3QH
+from: Q-0JAHGS5DA8JY
+to: Q-YHHNTG4XG5TP
+relation: broader
+reason: Which settings Git observes with is part of how Git is asked about a working tree.
+recorded:
+  at: '2026-12-08T11:49:36Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 9dfc7f11e752fabe603de0f3db981701c205cbe6

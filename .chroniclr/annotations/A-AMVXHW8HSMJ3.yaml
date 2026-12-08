@@ -1,0 +1,15 @@
+id: A-AMVXHW8HSMJ3
+target:
+  decision: D-GZSYRREB7V9Z
+force: preferred
+text: 'It keeps D-QF6MHMPRE6A6''s definition of a change, raised to preferred by A-BNW8F744Z4N8: the comparison of snapshots and every check after a change decide what changed by it, and the worktree tests are tables over it. Undoing it means rewriting the comparison and those tests. Undoing it would invalidate much that was built on it since it was made, so its force is raised to preferred under D-DE5681QWE47Z.'
+provenance:
+  source: code at git:9dfc7f1
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+recorded:
+  at: '2026-12-08T11:50:01Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 9dfc7f11e752fabe603de0f3db981701c205cbe6
