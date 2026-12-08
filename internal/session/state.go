@@ -851,8 +851,9 @@ func Prune(age time.Duration) {
 		name := e.Name()
 		path := filepath.Join(dir, name)
 		switch {
-		case strings.HasPrefix(name, ".state-"):
-			// A temporary file left by a hook that died mid-write.
+		case strings.HasPrefix(name, filelock.TempPrefix), strings.HasPrefix(name, ".state-"):
+			// A temporary file left by a hook that died mid-write; .state-
+			// is the prefix earlier releases wrote.
 			if old(path) {
 				os.Remove(path)
 			}
@@ -905,17 +906,5 @@ func write(path string, s *State) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".state-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return rename(tmp.Name(), path)
+	return filelock.WriteAtomic(path, raw)
 }
