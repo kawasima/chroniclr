@@ -175,7 +175,8 @@ func (a *Access) Read(ctx context.Context, ref, knownScope string) (Snapshot, er
 
 // Find returns the references the patterns of each adapter's description
 // find in text found in the corpus with identity origin, in the order they
-// occur, each once. A match inside a longer one, such as #12 inside
+// occur, each once. ${host} in a pattern's regexp stands for the host of
+// origin. A match inside a longer one, such as #12 inside
 // owner/repo#12, is part of it, not a reference of its own; a pattern that
 // needs the origin finds nothing when it is not known.
 func Find(text, origin string, descriptions map[string]Description) []Reference {
@@ -188,8 +189,11 @@ func Find(text, origin string, descriptions map[string]Description) []Reference 
 	kinds := slices.Sorted(maps.Keys(descriptions))
 	for _, kind := range kinds {
 		for _, p := range descriptions[kind].Patterns {
-			re, err := regexp.Compile(p.Regexp)
-			if err != nil || origin == "" && strings.Contains(p.Locator+p.Scope, "${") {
+			if origin == "" && strings.Contains(p.Regexp+p.Locator+p.Scope, "${") {
+				continue
+			}
+			re, err := regexp.Compile(strings.ReplaceAll(p.Regexp, "${host}", regexp.QuoteMeta(host)))
+			if err != nil {
 				continue
 			}
 			expand := func(tpl string, m []int) string {

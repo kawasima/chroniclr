@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 )
@@ -34,20 +35,22 @@ type Grant struct {
 // Allows reports whether sources in scope, of kind, may be imported into
 // the corpus with identity into. A corpus may import from its own origin
 // repository by default; anything else needs a grant. A corpus with no
-// identity is granted nothing.
+// identity is granted nothing. Scopes name hosts and paths, which are
+// compared without case, as a scope written in text may spell them.
 func (p Policy) Allows(into, kind, scope string) bool {
 	if into == "" {
 		return false
 	}
+	into, scope = strings.ToLower(into), strings.ToLower(scope)
 	if scope == kind+":"+into {
 		return true
 	}
 	for _, g := range p.Imports {
-		if g.Into != into {
+		if strings.ToLower(g.Into) != into {
 			continue
 		}
 		for _, f := range g.From {
-			if ok, _ := path.Match(f, scope); ok {
+			if ok, _ := path.Match(strings.ToLower(f), scope); ok {
 				return true
 			}
 		}
