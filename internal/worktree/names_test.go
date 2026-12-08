@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The part of a tree a corpus below the top is watched in is a directory,
@@ -252,15 +253,29 @@ func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
 		t.Skip("permissions do not keep a directory from being listed")
 	}
 	for _, c := range []struct {
-		name, locked string
-		mode         os.FileMode
-	}{{"a directory not listed", "mid", 0o311}, {"its rules", "mid/.gitignore", 0}} {
+		name string
+		// stored is the directory above as the file system stores it, and
+		// so as Git names it; asked as the directory observed spells it.
+		stored, asked string
+		locked        string // under stored
+		mode          os.FileMode
+	}{
+		{"a directory not listed", "mid", "mid", "", 0o311},
+		{"its rules", "mid", "mid", ".gitignore", 0},
+		// Review of PR #26: a name the file system takes for another that
+		// fold misses, a medial sigma for a final one.
+		{"a directory not listed, asked for by another name", "mi\u03c2", "mi\u03c3", "", 0o311},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			top := repo(t)
-			sub := filepath.Join(top, "mid", "sub")
-			put(t, filepath.Join(sub, "a"), "a\n")
-			put(t, filepath.Join(top, "mid", ".gitignore"), "*.tmp\n")
+			stored := filepath.Join(top, c.stored)
+			put(t, filepath.Join(stored, "sub", "a"), "a\n")
+			put(t, filepath.Join(stored, ".gitignore"), "*.tmp\n")
+			sub := filepath.Join(top, c.asked, "sub")
+			if _, err := os.Stat(sub); err != nil {
+				t.Skip("the file system tells the names apart")
+			}
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "mid")
 			before, err := Take(sub, nil)
@@ -268,7 +283,7 @@ func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
 				t.Fatal(err)
 			}
 			put(t, filepath.Join(sub, "new"), "n\n")
-			locked := filepath.Join(top, filepath.FromSlash(c.locked))
+			locked := filepath.Join(stored, c.locked)
 			was, _ := os.Stat(locked)
 			os.Chmod(locked, c.mode)
 			t.Cleanup(func() { os.Chmod(locked, was.Mode()) })
@@ -278,6 +293,48 @@ func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
 				t.Errorf("got %q, %v; want new, or ./ and incomplete", changed, err)
 			}
 		})
+	}
+}
+
+// Review of PR #26: a cache of untracked files the person's Git keeps
+// does not keep the observation's Git from reading a file of rules, so
+// one it cannot read is told.
+func TestAFileOfRulesUnreadUnderAnUntrackedCacheIsTold(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read")
+	}
+	top := repo(t)
+	rules := filepath.Join(top, "sub", ".gitignore")
+	put(t, rules, "*.o\n")
+	// Git keeps the cache for a status that lists every untracked file
+	// only where it is set to.
+	run(t, top, "config", "core.untrackedCache", "true")
+	run(t, top, "config", "status.showUntrackedFiles", "all")
+	before, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(rules, 0)
+	t.Cleanup(func() { os.Chmod(rules, 0o644) })
+	// The person's Git keeps what it found in sub only once the
+	// directory's time is not the moment it looks.
+	then := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	os.Chtimes(filepath.Join(top, "sub"), then, then)
+	run(t, top, "status")
+	if _, _, err := Since(top, before); !errors.As(err, new(*Incomplete)) {
+		t.Fatalf("got %v, want the tree incomplete", err)
+	}
+}
+
+// The names a file system may take for one fold alike, whether they differ
+// in case, ASCII or not, or in normalization: fold finds the names to ask
+// the file system about.
+func TestNamesAFileSystemMayTakeForOneFoldAlike(t *testing.T) {
+	for _, pair := range [][2]string{{"module", "MoDuLe"}, {"\u00e4rea", "\u00c4rea"}, {"caf\u00e9", "cafe\u0301"}, {"\u00c4rea", "a\u0308rea"}} {
+		if fold(pair[0]) != fold(pair[1]) {
+			t.Errorf("%q and %q fold apart", pair[0], pair[1])
+		}
 	}
 }
 

@@ -66,7 +66,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/gitcmd"
@@ -209,10 +208,6 @@ func (s *Snapshot) within(hole, rel string) bool {
 	switch {
 	case lead == h:
 		return true
-	case fold(lead) != fold(h):
-		// A name folded otherwise is taken for another, which at most
-		// compares what is there.
-		return false
 	case !dir:
 		// Two names of one file, hard links, are two files of the tree.
 		return s.oneEntry(lead, h)
@@ -707,14 +702,13 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 }
 
 // status returns the arguments of a status of the whole tree, with more.
-// Git reads every directory and every file of rules it needs, keeping no
-// cache of what it found before (core.untrackedCache, core.fsmonitor), so
-// that what it could not read it says it could not (account). It does not
-// go into a submodule: each nested repository is observed by a snapshot of
-// its own, whose Git speaks of it alone, relative to its own top.
+// Git reads every directory and every file of rules it needs (observation),
+// so that what it could not read it says it could not (account). It does
+// not go into a submodule: each nested repository is observed by a
+// snapshot of its own, whose Git speaks of it alone, relative to its own
+// top.
 func status(more ...string) []string {
-	return append([]string{"-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false",
-		"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"}, more...)
+	return append([]string{"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"}, more...)
 }
 
 // account records in Unknown the places Git said, in said, it could not
@@ -1049,15 +1043,6 @@ func others[V any](s, of *Snapshot, kind string, m map[string]V, rel string) []s
 	return out
 }
 
-func ascii(name string) bool {
-	for i := range len(name) {
-		if name[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-
 // oneEntry reports whether a and b, two paths of the tree, spell one
 // entry of one directory: their directories are one (os.SameFile), and
 // the directory holds one entry for both names. Two entries of one file,
@@ -1128,28 +1113,13 @@ func (s *Snapshot) namedOtherwise(rel string) bool {
 }
 
 // fold writes a name as it is without regard to case or Unicode
-// normalization, to find the names a file system may take for one; one it
-// misses is only taken for another file.
+// normalization, to find the names a file system may take for one. It
+// only finds names to ask the file system about, and decides nothing: a
+// name it misses is taken for another file, which at most reports a
+// change that did not happen.
 func fold(name string) string {
-	if ascii(name) {
-		return strings.ToLower(name)
-	}
 	return strings.ToLower(norm.NFC.String(name))
 }
-
-// ownIndex keeps the repository's settings for how an index is kept away
-// from the throwaway index differFrom makes, which is not the repository's.
-// They would mark its entries as assumed unchanged (core.ignoreStat), so
-// that Git compares nothing; write shared index files into the repository
-// (core.splitIndex); or take what a file system monitor or cache says for
-// files never compared (core.fsmonitor, core.untrackedCache, index.sparse).
-// The settings that say what a file holds, such as core.fileMode,
-// core.symlinks, line endings and filters, stay the repository's: they are
-// what Git compares by. Whether Git warns of line endings it would change
-// (core.safecrlf) changes nothing compared, and a warning is a place Git
-// could not read (account).
-var ownIndex = []string{"-c", "core.ignoreStat=false", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
-	"-c", "core.untrackedCache=false", "-c", "index.sparse=false", "-c", "core.safecrlf=false"}
 
 // differFrom returns those of rels, relative to Top, whose file in the
 // working tree differs from what the commit from holds, as Git compares
@@ -1226,11 +1196,10 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	}
 	defer os.RemoveAll(tmp)
 	index := "GIT_INDEX_FILE=" + filepath.Join(tmp, "index")
-	update := append(slices.Clone(ownIndex), "update-index", "-z", "--index-info")
-	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), update...); err != nil {
+	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), "update-index", "-z", "--index-info"); err != nil {
 		return nil, err
 	}
-	diff, said, err := gitWarned(s.Top, []string{index}, nil, append(slices.Clone(ownIndex), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")...)
+	diff, said, err := gitWarned(s.Top, []string{index}, nil, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
 	if err != nil {
 		return nil, err
 	}
@@ -1371,6 +1340,27 @@ func (s *Snapshot) tree(commit string) (map[string]string, error) {
 	return held, nil
 }
 
+// observation is how every Git call of the package observes the tree. Git
+// gives a file its meaning, and the repository's settings of what a file
+// holds stay its own: modes (core.fileMode), symbolic links, line endings
+// and filters are what Git compares by. Settings of how Git spares itself
+// the work of looking do not decide what is observed: Git reads every file
+// and directory itself, taking nothing from a file system monitor
+// (core.fsmonitor), a cache of untracked files (core.untrackedCache) or
+// marks of files assumed unchanged that it would set (core.ignoreStat),
+// and compares a file's stat data in full (core.trustctime,
+// core.checkStat). It writes no index file but the throwaway one differFrom
+// names (core.splitIndex), though reading a split index still freshens the
+// time of its shared index file. It warns only of what it could not read,
+// each warning being a place not read (account), not of line endings it
+// would change (core.safecrlf). The program a filter runs is still run.
+var observation = []string{
+	"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.ignoreStat=false",
+	"-c", "core.trustctime=true", "-c", "core.checkStat=default",
+	"-c", "core.splitIndex=false",
+	"-c", "core.safecrlf=false",
+}
+
 func git(dir string, args ...string) ([]byte, error) { return gitWith(dir, nil, nil, args...) }
 
 // gitWith runs Git at dir, the top of a working tree, with env added and
@@ -1387,7 +1377,7 @@ func gitWith(dir string, env []string, stdin io.Reader, args ...string) ([]byte,
 // gitWarned is gitWith, which also returns what Git said on stderr when it
 // succeeded.
 func gitWarned(dir string, env []string, stdin io.Reader, args ...string) ([]byte, string, error) {
-	cmd := gitcmd.Command(dir, args...)
+	cmd := gitcmd.Command(dir, append(slices.Clone(observation), args...)...)
 	// Git finds the repository at dir or nowhere: where dir holds no
 	// repository Git takes for one, such as an empty .git, Git fails rather
 	// than answer of one above, whose paths are not relative to dir.
