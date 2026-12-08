@@ -85,13 +85,13 @@ func runSupersede(env Env, args []string) error {
 			if err != nil {
 				return nil, err
 			}
-			if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
-				return nil, fmt.Errorf("%s is %s, not current; supersede the decision that is in effect", d.ID, st.Lifecycle)
+			if err := inEffect(c, d, "supersede"); err != nil {
+				return nil, err
 			}
 			olds = append(olds, d.ID)
 			preds = append(preds, d)
-			if d.Force.Stronger(strongest) {
-				strongest = d.Force
+			if f := c.Force(d.ID); f.Stronger(strongest) {
+				strongest = f // as it applies, raises included
 			}
 			if i == 0 {
 				question = d.Question
@@ -110,7 +110,7 @@ func runSupersede(env Env, args []string) error {
 		if err := decodeInput(decision.KindDecision, m, id, &d); err != nil {
 			return nil, err
 		}
-		notes = supersedeNotes(preds, &d)
+		notes = supersedeNotes(c, preds, &d)
 		return &d, nil
 	})
 	if err != nil {
@@ -122,20 +122,29 @@ func runSupersede(env Env, args []string) error {
 	return nil
 }
 
+// inEffect refuses a record that changes what applies, a supersession, a
+// withdrawal or a raise, for a decision that no longer applies.
+func inEffect(c *corpus.Corpus, d *decision.Decision, verb string) error {
+	if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
+		return fmt.Errorf("%s is %s, not current; %s the decision that is in effect", d.ID, st.Lifecycle, verb)
+	}
+	return nil
+}
+
 // supersedeNotes says what a successor gives up of the decisions it
-// replaces: a force they had, or a question they answered.
-func supersedeNotes(preds []*decision.Decision, d *decision.Decision) []string {
+// replaces: a force they had, raises included, or a question they answered.
+func supersedeNotes(c *corpus.Corpus, preds []*decision.Decision, d *decision.Decision) []string {
 	var notes, weaker, left []string
 	for _, p := range preds {
-		if p.Force.Stronger(d.Force) {
-			weaker = append(weaker, fmt.Sprintf("%s (%s)", p.ID, p.Force))
+		if f := c.Force(p.ID); f.Stronger(d.RecordedForce) {
+			weaker = append(weaker, fmt.Sprintf("%s (%s)", p.ID, f))
 		}
 		if p.Question != "" && p.Question != d.Question && !slices.Contains(left, p.Question) {
 			left = append(left, p.Question)
 		}
 	}
 	if len(weaker) > 0 {
-		notes = append(notes, fmt.Sprintf("the successor is %s, weaker than %s.", d.Force, strings.Join(weaker, ", ")))
+		notes = append(notes, fmt.Sprintf("the successor is %s, weaker than %s.", d.RecordedForce, strings.Join(weaker, ", ")))
 	}
 	if len(left) > 0 {
 		answers := d.Question
@@ -167,8 +176,8 @@ func runWithdraw(env Env, args []string) error {
 		if err != nil {
 			return nil, err
 		}
-		if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
-			return nil, fmt.Errorf("%s is already %s", d.ID, st.Lifecycle)
+		if err := inEffect(c, d, "withdraw"); err != nil {
+			return nil, err
 		}
 		m := map[string]any{"decision": d.ID, "reason": *reason}
 		if err := setRecorded(m, rec); err != nil {
@@ -214,6 +223,11 @@ func runAnnotate(env Env, args []string) error {
 					return nil, err
 				}
 				t["decision"] = d.ID // records keep full IDs
+				if _, raises := m["force"]; raises {
+					if err := inEffect(c, d, "raise"); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 		var a decision.Annotation

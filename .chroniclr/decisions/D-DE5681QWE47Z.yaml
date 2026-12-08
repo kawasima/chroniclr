@@ -1,0 +1,108 @@
+id: D-DE5681QWE47Z
+question: Q-RVWV587RQY71
+statement: 'A decision states in consequences.reversal what undoing it would invalidate of what was built on it, as foreseen when it was made; when that is much, preferred is a floor on its force. What is built on it afterwards is knowledge about the decision, not a new decision: an annotation with force raises it, keeping its ID, relations, annotations and claim verdicts. The force a decision binds with is derived in one place (Corpus.Force) as the strongest of its recorded force and its raises, and every reader uses it.'
+rationale: 'The cost of undoing a decision grows with the work done after it, while the decision stays what it was. Recording the current assessment in the decision forced every update through supersession, which says the decision changed: superseding with the same statement lost the annotations and verdicts on the old record, warned what rested on it, and a check that statements are equal, applied in one diagnostic, hid conflicts and disagreed with cycle checks, explain and challenge. An annotation is the corpus''s form for later knowledge, and a raise only adds, so raises commute and parallel branches compose. Deriving the force like the lifecycle keeps each record''s own content fixed, which is what D-AD285KSDDDYT''s K2 protects: the recorded force never changes, and a successor''s default is still resolved when it is written, from its predecessors'' force as it then applies. Fifteen places read the stored force; one function with a test that lists where the stored field may be read leaves no place to decide by a force without raises.'
+force: preferred
+scope:
+  include:
+  - spec/decision.schema.json
+  - spec/annotation.schema.json
+  - spec/semantics.md
+  - plugin/skills/chroniclr/SKILL.md
+  - internal/decision/deliberation.go
+  - internal/decision/records.go
+  - internal/corpus/projection.go
+  - internal/cli/lifecycle.go
+  - README.md
+context: 'D-KFX0QHARDEV6, on the same branch, had later reassessments recorded by superseding a decision with the same statement, and eight precedents were restated so, with a check that a relation to a decision superseded by an identical statement still holds. A further review of PR #23, pasted into the session without an author, showed that conflicts_with was then lost, that statement equality ignored scope, question, claims and relations, that annotations and verdicts of the old records no longer reached explain, challenge or the hooks, that the relation graph differed between checks, and that the end-of-turn question invited a record for every small increase. A review by a subagent of the session found that a raise on one branch is lost when another supersedes the decision, and that binding decisions must name their question whatever made them binding. The person chose to remove the eight restating successors, drafts that recorded the same decisions, and to record their reassessments as raises: D-XJDEZP3D2RVF allows recording a draft again when it records the same decision, and these held no decision of their own but later knowledge, which belongs in annotations.'
+criteria:
+- id: K1
+  text: What is known about a decision stays with it when its cost is reassessed
+  priority: must
+- id: K2
+  text: Validation and every query agree on how decisions relate
+  priority: must
+- id: K3
+  text: Each record means what it meant when written
+  priority: must
+- id: K4
+  text: Every reader of a decision's force decides by the same force
+  priority: must
+- id: K5
+  text: 'Simple: no new kind of record'
+  priority: high
+options:
+- id: O1
+  text: Raise by annotation; derive the force as the strongest of recorded and raises, in one function
+  chosen: true
+- id: O2
+  text: Supersede with the same statement, and treat a relation to such a decision as still holding
+  chosen: false
+  rejectedBecause: 'It says the decision changed when only knowledge about it did: annotations and verdicts stay with the old record, and equal statements are a syntactic proxy that hid conflicts and made the relation graph differ between checks. Chosen first, in D-KFX0QHARDEV6.'
+- id: O3
+  text: Make supersession by an identical decision a restatement that carries relations, annotations and verdicts
+  chosen: false
+  rejectedBecause: Every check and query would have to resolve restatements, cycle detection and conflicts included, for what an annotation already records.
+- id: O4
+  text: Carry a predecessor's raises into its successors
+  chosen: false
+  rejectedBecause: A successor is another decision whose own reversal decides its force, and a deliberate weakening could not be told from a lost raise; the loss is reported instead (raise-lost).
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: The annotations on D-JP586V5BNGJT and D-WNTJT52TCHBF no longer reached explain once they were restated.
+- option: O1
+  criterion: K4
+  stance: pro
+  text: A test fails when the stored force is read outside the places listed for it.
+  claims:
+  - C2
+claims:
+- id: C1
+  text: Before this change, fifteen places outside the corpus read a decision's stored force.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: rg -n "\.Force\b" --type go on feature/reversal
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestARaiseKeepsTheDecision, TestALostRaiseIsReported, TestARaisedDecisionNamesItsQuestion, TestARaiseIsWhatSupersedeKeeps and TestTheRecordedForceIsReadOnlyWhereItIsMeant pass, and each of eight mutations of the rules fails one of them.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/projection_test.go, internal/corpus/force_test.go and internal/cli/cli_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: An architecturally significant requirement is one whose reversal later means large rework, and the agent should judge it.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: message in the session that added consequences.reversal
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - A decision costlier to undo than when made is raised in place, and agents are told of it with everything recorded about it.
+  - A raise of a decision on one branch and its supersession on another are reported after merging.
+  acceptedTradeoffs:
+  - A decision's force as it applies depends on its annotations, as its lifecycle depends on withdrawals and successors; the record keeps the force it was written with.
+  - Deliberately weakening a decision that was raised is reported as raise-lost, as a lost raise would be.
+  - On a file covered by more binding decisions than eight, which ones an edit requires is decided by force and then ID.
+  reversal: Raises are annotations published into every corpus that uses them; without the derivation they would bind nothing, and the decisions raised would have to be superseded instead. The field force of annotations could not be removed from the schema without leaving those records unreadable.
+reconsiderWhen:
+- text: Raises are often disputed, or decisions costly to undo are left unraised.
+- text: raise-lost is reported mostly for deliberate weakenings rather than lost raises.
+- text: Binding decisions covering a file often exceed eight, so which costly decisions an edit requires is decided by ID.
+supersedes:
+- D-KFX0QHARDEV6
+recorded:
+  at: '2026-12-08T00:46:13Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: 9becbb632c78ba9c94402341ad494ab3ab319816

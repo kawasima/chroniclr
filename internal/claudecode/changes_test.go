@@ -554,19 +554,26 @@ func TestAListNeverArrivesWithoutItsInstructions(t *testing.T) {
 // being listed.
 func TestACheckAfterAChangeTellsRecordFilesThatCannotBeRead(t *testing.T) {
 	t.Parallel()
-	root := fixture(t)
-	os.WriteFile(filepath.Join(root, ".chroniclr", "decisions", "D-0000000000X1.yaml"), []byte("id: [\n"), 0o644)
-	s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
-		root: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
-	}}}
-	s.Context.Decisions = map[string]session.Seen{}
-	n := &notice{limit: HookBudget}
-	h := &handler{input: &Input{Cwd: root}}
-	h.checkChanges(s, n, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}, nil)
-	for _, want := range []string{"- " + preferredID, "could not read 1 decision or withdrawal file"} {
-		if !strings.Contains(n.String(), want) {
-			t.Fatalf("missing %q:\n%s", want, n.String())
-		}
+	for _, file := range []string{"decisions/D-0000000000X1.yaml", "withdrawals/W-0000000000X1.yaml", "annotations/A-0000000000X1.yaml"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t)
+			broken := filepath.Join(root, ".chroniclr", filepath.FromSlash(file))
+			os.MkdirAll(filepath.Dir(broken), 0o755)
+			os.WriteFile(broken, []byte("id: [\n"), 0o644)
+			s := &session.State{Work: session.Work{Trees: map[string]*session.Tree{
+				root: {Met: true, Seq: 1, Changed: map[string]uint64{"src/ast/Node.java": 1}},
+			}}}
+			s.Context.Decisions = map[string]session.Seen{}
+			n := &notice{limit: HookBudget}
+			h := &handler{input: &Input{Cwd: root}}
+			h.checkChanges(s, n, map[string]bool{root: true}, audience{ctx: &s.Context, read: s.ExplainedByAnyone, heading: "Heading", howToRead: "and check."}, nil)
+			for _, want := range []string{"- " + preferredID, "could not read 1 record file"} {
+				if !strings.Contains(n.String(), want) {
+					t.Fatalf("missing %q:\n%s", want, n.String())
+				}
+			}
+		})
 	}
 }
 

@@ -326,6 +326,9 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 		for _, x := range cq.AcceptedTradeoffs {
 			consequences = append(consequences, "Accepted trade-off: "+x)
 		}
+		if cq.Reversal != "" {
+			consequences = append(consequences, "Undoing it means redoing: "+cq.Reversal)
+		}
 	}
 	add(list("Expected consequences", "consequences", len(consequences), func(i int) entry {
 		return entry{head: "- " + indent(consequences[i], "  ") + "\n"}
@@ -337,7 +340,7 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 	}))
 	add(list("Related decisions", "related", len(e.Related), func(i int) entry {
 		r := e.Related[i]
-		return decisionEntry(r.Type, r.Decision, r.Lifecycle)
+		return decisionEntry(r.Type, r.Decision, r.Status)
 	}))
 	text("Context", "context", d.Context)
 	return ks
@@ -390,8 +393,13 @@ func annotationsBlock(as []*decision.Annotation) block {
 }
 
 // decisionEntry labels another decision by how it relates to this one.
-func decisionEntry(typ string, d *decision.Decision, lifecycle string) entry {
-	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, plain.OneLine(d.Statement))}
+func decisionEntry(typ string, d *decision.Decision, st corpus.Status) entry {
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, st.Force, st.Lifecycle, plain.OneLine(d.Statement))}
+}
+
+// forceLine says the force a decision binds with and what it asks.
+func forceLine(st corpus.Status) string {
+	return fmt.Sprintf("Force: %s. %s", st.Force, st.Force.Meaning())
 }
 
 // statusEntries are how the decision stands: force, scope, lifecycle,
@@ -405,7 +413,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 	}
 	// The force and the lifecycle are what an edit requires.
 	es := []entry{
-		{head: "Force: " + string(d.Force) + ". " + d.Force.Meaning() + "\n", core: true},
+		{head: forceLine(e.Status) + "\n", core: true},
 		{head: "Status: " + string(e.Status.Lifecycle) + "\n", core: true},
 	}
 	ls := []string{"Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By}
@@ -413,7 +421,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 		ls = append(ls, incomplete(n, "this explanation", inv))
 	}
 	for _, s := range e.Successors {
-		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, plain.OneLine(s.Statement)))
+		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.Decision.ID, s.Force, plain.OneLine(s.Decision.Statement)))
 	}
 	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
 		ls = append(ls, "Now in effect instead: "+strings.Join(e.InEffect, ", "))
@@ -515,6 +523,9 @@ func annotationTarget(a *decision.Annotation) string {
 	}
 	if a.Status != "" {
 		t += ", marking it " + a.Status
+	}
+	if a.Force != "" {
+		t += ", raising its force to " + string(a.Force)
 	}
 	return t
 }

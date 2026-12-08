@@ -40,6 +40,13 @@
         "refuted"
       ]
     },
+    "force": {
+      "enum": [
+        "preferred",
+        "required"
+      ],
+      "description": "A force the decision is raised to, because what was built on it since makes it costlier to undo. It only raises."
+    },
     "text": {
       "$ref": "decision.schema.json#/$defs/text"
     },
@@ -51,6 +58,22 @@
     }
   },
   "dependentSchemas": {
+    "force": {
+      "not": {
+        "required": [
+          "status"
+        ]
+      },
+      "properties": {
+        "target": {
+          "not": {
+            "required": [
+              "claim"
+            ]
+          }
+        }
+      }
+    },
     "status": {
       "properties": {
         "target": {

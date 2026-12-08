@@ -19,7 +19,7 @@ type Explanation struct {
 	Reframings  []ReframedQuestion  `json:"reframings,omitempty"`
 	Related     []RelatedDecision   `json:"related,omitempty"`
 	// Successors are the decisions that directly supersede this one.
-	Successors []*decision.Decision `json:"successors,omitempty"`
+	Successors []RelatedDecision `json:"successors,omitempty"`
 	// InEffect are the current decisions that replace this one, directly
 	// or through later decisions.
 	InEffect    []string                   `json:"inEffect,omitempty"`
@@ -27,7 +27,9 @@ type Explanation struct {
 	Annotations []*decision.Annotation     `json:"annotations,omitempty"`
 	Verdicts    map[string]corpus.Verdicts `json:"verdicts,omitempty"`
 	// Unreadable lists files that could not be read. Any of them might hold
-	// a record that belongs here (see aroundDecision), so the explanation
+	// a record that belongs here, of any kind: its question or a broader
+	// one, a reframing, a withdrawal, a successor, a related decision or an
+	// annotation. So the explanation
 	// may be incomplete while they exist. They are left out
 	// of the content hash: a broken file elsewhere does not change what was
 	// recorded about this decision.
@@ -42,9 +44,14 @@ type ReframedQuestion struct {
 
 // RelatedDecision is the target of one of the decision's relations.
 type RelatedDecision struct {
-	Type      string             `json:"type"`
-	Decision  *decision.Decision `json:"decision"`
-	Lifecycle string             `json:"lifecycle"`
+	Type     string             `json:"type"`
+	Decision *decision.Decision `json:"decision"`
+	corpus.Status
+}
+
+// related labels another decision with how it stands now.
+func related(c *corpus.Corpus, typ string, d *decision.Decision) RelatedDecision {
+	return RelatedDecision{Type: typ, Decision: d, Status: c.Status(d.ID)}
 }
 
 // Explain gathers the explanation for the decision named by ref (a full ID or unique prefix).
@@ -72,18 +79,18 @@ func Explain(c *corpus.Corpus, ref string) (*Explanation, error) {
 		}
 	}
 	for _, s := range e.Status.SupersededBy {
-		e.Successors = append(e.Successors, c.Decisions[s])
+		e.Successors = append(e.Successors, related(c, "superseded_by", c.Decisions[s]))
 	}
 	if e.Status.Lifecycle == corpus.Superseded {
 		e.InEffect = c.CurrentSuccessors(d.ID)
 	}
 	for _, r := range d.Relations {
 		if t := c.Decisions[r.Target]; t != nil {
-			e.Related = append(e.Related, RelatedDecision{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle})
+			e.Related = append(e.Related, related(c, r.Type, t))
 		}
 	}
 	e.Diagnostics = c.DiagnosticsFor(e.sources()...)
-	e.Unreadable = aroundDecision(c)
+	e.Unreadable = c.Unreadable()
 	for _, cl := range d.Claims {
 		if v := c.Verdicts(d.ID, cl); len(v.Assessments) > 0 {
 			if e.Verdicts == nil {
@@ -110,7 +117,7 @@ func (e *Explanation) sources() []string {
 		ids = append(ids, r.Decision.ID)
 	}
 	for _, s := range e.Successors {
-		ids = append(ids, s.ID)
+		ids = append(ids, s.Decision.ID)
 	}
 	ids = append(ids, e.InEffect...)
 	for _, w := range e.Withdrawals {
@@ -130,12 +137,4 @@ func (e *Explanation) ContentHash() string {
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-// aroundDecision returns the files that could not be read and might hold a
-// record about a decision: its question or a broader one, a reframing, a
-// withdrawal, a successor, a related decision or an annotation. Explain and
-// challenge both read all of those, so they share this list.
-func aroundDecision(c *corpus.Corpus) []corpus.Diagnostic {
-	return c.Unreadable(decision.KindQuestion, decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation, decision.KindReframing)
 }

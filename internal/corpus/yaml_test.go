@@ -45,7 +45,7 @@ func TestDecodeAcceptsTheSubset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Statement != "Keep separate types.\nSecond line." || d.Force != decision.ForcePreferred {
+	if d.Statement != "Keep separate types.\nSecond line." || d.RecordedForce != decision.ForcePreferred {
 		t.Fatalf("unexpected %+v", d)
 	}
 }
@@ -115,7 +115,6 @@ func TestDecodeRecordEnforcesTheSchema(t *testing.T) {
 		"no rationale":         strings.Replace(validYAML, "rationale: The phases hold different invariants.\n", "", 1),
 		"no reconsiderWhen":    strings.Replace(validYAML, "reconsiderWhen:\n- text: A single type can keep both invariants.\n", "", 1),
 		"empty reconsiderWhen": strings.Replace(validYAML, "reconsiderWhen:\n- text: A single type can keep both invariants.\n", "reconsiderWhen: []\n", 1),
-		"binding, no question": strings.Replace(validYAML, "question: Q-2H8M1C0Q4V7A\n", "", 1),
 		"chosen left out":      strings.Replace(validYAML, "  chosen: true\n", "", 1),
 		"capitalized key":      strings.Replace(validYAML, "force:", "Force:", 1),
 		"shadowing key":        validYAML + "FORCE: required\n",

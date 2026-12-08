@@ -1,0 +1,15 @@
+id: A-GE7Q0RHN5JA8
+target:
+  decision: D-JNGY9P1H09PK
+force: preferred
+text: Every check after a change, the session's snapshots and the worktree package are built on finding changes from the Git working tree between observations. Undoing it means rewriting how changes are found and the worktree tests. Undoing it would invalidate much that was built on it since it was made, so its force is raised to preferred under D-DE5681QWE47Z.
+provenance:
+  source: code at git:9becbb6
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+recorded:
+  at: '2026-12-08T00:46:19Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: 9becbb632c78ba9c94402341ad494ab3ab319816

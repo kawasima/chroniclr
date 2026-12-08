@@ -58,6 +58,8 @@ type Provenance struct {
 type Consequences struct {
 	Expected          []string `json:"expected,omitempty" yaml:"expected,omitempty" render:"text"`
 	AcceptedTradeoffs []string `json:"acceptedTradeoffs,omitempty" yaml:"acceptedTradeoffs,omitempty" render:"text"`
+	// Reversal is what undoing the decision later would mean redoing.
+	Reversal string `json:"reversal,omitempty" yaml:"reversal,omitempty" render:"text"`
 }
 
 // Reconsideration states what would justify revisiting the decision.

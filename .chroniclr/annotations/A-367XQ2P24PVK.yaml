@@ -1,0 +1,15 @@
+id: A-367XQ2P24PVK
+target:
+  decision: D-WNTJT52TCHBF
+force: preferred
+text: The session state keeps changes, readings and notices per working tree for the session's work, and D-QVCVFA8QGY37 and the end-of-turn check are written against it. Undoing it means rewriting the state and when the hooks settle a tree. Undoing it would invalidate much that was built on it since it was made, so its force is raised to preferred under D-DE5681QWE47Z.
+provenance:
+  source: code at git:9becbb6
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+recorded:
+  at: '2026-12-08T00:46:19Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: 9becbb632c78ba9c94402341ad494ab3ab319816

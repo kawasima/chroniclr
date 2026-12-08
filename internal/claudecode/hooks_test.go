@@ -28,7 +28,7 @@ const (
 var rec = decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}
 
 func newDecision(id string, f decision.Force, include string) *decision.Decision {
-	d := &decision.Decision{ID: id, Statement: "statement " + id, Rationale: "because", Force: f,
+	d := &decision.Decision{ID: id, Statement: "statement " + id, Rationale: "because", RecordedForce: f,
 		Scope:          decision.Scope{Include: []string{include}},
 		ReconsiderWhen: []decision.Reconsideration{{Text: "when it stops helping"}},
 		Recorded:       rec}
@@ -514,7 +514,7 @@ func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
 	os.WriteFile(filepath.Join(root, corpus.DirName, "decisions", "D-0000000000X1.yaml"), []byte(": : :"), 0o644)
 	o, _ := read(t, root, "src/ast/Node.java")
 	ctx := o.HookSpecificOutput.AdditionalContext
-	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "could not read 1 decision or withdrawal file(s)") {
+	if !strings.Contains(ctx, preferredID) || !strings.Contains(ctx, "could not read 1 record file(s)") {
 		t.Fatalf("expected notice and warning, got %q", ctx)
 	}
 	if o, _ := read(t, root, "src/x.java"); strings.Contains(o.HookSpecificOutput.AdditionalContext, "could not") {
@@ -527,23 +527,47 @@ func TestBrokenRecordDoesNotStopHooks(t *testing.T) {
 
 // Review P1-2 (second round): an edit straight after a decision file broke,
 // with no Read before it, is not let through as if nothing covered it.
+// A broken withdrawal could hide that a decision no longer applies, and a
+// broken annotation that one binds; a broken question or reframing changes
+// neither, so it does not stop an edit.
 func TestEditTellsWhenTheDecisionsCouldNotAllBeRead(t *testing.T) {
 	t.Parallel()
-	root := fixture(t)
-	explainAll(t, root, preferredID)
-	broken := filepath.Join(root, corpus.DirName, "decisions", "D-0000000000R9.yaml")
-	os.WriteFile(broken, []byte("id: D-0000000000R9\nforce: required\n"), 0o644) // e.g. after a checkout
-	o := edit(t, root, "src/ast/Node.java")
-	if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "D-0000000000R9.yaml could not be read") ||
-		!strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "retry it to go ahead") {
-		t.Fatalf("not told: %+v", o)
-	}
-	if denied(edit(t, root, "src/ast/Node.java")) {
-		t.Fatal("blocked again after being told")
-	}
-	os.WriteFile(broken, []byte("id: [\n"), 0o644) // broken in a new way
-	if !denied(edit(t, root, "src/ast/Node.java")) {
-		t.Fatal("a new problem in the same corpus was not told")
+	for _, c := range []struct {
+		dir, id string
+		stops   bool
+	}{
+		{"decisions", "D-0000000000R9", true},
+		{"withdrawals", "W-0000000000R9", true},
+		{"annotations", "A-0000000000R9", true},
+		{"questions", "Q-0000000000R9", false},
+		{"reframings", "R-0000000000R9", false},
+	} {
+		t.Run(c.dir, func(t *testing.T) {
+			t.Parallel()
+			root := fixture(t)
+			explainAll(t, root, preferredID)
+			broken := filepath.Join(root, corpus.DirName, c.dir, c.id+".yaml")
+			os.MkdirAll(filepath.Dir(broken), 0o755)
+			os.WriteFile(broken, []byte("id: "+c.id+"\nforce: required\n"), 0o644) // e.g. after a checkout
+			o := edit(t, root, "src/ast/Node.java")
+			if !c.stops {
+				if denied(o) {
+					t.Fatalf("stopped: %+v", o)
+				}
+				return
+			}
+			if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, c.id+".yaml could not be read") ||
+				!strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "retry it to go ahead") {
+				t.Fatalf("not told: %+v", o)
+			}
+			if denied(edit(t, root, "src/ast/Node.java")) {
+				t.Fatal("blocked again after being told")
+			}
+			os.WriteFile(broken, []byte("id: [\n"), 0o644) // broken in a new way
+			if !denied(edit(t, root, "src/ast/Node.java")) {
+				t.Fatal("a new problem in the same corpus was not told")
+			}
+		})
 	}
 }
 

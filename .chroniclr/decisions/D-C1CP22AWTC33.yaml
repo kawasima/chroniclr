@@ -1,0 +1,118 @@
+id: D-C1CP22AWTC33
+question: Q-RVWV587RQY71
+statement: A decision states in consequences.reversal what undoing it later would mean redoing; one whose reversal reaches beyond its scope, into what has left the repository, data that would need migrating or work built on it, is recorded as at least preferred, so it is read before every edit in its scope. The recorder judges this; who asked for a decision and how many decisions rest on it are not the measure.
+rationale: 'An architecturally significant requirement is one whose reversal later means large rework, and the agent recording a decision can answer what undoing it would mean redoing, since it knows the design it just made, where it cannot answer whether the decision is important. Raising such a decision to preferred reuses the reading the hooks already require before an edit, so nothing new is delivered and no hook changes. Who stated a requirement is a separate question from whether it is significant, as who said a claim is from whether it is true: constraints an agent found, such as PowerShell 5.1 running hooks, bind the design as much as any a person stated. Counting dependents measures how the corpus is linked, not what undoing costs, and few links are recorded. Required stays for when the person asks, since who may overturn a decision is not how costly it is to undo. This decision is preferred by its own measure: reversal is a field of records that will be published, so removing it would leave published records unreadable.'
+force: preferred
+scope:
+  include:
+  - spec/decision.schema.json
+  - spec/semantics.md
+  - plugin/skills/chroniclr/SKILL.md
+  - internal/decision/deliberation.go
+context: 'The person asked whether Chroniclr tells important decisions from others. Of 38 current decisions, 21 were precedent, among them D-JP586V5BNGJT, the design of checks after a change, while D-TSFV7XWHE8D3, where the text of a force''s meaning lives, was preferred: force followed what was asked when recording, not what a decision was. The session went through a requirement record kind referenced by criteria, required decisions for requirements a person stated, claims cited by criteria to find those statements, and the count of decisions resting on one; the person found each too complex or measuring the wrong thing, and named the measure: what turning a decision over later would cost.'
+criteria:
+- id: K1
+  text: The agent can judge it from what it knows when recording
+  priority: must
+- id: K2
+  text: What is costly to undo reaches an agent before an edit in its scope
+  priority: must
+- id: K3
+  text: 'Simple: no new kind of record, no new delivery'
+  priority: high
+- id: K4
+  text: Published records stay readable
+  priority: must
+options:
+- id: O1
+  text: State the reversal in consequences and raise a decision whose reversal reaches beyond its scope to preferred
+  chosen: true
+- id: O2
+  text: A significance label on each decision
+  chosen: false
+  rejectedBecause: An agent asked whether its own decision is important has nothing to judge by and takes the default, as happened with force.
+- id: O3
+  text: A requirement record kind that criteria reference, delivered with the decisions that serve it
+  chosen: false
+  rejectedBecause: A new kind, links and delivery rule, where reading before an edit already exists.
+- id: O4
+  text: Record requirements a person states as required decisions, and find them through claims that criteria cite
+  chosen: false
+  rejectedBecause: Significance does not follow from who stated a requirement, and tying it to a person puts back the bottleneck an unlimited corpus removed.
+- id: O5
+  text: Take significance from how many current decisions rest on one
+  chosen: false
+  rejectedBecause: It measures links, not what undoing costs, and only 5 relations are recorded among 38 current decisions.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: Force, the one level recorded today, follows what was asked rather than what a decision is.
+  claims:
+  - C1
+- option: O4
+  criterion: K1
+  stance: con
+  text: The criteria that recur across decisions rest only on the agent's own observations, so the corpus cannot show who stated them.
+  claims:
+  - C2
+- option: O1
+  criterion: K4
+  stance: pro
+  text: reversal is optional, so every record already written stays valid.
+  claims:
+  - C4
+claims:
+- id: C1
+  text: Of 38 current decisions, 3 are required, 14 preferred and 21 precedent; D-JP586V5BNGJT, D-G4WG2JWX723N and D-628VH5PKKY5X are precedent and D-TSFV7XWHE8D3 is preferred.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:.chroniclr/decisions
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f2218ae
+- id: C2
+  text: The criteria No hook adds more than HookBudget, Nothing is recorded as told that did not reach the agent and Published records stay readable are must in current decisions and rest only on agent observations or inferences, or on no claim.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:.chroniclr/decisions
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f2218ae
+- id: C3
+  text: An architecturally significant requirement is one whose reversal later means large rework, and the agent should judge it.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: message in the session that added consequences.reversal
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C4
+  text: go test ./... passes and chroniclr validate accepts the corpus with reversal added to the schema.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/render/receipt_test.go and spec/skill_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Decisions costly to undo are read before every edit in their scope, whoever asked for them.
+  acceptedTradeoffs:
+  - The judgment is the recorder's and may be wrong; it is stated in reversal, where a later reader can dispute it with an annotation.
+  - Existing decisions have no reversal and keep their force until superseded.
+  reversal: reversal is a field of decision records, which are published into every corpus that uses it and never change, so taking it out of the schema would leave them unreadable; it could only be left unused. The skill and the spec's rule for force could be changed back.
+reconsiderWhen:
+- text: Agents' reversal judgments are often disputed, or decisions costly to undo are still left precedent.
+- text: Most decisions end up preferred, so reading before an edit no longer singles out what is costly to undo.
+recorded:
+  at: '2026-12-08T00:12:50Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: f2218aed2bc045f843eaa0d86a2fda3578aa080e

@@ -83,9 +83,11 @@ func key(parts ...string) string { return strings.Join(parts, " ") }
 
 // Status is the derived lifecycle of one decision.
 type Status struct {
-	Lifecycle    string   `json:"lifecycle"`
-	SupersededBy []string `json:"supersededBy,omitempty"`
-	WithdrawnBy  []string `json:"withdrawnBy,omitempty"`
+	Lifecycle string `json:"lifecycle"`
+	// Force is the force the decision binds with, raises included (Force).
+	Force        decision.Force `json:"force"`
+	SupersededBy []string       `json:"supersededBy,omitempty"`
+	WithdrawnBy  []string       `json:"withdrawnBy,omitempty"`
 }
 
 // ClaimAssessment is a later verdict on a claim, from an annotation.
@@ -276,6 +278,10 @@ func (c *Corpus) checkCurrent() {
 				c.report(SeverityError, "scope-in-corpus", c.RecordPath(id), []string{id}, []string{key("scope-in-corpus", id, p)},
 					"%s's scope includes %s, but files under %s/ are in no scope; supersede it with a scope that names the code it is about", id, p, DirName)
 			}
+		}
+		if c.Force(id).MustExplain() && c.Decisions[id].Question == "" {
+			c.report(SeverityError, "binding-without-question", c.RecordPath(id), []string{id}, []string{key("binding-without-question", id)},
+				"%s is %s but answers no question; a binding decision names the question it answers, so supersede it with one that names it", id, c.Force(id))
 		}
 	}
 }
@@ -490,7 +496,7 @@ func (c *Corpus) checkClaims() {
 
 // Status returns the derived lifecycle of decision id.
 func (c *Corpus) Status(id string) Status {
-	return Status{Lifecycle: c.lifecycle[id], SupersededBy: c.supersededBy[id], WithdrawnBy: c.withdrawnBy[id]}
+	return Status{Lifecycle: c.lifecycle[id], Force: c.Force(id), SupersededBy: c.supersededBy[id], WithdrawnBy: c.withdrawnBy[id]}
 }
 
 // DiagnosticsOf returns the diagnostics that concern record id.
@@ -512,10 +518,22 @@ func (c *Corpus) DiagnosticsFor(ids ...string) []Diagnostic {
 	return out
 }
 
-// Unreadable returns the files of the given kinds that could not be read.
-// A query that depends on records of those kinds cannot be sure its answer
-// is complete while any exist.
-func (c *Corpus) Unreadable(kinds ...decision.Kind) []Diagnostic {
+// Unreadable returns every record file that could not be read. A query
+// that depends on all of the records cannot be sure its answer is complete
+// while any exist.
+func (c *Corpus) Unreadable() []Diagnostic { return slices.Clone(c.loadProblems) }
+
+// statusKinds are the kinds of record a decision's Status is derived from:
+// whether it is current and the force it binds with. The list is held to
+// the derivation by a test that removes each kind and compares.
+var statusKinds = []decision.Kind{decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation}
+
+// UnreadableForStatus returns the files that could not be read and could
+// change a decision's Status. An answer about which decisions apply, and
+// how strongly, is complete only when there are none.
+func (c *Corpus) UnreadableForStatus() []Diagnostic { return c.unreadable(statusKinds...) }
+
+func (c *Corpus) unreadable(kinds ...decision.Kind) []Diagnostic {
 	var out []Diagnostic
 	for _, d := range c.loadProblems {
 		if slices.Contains(kinds, d.kind) {
@@ -583,6 +601,25 @@ func (c *Corpus) AnnotationsOf(decisionID string) []*decision.Annotation {
 		out = append(out, c.Annotations[aid])
 	}
 	return out
+}
+
+// Force is the force a decision binds later work with: the strongest of
+// the force it was recorded with and the forces annotations raise it to.
+// It is derived like the lifecycle, so the record keeps its own force, and
+// it does not depend on the order of the annotations. Every reader of a
+// decision's force asks here; the stored field is the recorded force.
+func (c *Corpus) Force(id string) decision.Force {
+	d := c.Decisions[id]
+	if d == nil {
+		return ""
+	}
+	f := d.RecordedForce
+	for _, aid := range c.annotationsOf[id] {
+		if g := c.Annotations[aid].Force; g.Stronger(f) {
+			f = g
+		}
+	}
+	return f
 }
 
 // WithdrawalsOf returns the withdrawals of a decision, in ID order.

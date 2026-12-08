@@ -13,7 +13,7 @@ func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int
 	ch = readable(ch)
 	d := ch.Decision
 	var b strings.Builder
-	fmt.Fprintf(&b, "Force: %s. %s Status: %s.\n", d.Force, d.Force.Meaning(), ch.Status.Lifecycle)
+	fmt.Fprintf(&b, "%s Status: %s.\n", forceLine(ch.Status), ch.Status.Lifecycle)
 	diagnostics(&b, ch.Diagnostics)
 	incompleteNote(&b, len(ch.Unreadable), "this list", inv)
 	b.WriteString("\nThis lists everything the decision rests on and what was set aside, with what to weigh in each. It does not argue for or against the decision.\n")
@@ -71,7 +71,7 @@ func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int
 	b.WriteString(reconsiderBlock(d).written())
 	b.WriteString(list("Decisions it rests on", "", len(ch.Foundations), func(i int) entry {
 		f := ch.Foundations[i]
-		en := decisionEntry(f.Type, f.Decision, f.Lifecycle)
+		en := decisionEntry(f.Type, f.Decision, f.Status)
 		for _, dg := range f.Diagnostics {
 			en.detail += "  " + diagnosticLabel(dg) + ": " + indent(dg.Message, "    ") + "\n"
 		}

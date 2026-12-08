@@ -175,6 +175,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "reversal": {
+          "$ref": "#/$defs/text",
+          "description": "What undoing the decision later would invalidate of what was built on it: code, tests and decisions written against it, data stored in its form, formats, outputs and interfaces others rely on."
         }
       }
     },
@@ -410,27 +414,5 @@
       "pattern": "\\S",
       "description": "Text that is not blank."
     }
-  },
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "force": {
-            "enum": [
-              "required",
-              "preferred"
-            ]
-          }
-        },
-        "required": [
-          "force"
-        ]
-      },
-      "then": {
-        "required": [
-          "question"
-        ]
-      }
-    }
-  ]
+  }
 }

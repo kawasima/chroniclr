@@ -11,7 +11,8 @@ import (
 
 // Match is a decision whose scope covers a path.
 type Match struct {
-	Decision  *decision.Decision
+	Decision *decision.Decision
+	corpus.Status
 	MatchedBy string // the include pattern that matched
 	// Diagnostics are the corpus problems that concern the decision.
 	Diagnostics []corpus.Diagnostic
@@ -21,9 +22,10 @@ type Match struct {
 // with whether the corpus could be searched completely.
 type Resolution struct {
 	Matches []Match
-	// Complete is false when decision or withdrawal files could not be
-	// read: one of them might cover the path, or withdraw a match. It says
-	// nothing about decisions that were never recorded.
+	// Complete is false when a file that could change which decisions apply
+	// or their force could not be read (corpus.UnreadableForStatus): it might
+	// cover the path, withdraw a match or raise one. It says nothing about
+	// decisions that were never recorded.
 	Complete bool
 	// Unreadable lists the files that make the resolution incomplete.
 	Unreadable []corpus.Diagnostic
@@ -34,7 +36,7 @@ type Resolution struct {
 // ID. Superseded and withdrawn decisions are history: explain still shows
 // them, but they no longer apply. Files under .chroniclr/ are never in scope.
 func Resolve(c *corpus.Corpus, rels ...string) Resolution {
-	unreadable := c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
+	unreadable := c.UnreadableForStatus()
 	res := Resolution{Complete: len(unreadable) == 0, Unreadable: unreadable}
 	for _, rel := range rels {
 		if corpus.InCorpusDir(rel) {
@@ -42,19 +44,20 @@ func Resolve(c *corpus.Corpus, rels ...string) Resolution {
 		}
 	}
 	for _, d := range c.Decisions {
-		if c.Status(d.ID).Lifecycle != corpus.Current {
+		st := c.Status(d.ID)
+		if st.Lifecycle != corpus.Current {
 			continue
 		}
 		if p, ok := corpus.MatchScope(d.Scope, rels...); ok {
-			res.Matches = append(res.Matches, Match{Decision: d, MatchedBy: p, Diagnostics: c.DiagnosticsFor(d.ID, d.Question)})
+			res.Matches = append(res.Matches, Match{Decision: d, Status: st, MatchedBy: p, Diagnostics: c.DiagnosticsFor(d.ID, d.Question)})
 		}
 	}
 	sort.Slice(res.Matches, func(i, j int) bool {
-		a, b := res.Matches[i].Decision, res.Matches[j].Decision
+		a, b := res.Matches[i], res.Matches[j]
 		if a.Force != b.Force {
 			return a.Force.Stronger(b.Force) // stronger first
 		}
-		return a.ID < b.ID
+		return a.Decision.ID < b.Decision.ID
 	})
 	return res
 }

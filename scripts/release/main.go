@@ -99,12 +99,12 @@ func run(before string) error {
 // records under root, or nil if there is none.
 func rule(root string) (*decision.Decision, error) {
 	c := corpus.Load(root)
-	if u := c.Unreadable(decision.KindDecision, decision.KindWithdrawal); len(u) > 0 {
+	if u := c.UnreadableForStatus(); len(u) > 0 {
 		return nil, fmt.Errorf("%s: %s", root, u[0].Message)
 	}
 	var found []*decision.Decision
 	for _, d := range c.Decisions {
-		if d.Question == question && d.Force == decision.ForceRequired && c.Status(d.ID).Lifecycle == corpus.Current {
+		if d.Question == question && c.Force(d.ID) == decision.ForceRequired && c.Status(d.ID).Lifecycle == corpus.Current {
 			found = append(found, d)
 		}
 	}

@@ -270,7 +270,7 @@ func TestWhatIsToldOnceGoesBeforeWhatComesBack(t *testing.T) {
 		func() { n.add("News.") })
 	got := n.String()
 	decisions := strings.Index(got, "Heading")
-	for _, once := range []string{"could not read 1 decision or withdrawal file", "News."} {
+	for _, once := range []string{"could not read 1 record file", "News."} {
 		if i := strings.Index(got, once); i < 0 || decisions < 0 || i > decisions {
 			t.Fatalf("%q is not before the decisions:\n%s", once, got)
 		}

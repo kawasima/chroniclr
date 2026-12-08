@@ -495,7 +495,7 @@ func TestResolveSaysWhenItCouldNotCheckEverything(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, ".chroniclr", "decisions"), 0o755)
 	os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", "D-0000000000B9.yaml"), []byte("id: [\n"), 0o644)
 	r := run(t, dir, "", nil, "resolve", "--path", "src/A.java")
-	if strings.Contains(r.stdout, "No decisions cover") || !strings.Contains(r.stdout, "Incomplete: 1 decision or withdrawal file(s) could not be read") {
+	if strings.Contains(r.stdout, "No decisions cover") || !strings.Contains(r.stdout, "Incomplete: 1 record file(s) could not be read") {
 		t.Fatalf("incomplete resolve:\n%s", r.stdout)
 	}
 	if r := run(t, dir, "", nil, "resolve", "--path", "src/A.java", "--json"); !strings.Contains(r.stdout, `"complete": false`) {
@@ -611,7 +611,7 @@ func TestSuggestedResolveWorksFromWhereTheAgentIs(t *testing.T) {
 	for i := range 12 { // more than one notice lists
 		id := fmt.Sprintf("D-00000000%04d", i)
 		corpustest.Write(t, repo, id, &decision.Decision{ID: id, Statement: fmt.Sprintf("Decision %d", i), Rationale: "r",
-			Force: decision.ForcePrecedent, Scope: decision.Scope{Include: []string{"src/**"}},
+			RecordedForce: decision.ForcePrecedent, Scope: decision.Scope{Include: []string{"src/**"}},
 			ReconsiderWhen: []decision.Reconsideration{{Text: "x"}}, Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}})
 	}
 	target := filepath.Join(repo, "src", "A.java")
@@ -727,7 +727,7 @@ func TestResolveContinuesFromASubdirectoryWithAnAwkwardPath(t *testing.T) {
 	long := strings.Repeat("A statement long enough to fill pages. ", 8) // clipped to 300 bytes per line
 	for i := range 60 {                                                  // 60 lines of about 330 bytes exceed one 16 KiB page
 		id := fmt.Sprintf("D-00000000%04d", i)
-		data, err := corpus.EncodeYAML(&decision.Decision{ID: id, Statement: fmt.Sprintf("%d %s", i, long), Rationale: "r", Force: decision.ForcePrecedent,
+		data, err := corpus.EncodeYAML(&decision.Decision{ID: id, Statement: fmt.Sprintf("%d %s", i, long), Rationale: "r", RecordedForce: decision.ForcePrecedent,
 			Scope: decision.Scope{Include: []string{"**"}}, ReconsiderWhen: []decision.Reconsideration{{Text: "x"}},
 			Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "agent"}})
 		if err != nil {
@@ -863,5 +863,46 @@ func TestTheReadmeListsEveryCommand(t *testing.T) {
 	}
 	for name := range listed {
 		t.Errorf("README lists %s, which is no command", name)
+	}
+}
+
+// A raise applies to the decision in effect, is refused where it would
+// leave a binding decision without a question, and is what a successor
+// inherits and is said to give up.
+func TestARaiseIsWhatSupersedeKeeps(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	run(t, dir, "", nil, "init")
+	q := recordJSON(t, dir, `{"text":"How to represent nodes?"}`, "question", "record")
+	body := `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"s","scope":{"include":["src/**"]},"question":"` + q + `"}`
+	raise := func(id string) result {
+		return run(t, dir, `{"target":{"decision":"`+id+`"},"force":"preferred","text":"built on since","provenance":{"assertedBy":"agent","source":"code:x","extraction":"observation"}}`, nil, "annotate")
+	}
+	loose := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"t","scope":{"include":["lib/**"]}}`, "record")
+	if r := raise(loose); r.code == 0 || !strings.Contains(r.stderr, "question") {
+		t.Fatalf("raise of a decision without a question: code %d, %s", r.code, r.stderr)
+	}
+	d := recordJSON(t, dir, body, "record")
+	if r := raise(d); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if out := run(t, dir, "", nil, "explain", d).stdout; !strings.Contains(out, "Force: preferred.") || !strings.Contains(out, "on the decision, raising its force to preferred") {
+		t.Fatalf("explain does not say the force was raised:\n%s", out)
+	}
+	ev, _ := json.Marshal(map[string]any{"session_id": sessionID(t, "raise"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+		"tool_input": map[string]any{"file_path": filepath.Join(dir, "src", "A.java")}})
+	if r := run(t, dir, string(ev), nil, "hook"); !strings.Contains(r.stdout, `"permissionDecision":"deny"`) || !strings.Contains(r.stdout, d+" [preferred]") {
+		t.Fatalf("an edit under a raised precedent was not refused: %s", r.stdout)
+	}
+	next := recordJSON(t, dir, body, "supersede", d)
+	if r := raise(d); r.code == 0 || !strings.Contains(r.stderr, "not current") {
+		t.Fatalf("raise of a replaced decision: code %d, %s", r.code, r.stderr)
+	}
+	if out := run(t, dir, "", nil, "explain", next).stdout; !strings.Contains(out, "Force: preferred.") {
+		t.Fatalf("successor without force did not inherit the raise:\n%s", out)
+	}
+	r := run(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"s","scope":{"include":["src/**"]},"force":"precedent"}`, nil, "supersede", next)
+	if r.code != 0 || !strings.Contains(r.stderr, "weaker than "+next+" (preferred)") {
+		t.Fatalf("weakening a raised decision: code %d, %s", r.code, r.stderr)
 	}
 }

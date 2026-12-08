@@ -176,14 +176,14 @@ func TestPublishRefusesWhileTheCorpusCannotBeReadWhole(t *testing.T) {
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	first := sampleDecision("D-0000000000D1", "src/**")
 	first.Question = "Q-0000000000Q1"
-	first.Force = decision.ForceRequired
+	first.RecordedForce = decision.ForceRequired
 	mustCreate(t, root, first)
 	path := filepath.Join(root, DirName, "decisions", "D-0000000000D1.yaml")
 	data, _ := os.ReadFile(path)
 	os.WriteFile(path, append([]byte("<<<<<<< HEAD\n"), data...), 0o644)
 	_, _, err := Publish(root, decision.KindDecision, func(c *Corpus, id string) (Record, error) {
 		d := sampleDecision(id, "src/**")
-		d.Question, d.Force = "Q-0000000000Q1", decision.ForceRequired
+		d.Question, d.RecordedForce = "Q-0000000000Q1", decision.ForceRequired
 		return d, nil
 	})
 	var inc *IncompleteError

@@ -19,12 +19,12 @@ import (
 func explanation(statement, context string) *query.Explanation {
 	return &query.Explanation{
 		Decision: &decision.Decision{
-			ID: "D-7K3F9Q2M8X4C", Statement: statement, Rationale: "because", Context: context, Force: decision.ForceRequired,
+			ID: "D-7K3F9Q2M8X4C", Statement: statement, Rationale: "because", Context: context, RecordedForce: decision.ForceRequired,
 			Scope:          decision.Scope{Include: []string{"src/**"}},
 			ReconsiderWhen: []decision.Reconsideration{{Text: "never"}},
 			Recorded:       decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"},
 		},
-		Status: corpus.Status{Lifecycle: corpus.Current},
+		Status: corpus.Status{Lifecycle: corpus.Current, Force: decision.ForceRequired},
 	}
 }
 
@@ -233,7 +233,7 @@ func TestWithdrawalReasonIsShown(t *testing.T) {
 	t.Parallel()
 	e := explanation("Keep.", "")
 	before := e.ContentHash()
-	e.Status = corpus.Status{Lifecycle: corpus.Withdrawn, WithdrawnBy: []string{"W-0000000000W1"}}
+	e.Status = corpus.Status{Lifecycle: corpus.Withdrawn, Force: e.Status.Force, WithdrawnBy: []string{"W-0000000000W1"}}
 	e.Withdrawals = []*decision.Withdrawal{{ID: "W-0000000000W1", Decision: e.Decision.ID, Reason: "The parser was replaced.",
 		Recorded: decision.Recorded{At: "2026-12-06T00:00:00Z", By: "human:maintainer"}}}
 	out := page(t, e, 1)
@@ -264,7 +264,7 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 	other := &decision.Question{ID: "Q-000000000002", Text: text()}
 	e.Reframings = []query.ReframedQuestion{{Reframing: &decision.Reframing{ID: "R-000000000001", From: d.Question, To: other.ID, Relation: "broader", Reason: text()}, Other: other}}
 	d.ReconsiderWhen = nil
-	d.Consequences = &decision.Consequences{}
+	d.Consequences = &decision.Consequences{Reversal: text()}
 	for i := range 9 {
 		d.ReconsiderWhen = append(d.ReconsiderWhen, decision.Reconsideration{Text: text()})
 		d.Criteria = append(d.Criteria, decision.Criterion{ID: fmt.Sprintf("K%d", i+1), Text: text()})
@@ -424,6 +424,9 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 		},
 		"tradeoff": func(e *query.Explanation, s string) {
 			e.Decision.Consequences = &decision.Consequences{AcceptedTradeoffs: []string{s}}
+		},
+		"reversal": func(e *query.Explanation, s string) {
+			e.Decision.Consequences = &decision.Consequences{Reversal: s}
 		},
 		"annotation": func(e *query.Explanation, s string) {
 			a := annotation()

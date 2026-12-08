@@ -1,0 +1,14 @@
+id: A-GTRYPV91RW6T
+target:
+  decision: D-XQ5RFGRCW410
+text: Under D-KFX0QHARDEV6 decisions that much was built on are preferred. Applying it to the current corpus raised eight precedents, after which 13 binding decisions (2 required, 11 preferred) cover internal/claudecode/hooks.go and 11 cover internal/session/state.go. An edit of hooks.go requires eight of them, chosen by force and then ID; the other five are named with the edit by their statements. Which costly decisions an edit requires is then decided by ID, not by how much was built on each.
+provenance:
+  source: chroniclr resolve --path internal/claudecode/hooks.go and internal/session/state.go on feature/reversal
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-08T00:25:45Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: f2dde26ad7f932d33cbfc592ce9a1e59d90a1488

@@ -30,7 +30,7 @@ func TestResolveOrdersByForceThenID(t *testing.T) {
 			mustCreate(t, root, d.question, &decision.Question{ID: d.question, Text: "q", Recorded: rec})
 		}
 		r := newDecision(d.id, "s")
-		r.Question, r.Force = d.question, d.force
+		r.Question, r.RecordedForce = d.question, d.force
 		mustCreate(t, root, r.ID, r)
 	}
 	c := corpus.Load(root)

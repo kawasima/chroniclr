@@ -25,7 +25,7 @@ func newRoot(t *testing.T) string {
 
 func sampleDecision(id string, include ...string) *decision.Decision {
 	return &decision.Decision{
-		ID: id, Statement: "statement of " + id, Rationale: "because", Force: decision.ForcePrecedent,
+		ID: id, Statement: "statement of " + id, Rationale: "because", RecordedForce: decision.ForcePrecedent,
 		Scope:          decision.Scope{Include: include},
 		ReconsiderWhen: []decision.Reconsideration{{Text: "when it no longer helps"}},
 		Recorded:       rec,
@@ -116,12 +116,8 @@ func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
 	root := newRoot(t)
 	noReason := sampleDecision("D-0000000000A1", "src/**")
 	noReason.ReconsiderWhen = nil
-	binding := sampleDecision("D-0000000000B2", "src/**")
-	binding.Force = decision.ForceRequired // without a question
-	for _, d := range []*decision.Decision{noReason, binding} {
-		if _, err := Create(root, d.ID, d); err == nil {
-			t.Errorf("%s written", d.ID)
-		}
+	if _, err := Create(root, noReason.ID, noReason); err == nil {
+		t.Errorf("%s written", noReason.ID)
 	}
 	if c := Load(root); len(c.Decisions)+len(c.Diagnostics) != 0 {
 		t.Fatalf("files were left: %v %v", c.Decisions, c.Diagnostics)
@@ -178,7 +174,7 @@ func TestAFileWhereRecordsBelongIsAnUnreadableKind(t *testing.T) {
 	root := newRoot(t)
 	os.WriteFile(filepath.Join(root, DirName, "withdrawals"), []byte("x"), 0o644)
 	c := Load(root)
-	if u := c.Unreadable(decision.KindWithdrawal); len(u) != 1 || !strings.Contains(u[0].Message, ".chroniclr/withdrawals could not be read") {
+	if u := c.unreadable(decision.KindWithdrawal); len(u) != 1 || !strings.Contains(u[0].Message, ".chroniclr/withdrawals could not be read") {
 		t.Errorf("unreadable withdrawals: %+v", u)
 	}
 	// Any ID may be among decisions that could not be listed.

@@ -147,7 +147,7 @@ func runResolve(env Env, args []string) error {
 		}
 		items := []item{}
 		for _, m := range res.Matches {
-			items = append(items, item{m.Decision.ID, m.Decision.Force, m.Decision.Statement, m.MatchedBy, m.Diagnostics})
+			items = append(items, item{m.Decision.ID, m.Force, m.Decision.Statement, m.MatchedBy, m.Diagnostics})
 		}
 		unreadable := []corpus.Diagnostic{}
 		unreadable = append(unreadable, res.Unreadable...)
@@ -164,7 +164,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Incomplete: not every spelling of %s could be found (%s). Listed are the decisions whose scopes hold %s; a spelling not found could put it in the scope of another, or in an exclusion of one listed.\n\n", shown, unspelled, words(rels))
 	}
 	if !res.Complete {
-		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
+		fmt.Fprintf(&b, "Incomplete: %d record file(s) could not be read, so decisions covering %s, or their force, may be missing or out of date:\n", len(res.Unreadable), shown)
 		for _, d := range res.Unreadable {
 			fmt.Fprintf(&b, "- %s\n", plain.OneLine(d.Message))
 		}
@@ -179,7 +179,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Decisions covering %s:\n", shown)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, plain.OneLine(m.Decision.Statement), plain.Line(m.MatchedBy))
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Force, plain.OneLine(m.Decision.Statement), plain.Line(m.MatchedBy))
 		for _, d := range m.Diagnostics {
 			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, plain.OneLine(d.Message))
 		}

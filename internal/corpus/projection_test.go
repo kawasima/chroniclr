@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -266,5 +267,75 @@ func TestAStatementTooLongForASummaryIsAnError(t *testing.T) {
 	mustCreate(t, root, grown)
 	if !hasDiagnostic(Load(root).Errors(), "statement-too-long", "D-0000000000A3") {
 		t.Error("a statement over the bound as shown is not reported")
+	}
+}
+
+func raise(id, target string, f decision.Force) *decision.Annotation {
+	return &decision.Annotation{ID: id, Target: decision.Target{Decision: target}, Force: f, Text: "built on since",
+		Provenance: decision.Provenance{AssertedBy: "agent", RecordedBy: "agent", Extraction: "observation", Source: "code:x"}, Recorded: rec}
+}
+
+// A raise is knowledge about the decision, not a new decision: the force it
+// binds with is the strongest of its own and its raises, in any order, and
+// everything recorded about it stays with it.
+func TestARaiseKeepsTheDecision(t *testing.T) {
+	t.Parallel()
+	const id = "D-0000000000A1"
+	for name, c := range map[string]struct {
+		raises []decision.Force
+		want   decision.Force
+	}{
+		"none":                 {nil, decision.ForcePrecedent},
+		"to preferred":         {[]decision.Force{decision.ForcePreferred}, decision.ForcePreferred},
+		"strongest, any order": {[]decision.Force{decision.ForceRequired, decision.ForcePreferred}, decision.ForceRequired},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := newRoot(t)
+			mustCreate(t, root, question("Q-0000000000Q1"))
+			d := claimed("confirmed")
+			d.Question = "Q-0000000000Q1"
+			d.Relations = []decision.Relation{{Type: "conflicts_with", Target: "D-0000000000B1"}}
+			mustCreate(t, root, d)
+			b := sampleDecision("D-0000000000B1", "src/**")
+			mustCreate(t, root, b)
+			mustCreate(t, root, annotation("A-0000000000V1", "C1", "refuted"))
+			for i, f := range c.raises {
+				mustCreate(t, root, raise(fmt.Sprintf("A-00000000000%d", i), id, f))
+			}
+			co := Load(root)
+			if st := co.Status(id); st.Force != c.want || st.Lifecycle != Current {
+				t.Errorf("status %+v, want force %s", st, c.want)
+			}
+			if co.Decisions[id].RecordedForce != decision.ForcePrecedent {
+				t.Error("the record's own force changed")
+			}
+			if got := codes(co.DiagnosticsOf(id)); !slices.Contains(got, "conflict") || !slices.Contains(got, "claim-conflict") {
+				t.Errorf("a raise hid what is recorded about the decision: %v", got)
+			}
+		})
+	}
+}
+
+// A binding decision names its question, whether it was recorded binding
+// or raised; the rule is one, on the force it binds with.
+func TestABindingDecisionNamesItsQuestion(t *testing.T) {
+	t.Parallel()
+	recorded := sampleDecision("D-0000000000A1", "src/**")
+	recorded.RecordedForce = decision.ForcePreferred
+	for name, records := range map[string][]Record{
+		"recorded": {recorded},
+		"raised":   {sampleDecision("D-0000000000A1", "src/**"), raise("A-0000000000R1", "D-0000000000A1", decision.ForcePreferred)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := newRoot(t)
+			for _, r := range records {
+				mustCreate(t, root, r)
+			}
+			if got := codes(Load(root).DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"binding-without-question"}) {
+				t.Errorf("got %v", got)
+			}
+		})
 	}
 }

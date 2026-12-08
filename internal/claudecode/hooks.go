@@ -397,13 +397,14 @@ func (h *handler) sessionStart() *output {
 		var repoWide []pendingDecision
 		for _, id := range sortedDecisionIDs(c) {
 			d := c.Decisions[id]
-			if c.Status(id).Lifecycle != corpus.Current {
+			st := c.Status(id)
+			if st.Lifecycle != corpus.Current {
 				continue
 			}
 			current++
-			if d.Force == "required" && coversRepository(d.Scope) {
+			if st.Force == decision.ForceRequired && coversRepository(d.Scope) {
 				if e, err := query.Explain(c, id); err == nil && !ctx.Notified(id, e.ContentHash()) {
-					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d}, e.ContentHash()})
+					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d, Status: st}, e.ContentHash()})
 				}
 			}
 		}
@@ -548,7 +549,7 @@ func markEdited(s *session.State, root string) {
 const StopChecklist = `Before you finish, check whether this turn produced design knowledge that later sessions will need. Chroniclr keeps it; the code alone will not.
 - Did you settle a question the code will not explain by itself? Record it with ` + "`chroniclr record`" + ` (and ` + "`chroniclr question record`" + ` for a new question).
 - Did you replace or drop a recorded decision, merged or not? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `. Only a record that was itself written wrong, whose corrected form records the same decision and which is not on the default branch, is recorded again instead (see the chroniclr skill).
-- Did you learn something about an existing decision, such as a claim that turned out true or false? Use ` + "`chroniclr annotate`" + `.
+- Did you learn something about an existing decision, such as a claim that turned out true or false? Use ` + "`chroniclr annotate`" + `. Did this work build on a decision so that undoing it would now invalidate something of another kind than its record says, or enough to raise its force? Raise it with an annotation (see the chroniclr skill), not a supersession.
 - Did you reject an option worth remembering? Put it in the decision's options with rejectedBecause.
 - Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.
 If none applies, say so in one line and stop. Do not invent a decision to satisfy this check.`
@@ -660,7 +661,7 @@ func (p pendingDecision) line() string {
 	if n := len(p.Diagnostics); n > 0 {
 		note = fmt.Sprintf(" (%d problem(s) reported; explain shows them)", n)
 	}
-	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Decision.Force, plain.OneLine(p.Decision.Statement), note)
+	return fmt.Sprintf("- %s [%s] %s%s", p.Decision.ID, p.Force, plain.OneLine(p.Decision.Statement), note)
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget, n *notice) bool {
@@ -812,7 +813,7 @@ func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diag
 	for _, d := range ds {
 		ls = append(ls, "- "+plain.OneLine(d.Message))
 	}
-	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
+	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d record file(s)%s, so the decisions listed for this code, or their force, may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
 	deliveredProblems(s, root, ds, shown, reached)
 	return reached
@@ -822,7 +823,7 @@ func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diag
 // returned, into those an edit requires reading and the rest.
 func requiredReading(ds []pendingDecision, limit int) (required, beyond []pendingDecision) {
 	for _, d := range ds {
-		if d.Decision.Force.MustExplain() {
+		if d.Force.MustExplain() {
 			required = append(required, d)
 		}
 	}

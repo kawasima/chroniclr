@@ -173,7 +173,7 @@ func newID(k decision.Kind) string {
 // question of its own, written to root.
 func realistic(root string, i int, force decision.Force, include string) *decision.Decision {
 	d := &decision.Decision{
-		ID: newID(decision.KindDecision), Statement: fmt.Sprintf("Decision %d. %s", i, text), Rationale: text, Force: force,
+		ID: newID(decision.KindDecision), Statement: fmt.Sprintf("Decision %d. %s", i, text), Rationale: text, RecordedForce: force,
 		Scope:    decision.Scope{Include: []string{include}},
 		Context:  text + "\n" + text,
 		Criteria: []decision.Criterion{{ID: "K1", Text: text, Priority: "must"}, {ID: "K2", Text: text, Priority: "low"}},

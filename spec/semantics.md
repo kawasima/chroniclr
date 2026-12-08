@@ -11,7 +11,7 @@ The corpus is the `.chroniclr/` directory at the repository root. It holds five 
 | Question | `questions/` | `Q-` | A problem that is decided, possibly more than once over time |
 | Decision | `decisions/` | `D-` | A snapshot of one answer to a question and of the deliberation behind it |
 | Withdrawal | `withdrawals/` | `W-` | Takes a decision out of effect without replacing it |
-| Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, or a verdict on one of its claims |
+| Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, a verdict on one of its claims, or a raise of its force |
 | Reframing | `reframings/` | `R-` | A relation between two questions, typically that one is broader than the other |
 
 A file is named after the ID of the record it holds (`D-7K3F9Q2M8X4C.yaml`). An ID is its kind letter, a hyphen and 12 characters of Crockford Base32 (60 random bits). IDs carry no order and no meaning. Tools may accept any unique prefix of an ID that has at least two characters after the hyphen as input, but records always store full IDs.
@@ -29,7 +29,7 @@ Records are YAML restricted to the JSON data model. The same rules apply to JSON
 
 Comments are allowed and carry no meaning. Values are interpreted by YAML 1.2 core rules; quote strings that would otherwise read as numbers or booleans. Keys match field names exactly, including case, and `null` is not a value: leave the field out instead.
 
-Writers produce the same bytes for the same record: fields in schema order, two-space indentation, no line folding, block scalars for text with line breaks.
+A record that uses a field added in a later release cannot be read by an earlier command, so everyone working on a corpus uses a release at least as new as its newest field. Writers produce the same bytes for the same record: fields in schema order, two-space indentation, no line folding, block scalars for text with line breaks.
 
 ## Invariants
 
@@ -55,13 +55,13 @@ The CLI upholds immutability and atomic creation, for drafts as for published re
 
 ## Decisions
 
-`statement` is what was chosen and `rationale` why, in a few sentences. Both are required, as are `scope` and `reconsiderWhen`. A `required` or `preferred` decision must name its `question`. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
+`statement` is what was chosen and `rationale` why, in a few sentences. Both are required, as are `scope` and `reconsiderWhen`. A decision whose force, raises included, is `required` or `preferred` names its `question`: competing answers and a successor's question are found through it. A decision that names none is raised by a successor that names it, since what a decision answers is part of its record; the successor's `reversal` and force say what the raise would have. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
 
 - `criteria` are the axes the options were judged on, with the `priority` each had at the time. A change in priorities can change the right answer even when facts and options are unchanged, which is why the weights are part of the record.
 - `options` are the answers considered. Every option states `chosen`, and exactly one is `true`. A rejected option may say why in `rejectedBecause`.
 - `arguments` are reasons for (`pro`) or against (`con`) an option, optionally with respect to a criterion, resting on claims.
 - `claims` are the statements the arguments rest on. See below.
-- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly.
+- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly, and in `reversal` what undoing the decision later would invalidate of what was built on it, as foreseen when it was made.
 - `reconsiderWhen` states what would justify revisiting the decision, with at least one condition. It is what keeps a recorded decision revisable rather than fixed.
 - `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual.
 
@@ -77,7 +77,11 @@ A decision answers at most one question. A decision without a question is allowe
 | `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
 | `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
 
-`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
+`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision whose reversal would invalidate much of what was built on it, such as code, tests and decisions written against it, data stored in its form, or formats, outputs and interfaces others rely on, has at least `preferred` as its force, so the hooks treat it as binding: what is costly to undo is what an agent must not miss. That is a floor, not a value: a successor still keeps a stronger force it inherits. The recorder judges it and states it in `reversal`. Redoing the decision's own implementation does not count, since every reversal does that, and neither whether its effects cross its scope, who asked for it nor how many decisions name it is the measure.
+
+What is built on a decision grows after it is made, while the decision stays what it was. So a decision costlier to undo than when it was made is not superseded: an annotation with `force` raises it (see Annotations), and the decision keeps its ID, its relations, its annotations and the verdicts on its claims. The force a decision binds with is derived, like its lifecycle: the strongest of the force it was recorded with and the forces its annotations raise it to. It does not depend on the order of the annotations, so raises recorded on parallel branches add up. Everything this document says a force asks of later work, what the hooks require, the order they tell in, and a successor's default, is of the force as derived; the record keeps the force it was written with. Only a new decision binds less: an annotation never lowers a force.
+
+A decision that supersedes others defaults to the strongest force among them, raises included, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's recorded force never depends on what happens to its predecessors later; a raise of a predecessor recorded later, as on another branch, stays with the predecessor like any annotation. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
 
 ### Scope
 
@@ -103,9 +107,10 @@ Actors are written `human`, `human:<name>`, `agent` or `agent:<name>`.
 
 ## Annotations
 
-An annotation adds knowledge found after a decision was made, without changing the decision.
+An annotation adds knowledge found after a decision was made, without changing what was decided.
 
 - With `target.claim` and `status`, it is a later verdict on that claim.
+- With `force`, it raises the decision to that force, `preferred` or `required`, because what was built on the decision since makes it costlier to undo than the decision and its annotations say; its text says what. It names no claim and has no status. It is recorded only for a decision that is current and names its question, and only when the force should rise or what undoing the decision would invalidate is of another kind than recorded, not for each use or test added.
 - Otherwise it is later-found context about the decision.
 
 Reasons found later are not reasons the decision had. They are shown apart from the decision's own deliberation.
@@ -128,7 +133,7 @@ A decision may supersede several decisions. That is how a fork is merged: when p
 
 Only current decisions apply to code. Superseded and withdrawn decisions remain readable as history.
 
-A refuted claim, or conflicting verdicts on a claim, produce a warning on the decision. They never change its lifecycle or its force: whether the decision still stands is for a person or an agent to judge, and to record.
+A refuted claim, or conflicting verdicts on a claim, produce a warning on the decision. They never change its lifecycle or its force, which only an annotation with `force` raises: whether the decision still stands is for a person or an agent to judge, and to record.
 
 ## Questions and reframings
 
@@ -152,6 +157,7 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 | `derivation-cycle` | error | `based_on` and `refines` form a cycle. |
 | `question-cycle` | error | The question hierarchy has a cycle. |
 | `scope-in-corpus` | error | A current decision's scope includes a pattern under `.chroniclr/`, where no scope applies. |
+| `binding-without-question` | error | A current decision whose force, raises included, is `required` or `preferred` answers no question. |
 | `statement-too-long` | error | A current decision's statement takes more than 2048 bytes as shown, more than every summary can show whole with the rest of what an edit requires. |
 | `fork` | error | A decision has more than one current successor. |
 | `competing-answers` | error | More than one current decision answers the same question. |
@@ -163,7 +169,7 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 
 Each diagnostic also names the violations it consists of: the rule and the records it binds, such as competing answers to one question, a fork below one replaced decision, or one unreadable file with its content. A violation's size is the number of records the diagnostic names. Violations, not messages, decide whether a new record adds a problem, and whether an agent has already been told about one: a violation is new if it was not there before, and it grows if it names more records than before.
 
-A file that cannot be read is left out, and everything else is still loaded. A directory of records that cannot be listed, such as a file standing where it belongs, is the same problem for every record of its kind, not a failure to load the corpus. A query that could depend on it says that its answer may be incomplete: `resolve` when a decision or withdrawal file cannot be read, `explain` and `challenge` when any record file cannot. A decision ID prefix is unique only if no unreadable decision file also starts with it, and never while the directory of decisions cannot be listed. "No decision covers this file" is only said when every decision and withdrawal could be read.
+A file that cannot be read is left out, and everything else is still loaded. A directory of records that cannot be listed, such as a file standing where it belongs, is the same problem for every record of its kind, not a failure to load the corpus. A query that could depend on it says that its answer may be incomplete: `resolve` and the hooks when a record that decides which decisions apply or how strongly they bind, a decision, withdrawal or annotation, cannot be read; `explain` and `challenge` when any record file cannot. A decision ID prefix is unique only if no unreadable decision file also starts with it, and never while the directory of decisions cannot be listed. "No decision covers this file" is only said when every decision, withdrawal and annotation could be read.
 
 A query shows the diagnostics of every record it was built from, not only of the decision asked about: `explain` and `challenge` show a cycle among the questions around the decision's question, or a problem of a related decision.
 
@@ -197,7 +203,7 @@ Every command Chroniclr tells an agent to run works as printed from the agent's 
 
 A hook never stops the agent's work, but it does not let the work go on as if it had been checked either: when it cannot finish, it tells the agent and the person what it could not do, and what it decided before failing still goes out as a notice. It does not refuse an edit or keep a turn from ending then: what lifts a refusal, and what keeps the question at the end of a turn from being asked twice, is recorded in the session's state, which a failed hook may not have saved, so a refusal might never be lifted and a turn might never end. It says instead what it would have asked. A decision that is told again because its telling could not be recorded is safer than one never told. A session's state that cannot be read, as after a crash while it was written, is started over and saved, and the hook that finds it says that what the session had observed is no longer known, the changes not settled included, which are then checked no more; a state an earlier release kept in a form this one does not read is started over the same way; it still refuses and asks as usual, since the new state can record what lifts them.
 
-The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR`, which must be an absolute path, or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once its current summary has been received; when its content changed since, the refusal says so, even if a newer one-line summary was shown in between, and the summary shows the newest annotations first. Hooks record only what their output actually contained, and keep apart what it contained in different ways: a decision or problem whose line was shown, and one that was only counted in the "and N more" of a list cut short, with the command that lists them. A counted item is known to exist, so it is not announced again before an edit, but it was not shown, so a notice that lists items, such as the one after reading a file, still lists it. Each hook's output is at most 8 KiB: notices take items in order of importance while they fit. A problem is told once per context for as long as it stands, identified by its content and its corpus: a conflict among other decisions is told even if it is no larger, the same problem in another checkout is told, and a problem that was fixed and comes back is told again: whenever a hook reads the records, every context forgets the problems they no longer have. (Whether a record is accepted compares violations by size instead; see Validation.) When decision or withdrawal files cannot be read and the agent has been told of none of them, the first edit that could be affected is refused once with that news, and the next attempt goes ahead; a file that breaks while the agent already knows of others is told with the edit. A decision can hold different content in two working trees of one repository; reading one version does not make the agent forget another. Each context keeps the last 8 versions it received of a decision, so an older one may be told again. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent whose context it was was told.
+The Claude Code hooks keep state per session, in `$CHRONICLR_STATE_DIR`, which must be an absolute path, or the user cache directory (`chroniclr/sessions/<session>.json`), not in the repository, so a session that works in several repositories has one state. A decision counts as read once its current summary has been received; when its content changed since, the refusal says so, even if a newer one-line summary was shown in between, and the summary shows the newest annotations first. Hooks record only what their output actually contained, and keep apart what it contained in different ways: a decision or problem whose line was shown, and one that was only counted in the "and N more" of a list cut short, with the command that lists them. A counted item is known to exist, so it is not announced again before an edit, but it was not shown, so a notice that lists items, such as the one after reading a file, still lists it. Each hook's output is at most 8 KiB: notices take items in order of importance while they fit. A problem is told once per context for as long as it stands, identified by its content and its corpus: a conflict among other decisions is told even if it is no larger, the same problem in another checkout is told, and a problem that was fixed and comes back is told again: whenever a hook reads the records, every context forgets the problems they no longer have. (Whether a record is accepted compares violations by size instead; see Validation.) When such a decision, withdrawal or annotation file cannot be read and the agent has been told of none of them, the first edit that could be affected is refused once with that news, and the next attempt goes ahead; a file that breaks while the agent already knows of others is told with the edit. A decision can hold different content in two working trees of one repository; reading one version does not make the agent forget another. Each context keeps the last 8 versions it received of a decision, so an older one may be told again. A context reset (`SessionStart` with source `compact` or `clear`) forgets everything the agent whose context it was was told.
 
 What an agent received belongs to its context: the main agent and each subagent have their own, and a subagent's is forgotten when it stops. A turn runs from a prompt to the end of the response, and what its subagents do happens within it. Claude Code also submits a prompt when a background subagent reports back, so work can go on after a turn ended (see below).
 
