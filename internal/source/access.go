@@ -30,6 +30,41 @@ type Access struct {
 	Corpus   string
 	Policy   Policy
 	Adapters map[string]Adapter
+	// Snapshots, when set, keeps every snapshot read and serves kept ones.
+	Snapshots Snapshots
+}
+
+// Snapshots keeps snapshots that were read. What it serves is checked
+// like what an adapter returns: a snapshot kept while working on one
+// corpus is not shown for another that may not import it.
+type Snapshots interface {
+	Snapshot(source, revision string) (Snapshot, bool, error)
+	PutSnapshot(Snapshot) error
+}
+
+// Describe asks the adapter of kind to describe itself.
+func (a *Access) Describe(ctx context.Context, kind string) (Description, error) {
+	ad, err := a.adapter(kind)
+	if err != nil {
+		return Description{}, err
+	}
+	return ad.Describe(ctx)
+}
+
+// Kept returns the snapshot of a source at a revision, if one was kept and
+// its scope may be imported.
+func (a *Access) Kept(id, revision string) (Snapshot, bool, error) {
+	if a.Snapshots == nil {
+		return Snapshot{}, false, nil
+	}
+	s, ok, err := a.Snapshots.Snapshot(id, revision)
+	if err != nil || !ok {
+		return Snapshot{}, false, err
+	}
+	if err := a.authorize(KindOf(id), s.Scope, id); err != nil {
+		return Snapshot{}, false, err
+	}
+	return s, true, nil
 }
 
 // KindOf returns the kind of a source ID, the name before its first colon.
@@ -129,6 +164,11 @@ func (a *Access) Read(ctx context.Context, ref, knownScope string) (Snapshot, er
 	s.Revision = Revise(s.Items)
 	if t := LastChange(s.Items); t.After(s.ChangedAt) {
 		s.ChangedAt = t
+	}
+	if a.Snapshots != nil {
+		if err := a.Snapshots.PutSnapshot(s); err != nil {
+			return s, fmt.Errorf("could not keep the snapshot of %s: %w", s.Source, err)
+		}
 	}
 	return s, nil
 }
