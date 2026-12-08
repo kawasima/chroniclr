@@ -55,6 +55,7 @@ func runGH(ctx context.Context, host string, body []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", "api", "graphql", "--hostname", host, "-H", "X-Github-Next-Global-ID: 1", "--input", "-")
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = bytes.NewReader(body)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -79,10 +80,20 @@ type gqlError struct {
 	Message string   `json:"message"`
 }
 
-// query runs a GraphQL query and decodes its data into out. Errors beside
-// data are the caller's to judge from what is null; errors with no data
-// fail.
+// query runs a GraphQL query and decodes its data into out. Any error
+// fails it, even beside data: GitHub answers part of a query it could not
+// answer whole, and a source read in part must not be taken for the whole.
 func (a *Adapter) query(ctx context.Context, host, q string, vars map[string]any, out any) error {
+	return a.ask(ctx, host, q, vars, out, false)
+}
+
+// lookup is query for a question whose answer may be that something is
+// not there: errors of type NOT_FOUND leave what was not found null.
+func (a *Adapter) lookup(ctx context.Context, host, q string, vars map[string]any, out any) error {
+	return a.ask(ctx, host, q, vars, out, true)
+}
+
+func (a *Adapter) ask(ctx context.Context, host, q string, vars map[string]any, out any, notFound bool) error {
 	body, err := json.Marshal(map[string]any{"query": q, "variables": vars})
 	if err != nil {
 		return err
@@ -98,10 +109,12 @@ func (a *Adapter) query(ctx context.Context, host, q string, vars map[string]any
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("GitHub answered with invalid JSON: %v", err)
 	}
-	if len(resp.Data) == 0 || string(resp.Data) == "null" {
-		if len(resp.Errors) > 0 {
-			return fmt.Errorf("GitHub: %s", resp.Errors[0].Message)
+	for _, e := range resp.Errors {
+		if !notFound || e.Type != "NOT_FOUND" {
+			return fmt.Errorf("GitHub: %s", e.Message)
 		}
+	}
+	if len(resp.Data) == 0 || string(resp.Data) == "null" {
 		return errors.New("GitHub answered with no data")
 	}
 	return json.Unmarshal(resp.Data, out)
@@ -123,7 +136,9 @@ func (a *Adapter) Describe(ctx context.Context) (source.Description, error) {
 var Patterns = []source.Pattern{
 	{Regexp: `https?://${host}/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull|discussions)/([0-9]+)`,
 		Locator: "github:${host}/$1#$2", Scope: "github:${host}/$1"},
-	{Regexp: `(?:^|[^\w./#-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)\b`,
+	// An owner is letters, digits and hyphens, so a path such as ../x#4
+	// is none.
+	{Regexp: `(?:^|[^\w./#-])([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)#([0-9]+)\b`,
 		Locator: "github:${host}/$1#$2", Scope: "github:${host}/$1"},
 	{Regexp: `(?:^|[^\w/&#])#([0-9]+)\b`,
 		Locator: "github:${origin}#$1", Scope: "github:${origin}"},
@@ -168,7 +183,7 @@ func (a *Adapter) Revision(ctx context.Context, ref string) (source.Observation,
 		q := `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){` +
 			`issueOrPullRequest(number:$n){... on Issue{` + metaFields + `} ... on PullRequest{` + metaFields + `}} ` +
 			`discussion(number:$n){` + metaFields + `}}}`
-		if err := a.query(ctx, m[1], q, map[string]any{"o": m[2], "r": m[3], "n": n}, &v); err != nil {
+		if err := a.lookup(ctx, m[1], q, map[string]any{"o": m[2], "r": m[3], "n": n}, &v); err != nil {
 			return source.Observation{}, err
 		}
 		switch {
@@ -189,7 +204,7 @@ func (a *Adapter) Revision(ctx context.Context, ref string) (source.Observation,
 		Node *meta `json:"node"`
 	}
 	q := `query($id:ID!){node(id:$id){... on Issue{` + metaFields + `} ... on PullRequest{` + metaFields + `} ... on Discussion{` + metaFields + `}}}`
-	if err := a.query(ctx, host, q, map[string]any{"id": node}, &v); err != nil {
+	if err := a.lookup(ctx, host, q, map[string]any{"id": node}, &v); err != nil {
 		return source.Observation{}, err
 	}
 	if v.Node == nil || v.Node.ID == "" {

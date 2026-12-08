@@ -92,11 +92,22 @@ func (a *Access) authorize(kind, scope, what string) error {
 	if into == "" {
 		into = "a corpus whose origin could not be established"
 	}
-	return fmt.Errorf("%w: %s is in %s, which is not permitted to be imported into %s", ErrNotAuthorized, what, scope, into)
+	return &NotAuthorizedError{Scope: scope, msg: fmt.Sprintf("%s: %s is in %s, which is not permitted to be imported into %s", ErrNotAuthorized, what, scope, into)}
 }
 
+// NotAuthorizedError says in which scope a source was found that may not
+// be imported. It is ErrNotAuthorized.
+type NotAuthorizedError struct {
+	Scope string
+	msg   string
+}
+
+func (e *NotAuthorizedError) Error() string { return e.msg }
+func (e *NotAuthorizedError) Unwrap() error { return ErrNotAuthorized }
+
 // List lists the sources of kind changed since cursor that may be
-// imported; the others are left out.
+// imported; the others are left out, and named with their scopes only in
+// Refused.
 func (a *Access) List(ctx context.Context, kind, cursor string) (Listing, error) {
 	ad, err := a.adapter(kind)
 	if err != nil {
@@ -108,8 +119,12 @@ func (a *Access) List(ctx context.Context, kind, cursor string) (Listing, error)
 	}
 	kept := l.Observations[:0:0]
 	for _, o := range l.Observations {
-		if KindOf(o.Source) == kind && a.Allows(kind, o.Scope) {
+		switch {
+		case KindOf(o.Source) != kind:
+		case a.Allows(kind, o.Scope):
 			kept = append(kept, o)
+		default:
+			l.Refused = append(l.Refused, Observation{Source: o.Source, Scope: o.Scope})
 		}
 	}
 	l.Observations = kept

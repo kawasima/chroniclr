@@ -38,9 +38,12 @@ func setup(t *testing.T, n int) (*sourcetest.Fake, *source.Access, *sourcecache.
 		f.Put(fmt.Sprintf("demo:S%d", i), home, t0, items("text"))
 	}
 	s := sourcecache.At(t.TempDir())
-	a := &source.Access{Corpus: origin, Adapters: map[string]source.Adapter{"demo": f}, Snapshots: s}
+	a := &source.Access{Corpus: origin, Policy: own, Adapters: map[string]source.Adapter{"demo": f}, Snapshots: s}
 	return f, a, s
 }
+
+// own grants the demo kind's sources of the origin.
+var own = source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home}}}}
 
 func key() sourcecache.Key { return sourcecache.Key{Kind: "demo", Account: "me", Corpus: origin} }
 
@@ -159,5 +162,28 @@ func TestObserve(t *testing.T) {
 	c.Observe(source.Observation{Source: "demo:S", Scope: home, ChangedAt: t0.Add(time.Hour)})
 	if c.Sources["demo:S"].Revision != "" {
 		t.Error("a newer change kept the revision read before it")
+	}
+}
+
+// stuck lists one page again and again without completing.
+type stuck struct{ *sourcetest.Fake }
+
+func (stuck) List(context.Context, string) (source.Listing, error) {
+	return source.Listing{Next: "same", Complete: false}, nil
+}
+
+func TestAListingThatDoesNotMoveOnStops(t *testing.T) {
+	t.Parallel()
+	f, a, s := setup(t, 0)
+	a.Adapters["demo"] = stuck{f}
+	done := make(chan error)
+	go func() { _, err := sourcecache.Refresh(ctx, a, s, "demo", now); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the listing never ended")
 	}
 }

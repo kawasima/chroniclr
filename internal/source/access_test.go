@@ -21,6 +21,10 @@ const (
 
 var at = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
+// own grants the demo kind's sources of the origin; only GitHub's are
+// permitted without a grant.
+var own = source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home}}}}
+
 func body(text string) []source.Item {
 	return []source.Item{{ID: "body", Author: "alice", Text: text, ChangedAt: at}}
 }
@@ -42,9 +46,10 @@ func TestPolicy(t *testing.T) {
 		kind        string
 		allowed     bool
 	}{
-		{"the origin by default", source.Policy{}, origin, home, "demo", true},
-		{"another repository by default", source.Policy{}, origin, foreign, "demo", false},
-		{"the origin of another kind", source.Policy{}, origin, "notion:" + origin, "notion", true},
+		{"the origin's GitHub by default", source.Policy{}, origin, "github:" + origin, "github", true},
+		{"another repository by default", source.Policy{}, origin, "github:github.com/corp/secret", "github", false},
+		{"the origin of another kind", source.Policy{}, origin, "notion:" + origin, "notion", false},
+		{"the origin of another kind, granted", own, origin, home, "demo", true},
 		{"no origin, no source", source.Policy{}, "", home, "demo", false},
 		{"a grant matching the scope", grants, origin, "demo:github.com/me/lib", "demo", true},
 		{"a grant for another corpus", grants, origin, foreign, "demo", false},
@@ -62,7 +67,7 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 	t.Run("a known scope is checked before the adapter is asked", func(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", foreign, at, body("secret"), "corp/secret#1")
-		_, err := access(f, source.Policy{}).Read(ctx, "demo:S1", foreign)
+		_, err := access(f, own).Read(ctx, "demo:S1", foreign)
 		if !errors.Is(err, source.ErrNotAuthorized) || f.Calls["revision"]+f.Calls["read"] != 0 {
 			t.Fatalf("err %v, calls %v", err, f.Calls)
 		}
@@ -71,7 +76,7 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 		f := sourcetest.New()
 		// Found as #1 of the origin, the source now resolves elsewhere.
 		f.Put("demo:S1", foreign, at, body("secret"), "#1")
-		_, err := access(f, source.Policy{}).Read(ctx, "demo:S1", home)
+		_, err := access(f, own).Read(ctx, "demo:S1", home)
 		if !errors.Is(err, source.ErrNotAuthorized) || f.Calls["read"] != 0 {
 			t.Fatalf("err %v, calls %v", err, f.Calls)
 		}
@@ -80,7 +85,7 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", home, at, body("see corp/secret#1"))
 		f.Put("demo:S2", foreign, at, body("secret"))
-		a := access(f, source.Policy{})
+		a := access(f, own)
 		if _, err := a.Read(ctx, "demo:S1", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +96,7 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 	t.Run("a permitted source is read with its revision computed", func(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", home, at, body("We chose A."))
-		s, err := access(f, source.Policy{}).Read(ctx, "demo:S1", "")
+		s, err := access(f, own).Read(ctx, "demo:S1", "")
 		if err != nil || s.Revision != source.Revise(body("We chose A.")) || !s.ChangedAt.Equal(at) {
 			t.Fatalf("%+v %v", s, err)
 		}
@@ -100,13 +105,13 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", home, at, body("a"))
 		f.Put("demo:S2", foreign, at, body("b"))
-		l, err := access(f, source.Policy{}).List(ctx, "demo", "")
+		l, err := access(f, own).List(ctx, "demo", "")
 		if err != nil || len(l.Observations) != 1 || l.Observations[0].Source != "demo:S1" {
 			t.Fatalf("%+v %v", l, err)
 		}
 	})
 	t.Run("a kind with no adapter cannot be observed", func(t *testing.T) {
-		_, err := access(sourcetest.New(), source.Policy{}).Read(ctx, "notion:P1", "")
+		_, err := access(sourcetest.New(), own).Read(ctx, "notion:P1", "")
 		if !errors.Is(err, source.ErrUnavailable) {
 			t.Fatalf("err %v", err)
 		}

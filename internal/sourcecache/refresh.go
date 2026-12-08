@@ -2,6 +2,7 @@ package sourcecache
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/source"
@@ -29,7 +30,7 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, now t
 		start = &Catalog{Key: k}
 	}
 	cursor := start.Cursor
-	var seen []source.Observation
+	var seen, refused []source.Observation
 	for {
 		l, err := a.List(ctx, kind, cursor)
 		if err != nil {
@@ -37,6 +38,11 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, now t
 			return nil, err
 		}
 		seen = append(seen, l.Observations...)
+		refused = append(refused, l.Refused...)
+		if !l.Complete && l.Next == cursor {
+			s.UpdateCatalog(k, func(c *Catalog) error { c.LastAttempt = now; return nil })
+			return nil, fmt.Errorf("the adapter for %s did not move its cursor past %q", kind, cursor)
+		}
 		cursor = l.Next
 		if l.Complete {
 			break
@@ -46,6 +52,13 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, now t
 	err = s.UpdateCatalog(k, func(c *Catalog) error {
 		for _, o := range seen {
 			c.Observe(o)
+			delete(c.Refused, o.Source)
+		}
+		for _, o := range refused {
+			if c.Refused == nil {
+				c.Refused = map[string]string{}
+			}
+			c.Refused[o.Source] = o.Scope
 		}
 		c.Cursor, c.LastAttempt, c.LastSuccess = cursor, now, now
 		out = c

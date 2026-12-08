@@ -68,6 +68,9 @@ type Listing struct {
 	Observations []Observation `json:"observations"`
 	Next         string        `json:"next"`
 	Complete     bool          `json:"complete"`
+	// Refused holds what the adapter listed in scopes the corpus may not
+	// import, which Access leaves out of Observations.
+	Refused []Observation `json:"-"`
 }
 
 // Pattern finds locators of a kind of source in local text: every match of

@@ -71,11 +71,12 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 		Corpus:   corpus.Load(root),
 		Identity: origin,
 		Config:   corpus.Config{SchemaVersion: 1, Sources: map[string]corpus.SourceConfig{"demo": {}}},
+		Policy:   source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home}}}},
 		Store:    sourcecache.At(t.TempDir()),
 		Git:      git{"rev-parse --verify --quiet " + intake.Canonical: "c1", "log --format=%B c1": ""}.run,
 		Now:      now,
 	}
-	a := &source.Access{Corpus: origin, Adapters: map[string]source.Adapter{"demo": f}, Snapshots: w.Store}
+	a := &source.Access{Corpus: origin, Policy: w.Policy, Adapters: map[string]source.Adapter{"demo": f}, Snapshots: w.Store}
 	return &fixture{root, f, w, a}
 }
 
@@ -186,6 +187,70 @@ func TestReferencesAreResolvedOnlyWherePermitted(t *testing.T) {
 	}
 }
 
+func TestADeletionIsFoundWhenTheSourceIsReadAgain(t *testing.T) {
+	t.Parallel()
+	two := append(items("decided"), source.Item{ID: "c1", Text: "a later thought", ChangedAt: day(1)})
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(two)))
+	x.f.Put("demo:S1", home, day(1), two, "#1")
+	x.w.Corpus = corpus.Load(x.root)
+	x.w.Refresh(ctx, x.a, nil)
+	// The comment is deleted; nothing the listing says changes.
+	x.f.Put("demo:S1", home, day(1), items("decided"), "#1")
+	x.w.Now = day(3)
+	x.w.Refresh(ctx, x.a, nil)
+	if r := x.w.Survey(nil); len(r.Entries) != 0 {
+		t.Fatalf("read again before its time: %v", statuses(r))
+	}
+	x.w.Now = day(2).Add(intake.Recheck)
+	x.w.Refresh(ctx, x.a, nil)
+	r := x.w.Survey(nil)
+	if got := statuses(r); !slices.Equal(got, []string{"#1 deferred"}) || r.Entries[0].Need != source.Changed {
+		t.Fatalf("%v %+v", got, r.Entries)
+	}
+	// The time it was found changed stands in for when it changed.
+	if want := x.w.Now.Add(7 * 24 * time.Hour); !r.Entries[0].DueAt.Equal(want) {
+		t.Errorf("due %s, want %s", r.Entries[0].DueAt, want)
+	}
+}
+
+func TestAReferenceRefusedOnceIsNotAskedForAgain(t *testing.T) {
+	t.Parallel()
+	// An examination lists a locator whose scope nothing told in advance.
+	x := setup(t, day(20), examination("X-0000000000R1", "demo:S1", "r1"))
+	x.w.Corpus.Examinations["X-0000000000R1"].References = []string{"demo:github.com/corp/secret#7"}
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.f.Put("demo:S7", foreign, day(1), items("theirs"), "demo:github.com/corp/secret#7")
+	x.w.Refresh(ctx, x.a, nil)
+	got := statuses(x.w.Survey(nil))
+	if !slices.Contains(got, "demo:github.com/corp/secret#7 not authorized") {
+		t.Fatalf("%v", got)
+	}
+	asked := x.f.Calls["revision"]
+	x.w.Refresh(ctx, x.a, nil)
+	if x.f.Calls["revision"] != asked {
+		t.Error("a refused reference was asked for again under the same policy")
+	}
+	// A grant changes the policy, and the reference is resolved again.
+	x.w.Policy.Imports = append(x.w.Policy.Imports, source.Grant{Into: origin, From: []string{foreign}})
+	x.a.Policy = x.w.Policy
+	x.w.Refresh(ctx, x.a, nil)
+	if got := statuses(x.w.Survey(nil)); slices.Contains(got, "demo:github.com/corp/secret#7 not authorized") {
+		t.Fatalf("still refused after a grant: %v", got)
+	}
+}
+
+func TestAListingOfSourcesElsewhereSaysSo(t *testing.T) {
+	t.Parallel()
+	// The repository was renamed, and the listing reports its new name.
+	x := setup(t, day(20))
+	x.f.Put("demo:S1", "demo:github.com/me/renamed", day(1), items("a"), "#1")
+	x.w.Refresh(ctx, x.a, nil)
+	r := x.w.Survey(nil)
+	if len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "demo:github.com/me/renamed") {
+		t.Fatalf("%v", r.Problems)
+	}
+}
+
 func TestWhenASourceWasFirstSeenOutlastsItsChanges(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
@@ -202,6 +267,25 @@ func TestWhenASourceWasFirstSeenOutlastsItsChanges(t *testing.T) {
 	r := x.w.Survey(nil)
 	if got := statuses(r); !slices.Equal(got, []string{"#1 deferred"}) || !r.Entries[0].DueAt.Equal(day(40)) {
 		t.Fatalf("%v %v", got, r.Entries)
+	}
+}
+
+func TestASurveyThatSeesLessForgetsNothing(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	x.f.Put("demo:S1", home, day(9), items("a"), "#1")
+	x.w.Refresh(ctx, x.a, nil)
+	x.w.Survey(nil)
+	// The catalog is out of reach for a while, as when the account changed
+	// and the new one's listing failed.
+	var key sourcecache.Key
+	x.w.Store.UpdateCorpus(origin, func(c *sourcecache.Corpus) error { key = c.Catalogs["demo"]; delete(c.Catalogs, "demo"); return nil })
+	x.w.Now = day(11)
+	x.w.Survey(nil)
+	x.w.Store.UpdateCorpus(origin, func(c *sourcecache.Corpus) error { c.Catalogs["demo"] = key; return nil })
+	cc, _ := x.w.Store.Corpus(origin)
+	if !cc.FirstSeen["demo:S1"].Equal(day(10)) {
+		t.Fatalf("first seen %v", cc.FirstSeen)
 	}
 }
 
@@ -222,6 +306,27 @@ func TestASurveySaysWhatItCouldNotSee(t *testing.T) {
 	}
 	if r := x.w.Survey(nil); len(r.Problems) != 1 {
 		t.Fatalf("a failed attempt silenced the reminder: %v", r.Problems)
+	}
+}
+
+func TestCodeIsSearchedOnlyForWholeReferences(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	x.w.Git = git{
+		"merge-base " + intake.Canonical + " HEAD": "b",
+		"log --format=%B b..HEAD":                  "Fix the colours, see #7",
+		"diff -U0 --no-color --no-ext-diff b":      "+++ b/a.css\n+  color: #333;\n+/* see corp/lib#8 */\n",
+	}.run
+	refs, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range refs {
+		got = append(got, r.Locator)
+	}
+	if want := []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 

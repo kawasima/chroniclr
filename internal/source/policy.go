@@ -1,6 +1,8 @@
 package source
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,16 +35,31 @@ type Grant struct {
 }
 
 // Allows reports whether sources in scope, of kind, may be imported into
-// the corpus with identity into. A corpus may import from its own origin
-// repository by default; anything else needs a grant. A corpus with no
+// the corpus with identity into. A corpus may import the GitHub issues,
+// pull requests and discussions of its own origin repository by default;
+// anything else, another kind of source included, needs a grant: what
+// another kind calls a scope is the adapter's to say, and nothing proves
+// it is the origin's. A corpus with no
 // identity is granted nothing. Scopes name hosts and paths, which are
 // compared without case, as a scope written in text may spell them.
+// Digest identifies the policy: a refusal made under one policy holds
+// until the policy changes.
+func (p Policy) Digest() string {
+	raw, _ := json.Marshal(p)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+// DefaultKind is the one kind of source a corpus may import from its own
+// origin without a grant.
+const DefaultKind = "github"
+
 func (p Policy) Allows(into, kind, scope string) bool {
 	if into == "" {
 		return false
 	}
 	into, scope = strings.ToLower(into), strings.ToLower(scope)
-	if scope == kind+":"+into {
+	if kind == DefaultKind && scope == kind+":"+into {
 		return true
 	}
 	for _, g := range p.Imports {

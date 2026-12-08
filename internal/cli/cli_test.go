@@ -38,6 +38,14 @@ func TestMain(m *testing.M) {
 	// tests keep apart by the origins of their repositories.
 	os.Setenv("CHRONICLR_CACHE_DIR", filepath.Join(state, "cache"))
 	os.Setenv("CHRONICLR_CONFIG_DIR", filepath.Join(state, "config"))
+	// The repositories of sourcesRepo may import their own demo sources.
+	os.MkdirAll(filepath.Join(state, "config"), 0o755)
+	var grants strings.Builder
+	grants.WriteString("imports:\n")
+	for _, name := range []string{"examine", "refuse", "pending", "accept"} {
+		fmt.Fprintf(&grants, "  - into: example.com/me/%s\n    from: [demo:example.com/me/%s]\n", name, name)
+	}
+	os.WriteFile(filepath.Join(state, "config", "imports.yaml"), []byte(grants.String()), 0o644)
 	code := m.Run()
 	os.RemoveAll(state)
 	os.Exit(code)

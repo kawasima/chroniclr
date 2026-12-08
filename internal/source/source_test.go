@@ -169,3 +169,23 @@ func TestRevise(t *testing.T) {
 		t.Errorf("revision %q", base)
 	}
 }
+
+func TestAnAdapterLeavingAProcessBehindDoesNotHoldTheCall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the adapter here is a shell script")
+	}
+	defer func(d time.Duration) { waitDelay = d }(waitDelay)
+	waitDelay = 50 * time.Millisecond
+	script := filepath.Join(t.TempDir(), "chroniclr-source-demo")
+	// The child keeps stdout open long after the adapter is killed.
+	os.WriteFile(script, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := (&External{Kind: "demo", Path: script}).Describe(ctx); err == nil {
+		t.Fatal("no error")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("the call took %s", d)
+	}
+}

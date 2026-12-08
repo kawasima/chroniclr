@@ -18,6 +18,8 @@ type fakeGH struct {
 	mu     sync.Mutex
 	routes [][2]any // key string, responses []string
 	asked  []string
+	// queries are the queries asked, in turn.
+	queries []string
 }
 
 func (f *fakeGH) on(key string, responses ...string) *fakeGH {
@@ -33,6 +35,7 @@ func (f *fakeGH) run(_ context.Context, host string, body []byte) ([]byte, error
 		Variables map[string]any `json:"variables"`
 	}
 	json.Unmarshal(body, &req)
+	f.queries = append(f.queries, req.Query)
 	for i, r := range f.routes {
 		key, rs := r[0].(string), r[1].([]string)
 		if strings.Contains(req.Query, key) {
@@ -119,7 +122,7 @@ func TestReadAgainWhenTheSourceChangesMeanwhile(t *testing.T) {
 func TestPatternsFindGitHubLocators(t *testing.T) {
 	t.Parallel()
 	d := map[string]source.Description{Kind: {Patterns: Patterns}}
-	text := "Closes #12, see Corp/Lib#3 and https://github.com/me/app/discussions/9, not https://gitlab.com/me/app/issues/1 or &#38; or a/b#c."
+	text := "Closes #12, see Corp/Lib#3 and https://github.com/me/app/discussions/9, not https://gitlab.com/me/app/issues/1 or &#38; or a/b#c or ../x#4 or .a/b#5."
 	var got []string
 	for _, r := range source.Find(text, "github.com/me/app", d) {
 		got = append(got, r.Locator+" "+r.Scope)
@@ -161,5 +164,36 @@ func TestWithoutGhNothingCanBeObserved(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if _, err := runGH(context.Background(), "github.com", []byte("{}")); !errors.Is(err, source.ErrUnavailable) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+func TestLaterRepliesAreAskedOfTheirOwnType(t *testing.T) {
+	t.Parallel()
+	head := `{"data":{"node":{"__typename":"Discussion","id":"D_1","url":"u","updatedAt":"2026-12-02T00:00:00Z","title":"t","body":"b","createdAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"me/app"}}}}`
+	post := func(id string) string {
+		return `{"id":"` + id + `","url":"u","body":"x","createdAt":"2026-12-01T00:00:00Z"}`
+	}
+	f := (&fakeGH{}).
+		on("title body", head).
+		on("... on DiscussionComment{replies(", `{"data":{"node":{"replies":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+post("DR_2")+`]}}}}`).
+		on("... on Discussion{comments(", `{"data":{"node":{"comments":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{`+post("DC_1")[1:len(post("DC_1"))-1]+
+			`,"replies":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"r"},"nodes":[`+post("DR_1")+`]}}]}}}}`)
+	if _, err := adapter(f).Read(context.Background(), "github:github.com:D_1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range f.queries {
+		if strings.Contains(q, "PullRequestReview{replies") || strings.Contains(q, "DiscussionComment{comments") {
+			t.Errorf("a field asked of a type that has none: %s", q)
+		}
+	}
+}
+
+func TestAReadWithErrorsBesideItsDataFails(t *testing.T) {
+	t.Parallel()
+	head := `{"data":{"node":{"__typename":"Issue","id":"I_1","url":"u","updatedAt":"2026-12-02T00:00:00Z","title":"t","body":"b","createdAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"me/app"}}}}`
+	f := (&fakeGH{}).on("title body", head).
+		on("comments(", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[null]}}},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible"}]}`)
+	if _, err := adapter(f).Read(context.Background(), "github:github.com:I_1"); err == nil {
+		t.Fatal("a read GitHub answered only in part was taken whole")
 	}
 }

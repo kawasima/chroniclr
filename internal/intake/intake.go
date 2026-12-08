@@ -27,6 +27,15 @@ import (
 // survey says so.
 const Stale = 24 * time.Hour
 
+// Recheck is how long the revision read of an examined source is trusted
+// when nothing the listing says of it changes: a deletion may change its
+// content without changing when it last changed. At most recheckPerRun
+// such sources are read again in one refresh, those read longest ago
+// first.
+const Recheck = 7 * 24 * time.Hour
+
+const recheckPerRun = 20
+
 // Canonical is the canonical branch as the local repository knows it.
 const Canonical = "refs/remotes/origin/HEAD"
 
@@ -162,7 +171,31 @@ func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source
 			added.WriteString(line[1:])
 		}
 	}
-	return source.Find(msgs+"\n"+added.String(), w.Identity, descriptions), nil
+	refs := source.Find(msgs, w.Identity, descriptions)
+	for _, r := range source.Find(added.String(), w.Identity, whole(descriptions)) {
+		if !slices.Contains(refs, r) {
+			refs = append(refs, r)
+		}
+	}
+	return refs, nil
+}
+
+// whole keeps the patterns that find a reference written whole, leaving
+// out those that read a short one, such as #12, against the corpus's own
+// origin: in code, #333 is more often a colour or an anchor than an issue.
+func whole(descriptions map[string]source.Description) map[string]source.Description {
+	out := map[string]source.Description{}
+	for k, d := range descriptions {
+		var ps []source.Pattern
+		for _, p := range d.Patterns {
+			if !strings.Contains(p.Locator, "${origin}") {
+				ps = append(ps, p)
+			}
+		}
+		d.Patterns = ps
+		out[k] = d
+	}
+	return out
 }
 
 // ErrTooMuchHistory is returned by Scan when more commits wait to be
@@ -317,6 +350,11 @@ func (w *Work) load(r *Report) *cached {
 		for _, o := range cat.Sources {
 			c.observe(o)
 		}
+		if len(cat.Refused) > 0 {
+			scopes := slices.Sorted(maps.Values(cat.Refused))
+			r.Problems = append(r.Problems, fmt.Sprintf("%d source(s) %s listed are in scopes this corpus may not import, such as a renamed repository: %s",
+				len(cat.Refused), kind, strings.Join(slices.Compact(scopes), ", ")))
+		}
 	}
 	for _, o := range cc.Referenced {
 		c.observe(o)
@@ -385,8 +423,11 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 			}
 		}
 		e := Entry{Kind: ref.Kind, Locator: l, Scope: ref.Scope, Current: cur[l]}
-		if ref.Scope != "" && !w.Policy.Allows(w.Identity, ref.Kind, ref.Scope) {
-			e.Status, e.Reason = NotAuthorized, noGrant+ref.Scope
+		if c.corpus != nil && w.refused(c.corpus, l) {
+			e.Scope = c.corpus.Refused[l].Scope
+		}
+		if e.Scope != "" && !w.Policy.Allows(w.Identity, ref.Kind, e.Scope) {
+			e.Status, e.Reason = NotAuthorized, noGrant+e.Scope
 		} else {
 			e.Status, e.Reason = Unresolved, "not yet resolved to a source"
 		}
@@ -394,6 +435,7 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 	}
 
 	needing := map[string]time.Time{}
+	examined := map[string]bool{}
 	for id, current := range sources {
 		kind := source.KindOf(id)
 		heads := Heads(w.Corpus, id)
@@ -402,13 +444,17 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 		for _, h := range heads {
 			e.Heads = append(e.Heads, h.ID)
 		}
-		if observed && !w.Policy.Allows(w.Identity, kind, o.Scope) {
-			e.Status, e.Reason = NotAuthorized, noGrant+o.Scope
+		if c.corpus != nil && w.refused(c.corpus, id) {
+			e.Scope = c.corpus.Refused[id].Scope
+		}
+		if e.Scope != "" && !w.Policy.Allows(w.Identity, kind, e.Scope) {
+			e.Status, e.Reason = NotAuthorized, noGrant+e.Scope
 			r.Entries = append(r.Entries, e)
 			continue
 		}
 		e.Need = source.Need(o.Revision, heads)
 		if e.Need == source.Examined {
+			examined[id] = true
 			continue
 		}
 		first := w.Now
@@ -437,9 +483,10 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 	})
 	if c.corpus != nil {
 		// When a source was first seen needing examination outlasts later
-		// changes; it is forgotten once the source is examined.
+		// changes; it is forgotten once the source is seen examined, and
+		// not because a survey could not see it.
 		if err := w.Store.UpdateCorpus(w.Identity, func(cc *sourcecache.Corpus) error {
-			maps.DeleteFunc(cc.FirstSeen, func(id string, _ time.Time) bool { _, ok := needing[id]; return !ok })
+			maps.DeleteFunc(cc.FirstSeen, func(id string, _ time.Time) bool { return examined[id] })
 			for id, t := range needing {
 				if _, ok := cc.FirstSeen[id]; !ok {
 					cc.FirstSeen[id] = t
@@ -512,11 +559,11 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, current []source.R
 		if _, ok := c.corpus.Resolved[l]; ok {
 			continue
 		}
-		if ref.Scope != "" && !a.Allows(ref.Kind, ref.Scope) {
+		if ref.Scope != "" && !a.Allows(ref.Kind, ref.Scope) || w.refused(c.corpus, l) {
 			continue
 		}
 		o, err := a.Resolve(ctx, ref.Kind, l, ref.Scope)
-		if errors.Is(err, source.ErrNotAuthorized) {
+		if w.refuse(l, err, fail) {
 			continue
 		}
 		if err != nil {
@@ -533,11 +580,11 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, current []source.R
 		if listed[id] {
 			continue
 		}
-		if _, ok := a.Adapters[source.KindOf(id)]; !ok {
+		if _, ok := a.Adapters[source.KindOf(id)]; !ok || w.refused(c.corpus, id) {
 			continue
 		}
 		o, err := a.Resolve(ctx, source.KindOf(id), id, "")
-		if errors.Is(err, source.ErrNotAuthorized) {
+		if w.refuse(id, err, fail) {
 			continue
 		}
 		if err != nil {
@@ -549,17 +596,26 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, current []source.R
 		}
 		c.observe(o)
 	}
-	// An examined source whose revision is not known is read.
+	// An examined source whose revision is not known is read, and so is
+	// one read longer ago than Recheck, a few at a time.
+	var unknown, stale []string
 	for _, id := range slices.Sorted(maps.Keys(c.obs)) {
-		o := c.obs[id]
-		if o.Revision != "" || len(w.Corpus.ExaminationHeads(id)) == 0 {
-			continue
+		switch {
+		case len(w.Corpus.ExaminationHeads(id)) == 0:
+		case c.obs[id].Revision == "":
+			unknown = append(unknown, id)
+		case w.Now.Sub(c.corpus.ReadAt[id]) >= Recheck:
+			stale = append(stale, id)
 		}
-		if _, ok := a.Adapters[source.KindOf(id)]; !ok {
+	}
+	slices.SortStableFunc(stale, func(a, b string) int { return c.corpus.ReadAt[a].Compare(c.corpus.ReadAt[b]) })
+	for _, id := range append(unknown, stale[:min(len(stale), recheckPerRun)]...) {
+		o := c.obs[id]
+		if _, ok := a.Adapters[source.KindOf(id)]; !ok || w.refused(c.corpus, id) {
 			continue
 		}
 		s, err := a.Read(ctx, id, o.Scope)
-		if errors.Is(err, source.ErrNotAuthorized) {
+		if w.refuse(id, err, fail) {
 			continue
 		}
 		if err != nil {
@@ -573,11 +629,41 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, current []source.R
 	return problems
 }
 
+// refused reports whether key, a locator or a source ID, was refused
+// under the policy in force.
+func (w *Work) refused(cc *sourcecache.Corpus, key string) bool {
+	r, ok := cc.Refused[key]
+	return ok && r.Policy == w.Policy.Digest()
+}
+
+// refuse keeps a refusal err reports for key, so that it is reported as
+// not authorized and not asked for again until the policy changes. It
+// reports whether err was one.
+func (w *Work) refuse(key string, err error, fail func(string, ...any)) bool {
+	var na *source.NotAuthorizedError
+	if !errors.As(err, &na) {
+		return false
+	}
+	if err := w.Store.UpdateCorpus(w.Identity, func(cc *sourcecache.Corpus) error {
+		cc.Refused[key] = sourcecache.Refusal{Scope: na.Scope, Policy: w.Policy.Digest()}
+		return nil
+	}); err != nil {
+		fail("the cache could not be written: %v", err)
+	}
+	return true
+}
+
 // Remember keeps what was read of a source, so that a survey knows its
 // revision: in its kind's catalog when a listing holds it, and with the
 // sources found by reference otherwise; and the locator it was read by,
 // if any, resolved to it.
 func (w *Work) Remember(o source.Observation, locator string) error {
+	if err := w.Store.UpdateCorpus(w.Identity, func(cc *sourcecache.Corpus) error {
+		cc.ReadAt[o.Source] = w.Now
+		return nil
+	}); err != nil {
+		return err
+	}
 	cc, err := w.Store.Corpus(w.Identity)
 	if err != nil {
 		return err
@@ -586,7 +672,7 @@ func (w *Work) Remember(o source.Observation, locator string) error {
 		listed := false
 		if err := w.Store.UpdateCatalog(k, func(c *sourcecache.Catalog) error {
 			if _, listed = c.Sources[o.Source]; listed {
-				c.Observe(o)
+				c.Observe(w.found(c.Sources[o.Source], o))
 			}
 			return nil
 		}); err != nil {
@@ -616,9 +702,20 @@ func (w *Work) remember(o source.Observation, locator string, listed bool) error
 		cat := sourcecache.Catalog{Sources: map[string]source.Observation{}}
 		if old, ok := cc.Referenced[o.Source]; ok {
 			cat.Sources[o.Source] = old
+			o = w.found(old, o)
 		}
 		cat.Observe(o)
 		cc.Referenced[o.Source] = cat.Sources[o.Source]
 		return nil
 	})
+}
+
+// found dates a read o that found other content than the revision known
+// before, old, without a later change: something was deleted, and the time
+// it was found stands in for when.
+func (w *Work) found(old, o source.Observation) source.Observation {
+	if o.Revision != "" && old.Revision != "" && o.Revision != old.Revision && !o.ChangedAt.After(old.ChangedAt) {
+		o.ChangedAt = w.Now
+	}
+	return o
 }

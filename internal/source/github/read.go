@@ -219,9 +219,14 @@ func (a *Adapter) all(ctx context.Context, host, node, typ, field, inner string)
 	}
 }
 
-// rest reads the posts of the list field of a post from after on.
+// owners names the type of post that holds each nested list.
+var owners = map[string]string{"comments": "PullRequestReview", "replies": "DiscussionComment"}
+
+// rest reads the posts of the list field of a post from after on. The
+// list is asked of the one type of post that has it: GitHub refuses a
+// query naming a field a type lacks, even in a fragment that cannot match.
 func (a *Adapter) rest(ctx context.Context, host, parent, field, after string) ([]source.Item, error) {
-	q := `query($id:ID!,$after:String){node(id:$id){... on PullRequestReview{` + listOf(field, "") + `} ... on DiscussionComment{` + listOf(field, "") + `}}}`
+	q := `query($id:ID!,$after:String){node(id:$id){... on ` + owners[field] + `{` + listOf(field, "") + `}}}`
 	var out []source.Item
 	for {
 		var v struct {

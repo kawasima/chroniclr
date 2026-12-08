@@ -30,6 +30,10 @@ func TestHooksTellOfSourcesWithoutRunningAnAdapter(t *testing.T) {
 	os.Chmod(filepath.Join(bin, "chroniclr-source-demo"), 0o755)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	config := t.TempDir()
+	write(t, config, "imports.yaml", "imports:\n  - into: example.com/me/hooked\n    from: [demo:example.com/me/hooked]\n")
+	t.Setenv("CHRONICLR_CONFIG_DIR", config)
+
 	store, err := sourcecache.Open()
 	if err != nil {
 		t.Fatal(err)

@@ -75,6 +75,10 @@ type Catalog struct {
 	LastAttempt time.Time                     `json:"lastAttempt"`
 	LastSuccess time.Time                     `json:"lastSuccess"`
 	Sources     map[string]source.Observation `json:"sources"`
+	// Refused holds the scope of each source listed that the corpus may
+	// not import, by source ID; listing it again in a permitted scope
+	// takes it out.
+	Refused map[string]string `json:"refused,omitempty"`
 }
 
 // Corpus is what the cache keeps for one corpus: the catalogs that serve
@@ -94,6 +98,18 @@ type Corpus struct {
 	// searched.
 	Found   map[string]source.Reference `json:"found"`
 	Scanned string                      `json:"scanned,omitempty"`
+	// Refused holds the locators and sources that resolved to a scope the
+	// corpus may not import, by locator or source ID, with the policy
+	// they were refused under; they are not asked for again under it.
+	Refused map[string]Refusal `json:"refused"`
+	// ReadAt holds when each source was last read whole.
+	ReadAt map[string]time.Time `json:"readAt"`
+}
+
+// Refusal is a scope a reference was found in that a policy refused.
+type Refusal struct {
+	Scope  string `json:"scope"`
+	Policy string `json:"policy"`
 }
 
 func (s *Store) catalogPath(k Key) string { return filepath.Join(s.dir, "catalogs", k.file()) }
@@ -158,13 +174,20 @@ func (s *Store) Corpus(identity string) (*Corpus, error) {
 	if c.Found == nil {
 		c.Found = fresh.Found
 	}
+	if c.Refused == nil {
+		c.Refused = fresh.Refused
+	}
+	if c.ReadAt == nil {
+		c.ReadAt = fresh.ReadAt
+	}
 	return c, nil
 }
 
 func emptyCorpus(identity string) *Corpus {
 	return &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{},
 		Resolved: map[string]string{}, Referenced: map[string]source.Observation{}, FirstSeen: map[string]time.Time{},
-		Found: map[string]source.Reference{}}
+		Found: map[string]source.Reference{}, Refused: map[string]Refusal{},
+		ReadAt: map[string]time.Time{}}
 }
 
 // UpdateCorpus applies fn to what the cache keeps for a corpus under a

@@ -22,7 +22,7 @@ Hooks never run an adapter. Only `chroniclr sources pending` and `chroniclr sour
 {"observations": [<observation>...], "next": "<cursor>", "complete": true}
 ```
 
-The adapter decides which sources it lists, from its own configuration. Chroniclr keeps those the corpus may import, and keeps `next` only when `complete` is true; a listing that stops part way returns `false`, and the next call starts again from the cursor before it.
+The adapter decides which sources it lists, from its own configuration. Chroniclr keeps those the corpus may import, and keeps `next` only when `complete` is true; a listing that stops part way returns `false`, and the next call starts again from the cursor before it. A page that is not complete must move the cursor on; one that does not ends the listing as failed.
 
 `revision` takes `{"source": "<source ID or locator>"}` and returns the observation of that source as it is now: which source a locator names, its current scope and when its content last changed. It reads nothing more than that.
 
@@ -32,11 +32,11 @@ The adapter decides which sources it lists, from its own configuration. Chronicl
 {"source": "...", "scope": "...", "locator": "...", "revision": "...", "changedAt": "...", "items": [{"id": "...", "author": "...", "url": "...", "text": "...", "changedAt": "..."}], "references": ["<locator>"]}
 ```
 
-An observation is `{"source", "scope", "locator", "revision", "changedAt"}`. `source` is the source's identity: stable for as long as the source exists, whatever moves or renames happen to it, and starting with `<kind>:`. `scope` is the unit import permission is granted on, such as a repository, and also starts with `<kind>:`. `locator` is where people find the source now. `changedAt` is when its content last changed as far as the adapter can tell, in RFC 3339. `revision` may be left out of `list` and `revision`; it is required in `read`, where Chroniclr replaces it with its own hash of the items.
+An observation is `{"source", "scope", "locator", "revision", "changedAt"}`. `source` is the source's identity: stable for as long as the source exists, whatever moves or renames happen to it, and starting with `<kind>:`. `scope` is the unit import permission is granted on, such as a repository, and also starts with `<kind>:`. `locator` is where people find the source now. `changedAt` is when its content last changed as far as the adapter can tell, in RFC 3339. `revision` may be left out everywhere: Chroniclr computes a snapshot's revision itself from its items, and replaces any the adapter gives.
 
 ## What Chroniclr does with the answers
 
-Every call goes through one access layer. A locator whose scope is known from its pattern is checked before the adapter is asked; the scope the adapter reports is checked again before anything of the source is read or shown, so a source that moved out of a permitted scope is not read. A corpus may import from its own origin by default, from `<kind>:<origin>`; anything else needs a grant in the user's `imports.yaml` (see the README).
+Every call goes through one access layer. A locator whose scope is known from its pattern is checked before the adapter is asked; the scope the adapter reports is checked again before anything of the source is read or shown, so a source that moved out of a permitted scope is not read. A corpus may import from `github:<origin>`, the GitHub issues, pull requests and discussions of its own origin, by default; anything else, every external kind included, needs a grant in the user's `imports.yaml` (see the README), since what an adapter calls a scope is its own to say. A reference whose scope no pattern gave, such as one an examination lists, is resolved with `revision` to learn its scope, and its content is read only if that scope is permitted; a refusal is remembered and not asked again until the policy changes. Sources a listing returns in scopes the corpus may not import are left out and reported, with their scopes.
 
 The revision of a snapshot is a SHA-256 over each item's `id`, `author` and `text`, in the order of their IDs. Reactions, labels, URLs and the order items come in make no revision of their own, and an item edited back to an earlier text gives back the earlier revision. An item's ID must be unique within the source.
 

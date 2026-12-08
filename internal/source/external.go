@@ -23,6 +23,10 @@ const (
 	externalLimit = 8 << 20
 )
 
+// waitDelay bounds how long a call waits for the output of an adapter
+// that was killed or has exited.
+var waitDelay = 2 * time.Second
+
 // External is an adapter run as the executable chroniclr-source-<kind>:
 // each call runs it with the operation as its one argument, a JSON request
 // on stdin and a JSON response on stdout, with no shell, a timeout and a
@@ -59,6 +63,9 @@ func (e *External) call(ctx context.Context, op string, req, out any) error {
 		return err
 	}
 	cmd := exec.CommandContext(ctx, e.Path, op)
+	// A process the adapter left behind may hold its output open after it
+	// is killed; the call does not wait for it.
+	cmd.WaitDelay = waitDelay
 	cmd.Stdin = bytes.NewReader(in)
 	stdout := &limited{max: externalLimit}
 	var stderr bytes.Buffer
