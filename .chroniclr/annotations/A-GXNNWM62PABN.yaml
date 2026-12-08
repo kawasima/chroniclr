@@ -1,0 +1,15 @@
+id: A-GXNNWM62PABN
+target:
+  decision: D-5ET0J6Y9QG53
+text: A read in sources pending of a source the same run listed or asked about takes its scope from that observation instead of asking the adapter again, which halved the calls of each read; the scope of what the read returns is still checked before anything is kept or shown, so a source moved out of scope in the moment between is read and dropped, not kept. TestAccessChecksScopeBeforeAndAfterResolving and TestOnlyAChangeOfContentPutsOffAnExaminedSource hold it.
+provenance:
+  source: code:internal/source/access.go and internal/intake/intake.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:97d0fb2
+recorded:
+  at: '2026-12-08T05:40:09Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 97d0fb2043bfabf508c90bff5618f0f9b5340c98
