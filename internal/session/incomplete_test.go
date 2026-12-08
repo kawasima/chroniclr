@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 // gitTree makes a repository at a new directory, with its links resolved
@@ -27,12 +29,37 @@ func gitTree(t *testing.T, files ...string) string {
 	return root
 }
 
+// TestMain keeps the state of every session apart from the user's, in one
+// directory the tests share: each test is a session of its own (sid).
+// A test that looks at the directory itself makes one of its own
+// (stateDir), and does not run in parallel.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "chroniclr-state-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("CHRONICLR_STATE_DIR", dir)
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// sid is the session of the test running.
+func sid(t *testing.T) string {
+	return strings.Map(func(r rune) rune {
+		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return '-'
+	}, t.Name())
+}
+
 // hook runs fn on the work as a hook does, in a process of its own: the
 // work is read from where the session keeps it, and kept again.
 func hook(t *testing.T, fn func(w *Work)) *Work {
 	t.Helper()
 	var got *Work
-	if err := Update("s", true, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
+	if err := Update(sid(t), true, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got
@@ -57,6 +84,7 @@ func lock(t *testing.T, dir string) func() {
 // keeps between hooks: the place that could not be read is told as it is,
 // since what it held then is not known.
 func TestWhatCouldNotBeReadIsToldAsItIs(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		unread string // when the place could not be read
 		want   []string
@@ -67,7 +95,7 @@ func TestWhatCouldNotBeReadIsToldAsItIs(t *testing.T) {
 		{"both", nil},
 	} {
 		t.Run(c.unread, func(t *testing.T) {
-			stateDir(t)
+			t.Parallel()
 			root := gitTree(t, "a", "blocked/tracked")
 			blocked := filepath.Join(root, "blocked")
 			os.WriteFile(filepath.Join(blocked, "untracked"), nil, 0o644)
@@ -97,9 +125,10 @@ func TestWhatCouldNotBeReadIsToldAsItIs(t *testing.T) {
 // does not keep what could be read from being found: files of the tree,
 // or a repository nested in it.
 func TestWhatCannotBeReadLeavesTheRestObserved(t *testing.T) {
+	t.Parallel()
 	for _, blocked := range []string{"tracked", "nested"} {
 		t.Run(blocked, func(t *testing.T) {
-			stateDir(t)
+			t.Parallel()
 			root := gitTree(t, "a", "blocked/b")
 			if blocked == "nested" {
 				exec.Command("git", "init", "-q", "--template=", filepath.Join(root, "blocked")).Run()
@@ -121,12 +150,13 @@ func TestWhatCannotBeReadLeavesTheRestObserved(t *testing.T) {
 // there: its failure is told at every hook, and its changes stay. One that
 // was in Git and no longer is leaves a gap.
 func TestATreeWhoseDirectoryIsGoneIsTold(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("links need a privilege")
 	}
 	for _, then := range []string{"linked", "removed", "outside Git"} {
 		t.Run(then, func(t *testing.T) {
-			stateDir(t)
+			t.Parallel()
 			root := gitTree(t, "a")
 			hook(t, func(w *Work) { w.Meet(root) })
 			os.WriteFile(filepath.Join(root, "a"), []byte("changed\n"), 0o644)
@@ -206,7 +236,7 @@ func TestEveryReasonForAGapIsKept(t *testing.T) {
 // A file changed where it can be read is found, however the places that
 // cannot be read move from one observation to the next.
 func TestAChangeIsFoundWhereverTheUnreadPlacesMove(t *testing.T) {
-	stateDir(t)
+	t.Parallel()
 	root := gitTree(t, "x/f", "y/g")
 	unlockX := lock(t, filepath.Join(root, "x"))
 	hook(t, func(w *Work) { w.Meet(root) })
@@ -226,7 +256,7 @@ func TestAChangeIsFoundWhereverTheUnreadPlacesMove(t *testing.T) {
 // be read at the end of the turn, before the next turn records the tree
 // afresh.
 func TestAChangeHiddenBeforeTheTurnEndsIsTold(t *testing.T) {
-	stateDir(t)
+	t.Parallel()
 	root := gitTree(t, "a", "x/f")
 	hook(t, func(w *Work) { w.Meet(root) })
 	os.WriteFile(filepath.Join(root, "x", "f"), []byte("changed\n"), 0o644)
@@ -246,7 +276,7 @@ func TestAChangeHiddenBeforeTheTurnEndsIsTold(t *testing.T) {
 // of the tree known, even where a directory that cannot be read explains
 // part of what Git said: Git lists what they would have it ignore.
 func TestUnreadRulesOutsideTheTreeLeaveNothingKnown(t *testing.T) {
-	stateDir(t)
+	t.Parallel()
 	root := gitTree(t, "a", "x/f")
 	exclude := filepath.Join(root, ".git", "info", "exclude")
 	os.MkdirAll(filepath.Dir(exclude), 0o755)
@@ -265,9 +295,10 @@ func TestUnreadRulesOutsideTheTreeLeaveNothingKnown(t *testing.T) {
 // of through the outer one, nor one Git ignores, leaves the rest of the
 // tree unknown or is told as a change.
 func TestAPlaceGitNeedsNotIsNoGap(t *testing.T) {
+	t.Parallel()
 	for _, place := range []string{"nested", "ignored"} {
 		t.Run(place, func(t *testing.T) {
-			stateDir(t)
+			t.Parallel()
 			root := gitTree(t, "a", ".gitignore", "y/g")
 			os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored/\n"), 0o644)
 			var locked string
@@ -298,7 +329,7 @@ func TestAPlaceGitNeedsNotIsNoGap(t *testing.T) {
 // for it, that cannot be read leave nothing of it known, whatever else
 // cannot be read.
 func TestUnreadRulesAboveTheDirectoryLeaveNothingKnown(t *testing.T) {
-	stateDir(t)
+	t.Parallel()
 	root := gitTree(t, ".gitignore", "a/f", "a/y/g")
 	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.tmp\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "a", "x.tmp"), nil, 0o644)
@@ -319,7 +350,7 @@ func TestUnreadRulesAboveTheDirectoryLeaveNothingKnown(t *testing.T) {
 // not known, as when the rules that would have Git ignore it cannot be
 // read.
 func TestARepositoryInAPlaceNotReadIsNotCompared(t *testing.T) {
-	stateDir(t)
+	t.Parallel()
 	root := gitTree(t, ".gitignore", "a")
 	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("nested/\n"), 0o644)
 	nested := filepath.Join(root, "nested")
