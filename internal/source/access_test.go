@@ -78,21 +78,37 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	t.Run("a known scope is checked before the adapter is asked", func(t *testing.T) {
+	t.Run("an observation of the same run is checked before the adapter is asked", func(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", foreign, at, body("secret"), "corp/secret#1")
-		_, err := access(f, own).Read(ctx, "demo:S1", foreign)
-		if !errors.Is(err, source.ErrNotAuthorized) || f.Calls["revision"]+f.Calls["read"] != 0 {
+		o := source.Observation{Source: "demo:S1", Scope: foreign}
+		_, err := access(f, own).Read(ctx, "demo:S1", &o)
+		if !errors.Is(err, source.ErrNotAuthorized) || len(f.Calls) != 0 {
+			t.Fatalf("err %v, calls %v", err, f.Calls)
+		}
+	})
+	t.Run("an observation of the same run spares asking again", func(t *testing.T) {
+		f := sourcetest.New()
+		f.Put("demo:S1", home, at, body("a"))
+		o := source.Observation{Source: "demo:S1", Scope: home}
+		if _, err := access(f, own).Read(ctx, "demo:S1", &o); err != nil || f.Calls["revision"] != 0 || f.Calls["read"] != 1 {
 			t.Fatalf("err %v, calls %v", err, f.Calls)
 		}
 	})
 	t.Run("a source moved out of scope is not read", func(t *testing.T) {
 		f := sourcetest.New()
-		// Found as #1 of the origin, the source now resolves elsewhere.
 		f.Put("demo:S1", foreign, at, body("secret"), "#1")
-		_, err := access(f, own).Read(ctx, "demo:S1", home)
+		_, err := access(f, own).Read(ctx, "#1", nil)
 		if !errors.Is(err, source.ErrNotAuthorized) || f.Calls["read"] != 0 {
 			t.Fatalf("err %v, calls %v", err, f.Calls)
+		}
+	})
+	t.Run("a source moved since it was observed is not returned", func(t *testing.T) {
+		f := sourcetest.New()
+		f.Put("demo:S1", foreign, at, body("secret"))
+		o := source.Observation{Source: "demo:S1", Scope: home}
+		if _, err := access(f, own).Read(ctx, "demo:S1", &o); !errors.Is(err, source.ErrNotAuthorized) {
+			t.Fatalf("err %v", err)
 		}
 	})
 	t.Run("a reference in a permitted source grants nothing", func(t *testing.T) {
@@ -100,17 +116,17 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 		f.Put("demo:S1", home, at, body("see corp/secret#1"))
 		f.Put("demo:S2", foreign, at, body("secret"))
 		a := access(f, own)
-		if _, err := a.Read(ctx, "demo:S1", ""); err != nil {
+		if _, err := a.Read(ctx, "demo:S1", nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.Read(ctx, "demo:S2", ""); !errors.Is(err, source.ErrNotAuthorized) {
+		if _, err := a.Read(ctx, "demo:S2", nil); !errors.Is(err, source.ErrNotAuthorized) {
 			t.Fatalf("err %v", err)
 		}
 	})
 	t.Run("a permitted source is read with its revision computed", func(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", home, at, body("We chose A."))
-		s, err := access(f, own).Read(ctx, "demo:S1", "")
+		s, err := access(f, own).Read(ctx, "demo:S1", nil)
 		if err != nil || s.Revision != source.Revise(body("We chose A.")) || !s.UpdatedAt.Equal(at) {
 			t.Fatalf("%+v %v", s, err)
 		}
@@ -131,7 +147,7 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 		_, derr := a.Describe(ctx, "demo")
 		_, lerr := a.List(ctx, "demo", "")
 		_, rerr := a.Resolve(ctx, "demo", []string{"demo:S1"})
-		_, err := a.Read(ctx, "demo:S1", "")
+		_, err := a.Read(ctx, "demo:S1", nil)
 		for _, e := range []error{derr, lerr, rerr, err} {
 			if !errors.Is(e, source.ErrNotAuthorized) {
 				t.Errorf("err %v", e)
@@ -143,7 +159,7 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 	})
 	t.Run("a kind with no adapter cannot be observed", func(t *testing.T) {
 		p := source.Policy{Imports: []source.Grant{{Into: origin, From: []string{"notion:*"}}}}
-		_, err := access(sourcetest.New(), p).Read(ctx, "notion:P1", "")
+		_, err := access(sourcetest.New(), p).Read(ctx, "notion:P1", nil)
 		if !errors.Is(err, source.ErrUnavailable) {
 			t.Fatalf("err %v", err)
 		}

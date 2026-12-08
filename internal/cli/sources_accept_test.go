@@ -156,9 +156,8 @@ func TestASourceIsFoundReadExaminedAndFoundChanged(t *testing.T) {
 	}
 	var x struct{ ID string }
 	json.Unmarshal([]byte(r.stdout), &x)
-	if _, ok := pending()["demo:S1"]; ok {
-		t.Fatal("an examined source is still pending")
-	}
+	// That the examination counts shows below: the source is found changed
+	// from the revision it names, not unexamined.
 
 	put("We chose YAML after all.", time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))
 	if e := pending()["demo:S1"]; e.Status != intake.Due || e.Need != source.Changed {

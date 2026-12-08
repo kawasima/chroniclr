@@ -64,6 +64,21 @@ type Work struct {
 	// and the places that could not be read.
 	Dirty func() (top string, files []string, unknown []string, err error)
 	Now   time.Time
+	// repo is the repository's common directory, once asked (commonDir).
+	repo string
+}
+
+// commonDir returns the repository's common directory, which every working
+// tree of it shares, asking Git once.
+func (w *Work) commonDir() (string, error) {
+	if w.repo == "" {
+		repo, err := w.Git("rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil {
+			return "", err
+		}
+		w.repo = repo
+	}
+	return w.repo, nil
 }
 
 // Open returns the work of the corpus c as the user's machine has it: its
@@ -115,6 +130,14 @@ func dirty(dir string) func() (string, []string, []string, error) {
 		if s == nil {
 			return "", nil, slices.Sorted(maps.Keys(inc.Unknown)), nil
 		}
+		return Observed(s)()
+	}
+}
+
+// Observed gives Dirty from a snapshot already taken, as a hook that has
+// just observed the working tree has one.
+func Observed(s *worktree.Snapshot) func() (string, []string, []string, error) {
+	return func() (string, []string, []string, error) {
 		return s.Top, slices.Sorted(maps.Keys(s.Dirty)), slices.Sorted(maps.Keys(s.Unknown)), nil
 	}
 }
@@ -206,7 +229,7 @@ func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source
 	if err != nil {
 		return nil, err
 	}
-	diff, err := w.Git("diff", "-U0", "--no-color", "--no-ext-diff", base)
+	diff, err := w.Git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", base)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +241,7 @@ func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source
 	}
 	var incomplete error
 	if w.Dirty != nil {
-		incomplete = w.untracked(base, &added)
+		incomplete = w.untracked(diffNames(diff), &added)
 	}
 	refs := source.Find(msgs, w.Identity, descriptions)
 	for _, r := range source.Find(added.String(), w.Identity, whole(descriptions)) {
@@ -230,19 +253,11 @@ func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source
 }
 
 // untracked adds to added the text of each dirty file git diff does not
-// know: an untracked one, whole.
-func (w *Work) untracked(base string, added *strings.Builder) error {
+// know, the files in known: an untracked one, whole.
+func (w *Work) untracked(known map[string]bool, added *strings.Builder) error {
 	top, files, unknown, err := w.Dirty()
 	if err != nil {
 		return fmt.Errorf("the working tree could not be observed: %v", err)
-	}
-	names, err := w.Git("-c", "core.quotePath=false", "diff", "--name-only", "-z", "--no-renames", base)
-	if err != nil {
-		return err
-	}
-	known := map[string]bool{}
-	for _, n := range strings.Split(names, "\x00") {
-		known[n] = true
 	}
 	var skipped []string
 	for _, f := range files {
@@ -264,6 +279,50 @@ func (w *Work) untracked(base string, added *strings.Builder) error {
 		return fmt.Errorf("part of the working tree could not be read: %s", strings.Join(places, ", "))
 	}
 	return nil
+}
+
+// diffNames returns the files a diff of git, run with core.quotePath
+// false, shows on its new side: each "diff --git" header names the file,
+// twice when it was not renamed, and a rename names it on its "rename to"
+// line. A name git quotes, as one holding a line break, is unquoted as git
+// writes it, with C escapes.
+func diffNames(diff string) map[string]bool {
+	names := map[string]bool{}
+	var header string
+	add := func() {
+		if header == "" {
+			return
+		}
+		if strings.HasPrefix(header, `"`) {
+			if a, err := strconv.QuotedPrefix(header); err == nil {
+				if b, err := strconv.Unquote(strings.TrimPrefix(header[len(a):], " ")); err == nil {
+					names[strings.TrimPrefix(b, "b/")] = true
+				}
+			}
+		} else if n := (len(header) - 5) / 2; n > 0 && len(header) == 2*n+5 {
+			// a/<name> b/<name>, the same name twice.
+			names[header[2:2+n]] = true
+		}
+		header = ""
+	}
+	for line := range strings.Lines(diff) {
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			add()
+			header = line[len("diff --git "):]
+		case strings.HasPrefix(line, "rename to "):
+			name := line[len("rename to "):]
+			if u, err := strconv.Unquote(name); err == nil {
+				name = u
+			}
+			names[name], header = true, ""
+		case strings.HasPrefix(line, "@@"):
+			add()
+		}
+	}
+	add()
+	return names
 }
 
 // whole keeps the patterns that find a reference written whole, leaving
@@ -307,7 +366,7 @@ func (w *Work) patternsDigest(descriptions map[string]source.Description) string
 // when they differ, the whole branch is searched again. A limit above zero
 // is the most commits it searches; with more it searches none.
 func (w *Work) Scan(limit int, descriptions map[string]source.Description) error {
-	repo, err := w.Git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	repo, err := w.commonDir()
 	if err != nil {
 		return fmt.Errorf("the repository cannot be read: %v", err)
 	}
@@ -358,7 +417,7 @@ func (w *Work) Scan(limit int, descriptions map[string]source.Description) error
 // found returns the references the last scan found, if it found them with
 // the patterns of descriptions.
 func (w *Work) found(descriptions map[string]source.Description) map[string]source.Reference {
-	repo, err := w.Git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	repo, err := w.commonDir()
 	if err != nil {
 		return nil
 	}
@@ -807,7 +866,7 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	// incremental listing shows.
 	v = w.load()
 	sources, _ := w.tracked(v, current, urgent)
-	again := map[string][]string{}
+	again, asked := map[string][]string{}, map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(sources)) {
 		kind := source.KindOf(id)
 		if _, ok := described[kind]; !ok || listedNow[id] {
@@ -817,7 +876,7 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 			continue
 		}
 		if len(w.Corpus.ExaminationHeads(id)) > 0 || !v.listed[id] {
-			again[kind] = append(again[kind], id)
+			again[kind], asked[id] = append(again[kind], id), true
 		}
 	}
 	for _, kind := range slices.Sorted(maps.Keys(again)) {
@@ -844,7 +903,14 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	}
 	slices.SortStableFunc(stale, func(x, y string) int { return readAt[x].Compare(readAt[y]) })
 	for _, id := range append(unknown, stale[:min(len(stale), recheckPerRun)]...) {
-		if _, err := w.Read(ctx, a, id, ""); err != nil && !errors.Is(err, source.ErrNotAuthorized) {
+		// A source this run listed or asked about was observed moments ago,
+		// with a sequence number above any before: its scope needs no
+		// second question before it is read.
+		var observed *source.Observation
+		if m := v.records(id); m != nil && m.Meta != nil && (listedNow[id] || asked[id]) {
+			observed = &m.Meta.Observation
+		}
+		if _, err := w.Read(ctx, a, id, observed); err != nil && !errors.Is(err, source.ErrNotAuthorized) {
 			fail("%s could not be read: %v", id, err)
 		}
 	}
@@ -886,7 +952,7 @@ func (w *Work) resolve(ctx context.Context, a *source.Access, kind, account stri
 // listed as, and keeps what came of it: the read, the observation a
 // refusal carries, or the failure. locator, when the source was asked for
 // by one, is kept as resolved to it.
-func (w *Work) Read(ctx context.Context, a *source.Access, ref, knownScope string) (source.Snapshot, error) {
+func (w *Work) Read(ctx context.Context, a *source.Access, ref string, observed *source.Observation) (source.Snapshot, error) {
 	kind := source.KindOf(ref)
 	account, err := w.account(ctx, a, kind)
 	if err != nil {
@@ -897,7 +963,7 @@ func (w *Work) Read(ctx context.Context, a *source.Access, ref, knownScope strin
 	if err != nil {
 		return source.Snapshot{}, err
 	}
-	s, rerr := a.Read(ctx, ref, knownScope)
+	s, rerr := a.Read(ctx, ref, observed)
 	err = w.Store.UpdateObservations(acct, func(o *sourcecache.Observations) error {
 		var na *source.NotAuthorizedError
 		switch {

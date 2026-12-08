@@ -158,24 +158,27 @@ func (a *Access) Resolve(ctx context.Context, kind string, refs []string) ([]Res
 // can see: deleted, or not visible to it.
 var ErrMissing = errors.New("it names nothing the adapter can see")
 
-// Read reads a source whole: it resolves ref, checks the scope the adapter
-// reports now, reads, checks the snapshot's scope again, and computes the
-// revision from the items. knownScope, when the caller knows one, is
-// checked before the adapter is asked anything. A refusal is a
-// NotAuthorizedError carrying what was observed.
-func (a *Access) Read(ctx context.Context, ref, knownScope string) (Snapshot, error) {
+// Read reads a source whole: it checks the scope the source is in now
+// before asking for its content, reads, checks the snapshot's scope again,
+// and computes the revision from the items. observed, when the caller has
+// one, is the observation of ref this adapter gave in the same run, whose
+// scope is checked in place of resolving ref again; nil resolves it. A
+// refusal is a NotAuthorizedError carrying what was observed.
+func (a *Access) Read(ctx context.Context, ref string, observed *Observation) (Snapshot, error) {
 	kind := KindOf(ref)
-	if knownScope != "" && !a.Allows(kind, knownScope) {
-		return Snapshot{}, a.refusal(Observation{Scope: knownScope}, ref)
+	var o Observation
+	if observed != nil {
+		o = *observed
+	} else {
+		rs, err := a.Resolve(ctx, kind, []string{ref})
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if rs[0].Missing {
+			return Snapshot{}, fmt.Errorf("%w: %s", ErrMissing, ref)
+		}
+		o = *rs[0].Observation
 	}
-	rs, err := a.Resolve(ctx, kind, []string{ref})
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if rs[0].Missing {
-		return Snapshot{}, fmt.Errorf("%w: %s", ErrMissing, ref)
-	}
-	o := *rs[0].Observation
 	if !a.Allows(kind, o.Scope) {
 		return Snapshot{}, a.refusal(o, ref)
 	}

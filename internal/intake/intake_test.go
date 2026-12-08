@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,12 +73,12 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 	f.Patterns = []source.Pattern{{Regexp: `(?:^|[^\w/])#([0-9]+)`, Locator: "demo:${origin}#$1", Scope: "demo:${origin}"},
 		{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}
 	g := git{
-		"rev-parse --path-format=absolute --git-common-dir": "/repo/.git",
-		"rev-parse --verify --quiet " + intake.Canonical:    "c1",
-		"log --format=%B c1":                                "",
-		"merge-base " + intake.Canonical + " HEAD":          "c1",
-		"log --format=%B c1..HEAD":                          "",
-		"diff -U0 --no-color --no-ext-diff c1":              "",
+		"rev-parse --path-format=absolute --git-common-dir":            "/repo/.git",
+		"rev-parse --verify --quiet " + intake.Canonical:               "c1",
+		"log --format=%B c1":                                           "",
+		"merge-base " + intake.Canonical + " HEAD":                     "c1",
+		"log --format=%B c1..HEAD":                                     "",
+		"-c core.quotePath=false diff -U0 --no-color --no-ext-diff c1": "",
 	}
 	w := &intake.Work{
 		Corpus:   corpus.Load(root),
@@ -152,9 +153,13 @@ func TestOnlyAChangeOfContentPutsOffAnExaminedSource(t *testing.T) {
 	// and stays examined.
 	x.f.Put("demo:S1", home, day(11), items("v1"), "#1")
 	x.w.Now = day(12)
-	reads := x.f.Calls["read"]
+	reads, asked := x.f.Calls["read"], x.f.Calls["revision"]
 	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 || x.f.Calls["read"] == reads {
 		t.Fatalf("%v, %d reads", got, x.f.Calls["read"]-reads)
+	}
+	// The listing has just observed it: it is not asked about again.
+	if x.f.Calls["revision"] != asked {
+		t.Errorf("asked %d times more before reading", x.f.Calls["revision"]-asked)
 	}
 	// A new comment changes the content: the quiet period runs from it.
 	x.f.Put("demo:S1", home, day(13), append(items("v1"), source.Item{ID: "c1", Text: "but", ChangedAt: day(13)}), "#1")
@@ -371,12 +376,20 @@ func TestCurrentWorkIsSearchedForWholeReferences(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
 	dir := t.TempDir()
+	// Files git diff knows hold text already on the canonical branch: only
+	// the lines it adds count. Every other dirty file is untracked and
+	// counts whole.
+	tracked := []string{"a.css", "moved.md", "my doc.md", "odd\tname.md"}
+	for i, f := range tracked {
+		os.WriteFile(filepath.Join(dir, f), []byte(fmt.Sprintf("old text names corp/lib#9%d\n", i)), 0o644)
+	}
 	os.WriteFile(filepath.Join(dir, "new.md"), []byte("Follows corp/lib#9, colour #444\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "a.css"), []byte("tracked\n"), 0o644)
 	x.g["log --format=%B c1..HEAD"] = "Fix the colours, see #7"
-	x.g["diff -U0 --no-color --no-ext-diff c1"] = "+++ b/a.css\n+  color: #333;\n+/* see corp/lib#8 */\n"
-	x.g["-c core.quotePath=false diff --name-only -z --no-renames c1"] = "a.css\x00"
-	x.w.Dirty = func() (string, []string, []string, error) { return dir, []string{"a.css", "new.md"}, nil, nil }
+	x.g["-c core.quotePath=false diff -U0 --no-color --no-ext-diff c1"] = "diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1,2 @@\n+  color: #333;\n+/* see corp/lib#8 */\n" +
+		"diff --git a/old.md b/moved.md\nsimilarity index 100%\nrename from old.md\nrename to moved.md\n" +
+		"diff --git a/my doc.md b/my doc.md\nold mode 100644\nnew mode 100755\n" +
+		"diff --git \"a/odd\\tname.md\" \"b/odd\\tname.md\"\nBinary files differ\n"
+	x.w.Dirty = func() (string, []string, []string, error) { return dir, append(tracked, "new.md"), nil, nil }
 	refs, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}})
 	if err != nil {
 		t.Fatal(err)

@@ -161,7 +161,7 @@ func runSourcesRead(env Env, args []string) error {
 			return fmt.Errorf("no snapshot of %s at %s is kept; read it again without --revision", ref, *revision)
 		}
 	} else {
-		if s, err = w.Read(context.Background(), a, ref, ""); err != nil {
+		if s, err = w.Read(context.Background(), a, ref, nil); err != nil {
 			return err
 		}
 	}

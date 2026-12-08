@@ -221,7 +221,7 @@ func TestAKeptSnapshotIsServedOnlyWherePermitted(t *testing.T) {
 	t.Parallel()
 	f, a, s := setup(t, 0)
 	f.Put("demo:S1", home, t0, items("text"))
-	snap, err := a.Read(ctx, "demo:S1", "")
+	snap, err := a.Read(ctx, "demo:S1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

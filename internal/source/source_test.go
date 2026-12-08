@@ -113,7 +113,7 @@ func TestAnExternalAdapterOutsideTheContractIsRefused(t *testing.T) {
 			case "revision":
 				_, err = a.Resolve(ctx, "demo", []string{"demo:1"})
 			case "read":
-				_, err = a.Read(ctx, "demo:1", "")
+				_, err = a.Read(ctx, "demo:1", nil)
 			}
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err %v, want %q", err, c.want)
@@ -185,16 +185,18 @@ func TestAnAdapterLeavingAProcessBehindDoesNotHoldTheCall(t *testing.T) {
 		t.Skip("the adapter here is a shell script")
 	}
 	defer func(d time.Duration) { waitDelay = d }(waitDelay)
-	waitDelay = 50 * time.Millisecond
+	waitDelay = 20 * time.Millisecond
 	script := filepath.Join(t.TempDir(), "chroniclr-source-demo")
 	// The child keeps stdout open long after the adapter is killed.
 	os.WriteFile(script, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o755)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	// Long enough for the shell to start its child.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	if _, err := (&External{Kind: "demo", Path: script}).Describe(ctx); err == nil {
 		t.Fatal("no error")
 	}
+	// Without WaitDelay the call would wait the child's 30 seconds.
 	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("the call took %s", d)
 	}

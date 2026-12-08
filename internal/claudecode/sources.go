@@ -15,6 +15,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
 	"github.com/kawasima/chroniclr/internal/source"
+	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 // scanLimit is the most commits of the canonical branch a hook searches
@@ -23,8 +24,9 @@ const scanLimit = 500
 
 // survey surveys the sources of the corpus c from the cache alone: hooks
 // never run adapters. It returns nil when the corpus uses no source, and
-// what it could not see among the report's problems.
-func survey(c *corpus.Corpus) *intake.Report {
+// what it could not see among the report's problems. tree is the working
+// tree as the hook has just observed it, or nil to observe it here.
+func survey(c *corpus.Corpus, tree *worktree.Snapshot) *intake.Report {
 	// A corpus that uses no source is not surveyed, so nothing outside it,
 	// the user's imports.yaml included, can trouble its hooks.
 	cfg, err := corpus.ReadConfig(c.Root)
@@ -40,6 +42,9 @@ func survey(c *corpus.Corpus) *intake.Report {
 	}
 	if !w.InUse() {
 		return nil
+	}
+	if tree != nil {
+		w.Dirty = intake.Observed(tree)
 	}
 	var problems []string
 	cached := cachedDescriptions(w)
@@ -68,9 +73,9 @@ func cachedDescriptions(w *intake.Work) map[string]source.Description {
 }
 
 // appendSources tells, at the start of a session, how many outside
-// sources need examining and what the survey could not see.
-func appendSources(n *notice, c *corpus.Corpus, inv render.Invocation) {
-	r := survey(c)
+// sources need examining and what the survey r of the corpus at root could
+// not see.
+func appendSources(n *notice, root string, r *intake.Report, inv render.Invocation) {
 	if r == nil {
 		return
 	}
@@ -78,7 +83,7 @@ func appendSources(n *notice, c *corpus.Corpus, inv render.Invocation) {
 		return
 	}
 	head := fmt.Sprintf("Chroniclr: outside sources%s%s: %d pending, %d unresolved, %d unknown, %d deferred, %d not authorized.",
-		inCorpus(c.Root, inv, false), observedAs(r), r.Count(intake.Due), r.Count(intake.Unresolved), r.Count(intake.Unknown), r.Count(intake.Deferred), r.Count(intake.NotAuthorized))
+		inCorpus(root, inv, false), observedAs(r), r.Count(intake.Due), r.Count(intake.Unresolved), r.Count(intake.Unknown), r.Count(intake.Deferred), r.Count(intake.NotAuthorized))
 	trailer := fmt.Sprintf("Run `%s` to bring them up to date and list them, and examine what is pending (see the chroniclr skill).", inv.Cmd("sources", "pending"))
 	if len(r.Problems) == 0 {
 		n.add(head + " " + trailer)
@@ -106,16 +111,15 @@ func observedAs(r *intake.Report) string {
 
 // appendCurrentSources tells, at the end of a turn, the outside sources
 // current work refers to that need examining and that the agent was not
-// told of as they are now.
-func appendCurrentSources(n *notice, ctx *session.Context, c *corpus.Corpus, inv render.Invocation) {
-	r := survey(c)
+// told of as they are now, from the survey r of the corpus at root.
+func appendCurrentSources(n *notice, ctx *session.Context, root string, r *intake.Report, inv render.Invocation) {
 	if r == nil {
 		return
 	}
 	var entries, refused []intake.Entry
 	var ls, rs []string
 	for _, e := range r.Entries {
-		if !e.Current || e.Status == intake.Deferred || ctx.ToldSource(c.Root, e.Name(), toldOf(e)) {
+		if !e.Current || e.Status == intake.Deferred || ctx.ToldSource(root, e.Name(), toldOf(e)) {
 			continue
 		}
 		line := "- " + plain.Line(e.Name()) + ": " + string(e.Status) + ", " + plain.Line(e.Reason)
@@ -127,21 +131,21 @@ func appendCurrentSources(n *notice, ctx *session.Context, c *corpus.Corpus, inv
 		ls = append(ls, line)
 	}
 	if len(ls) > 0 {
-		shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources that need examining%s:", inCorpus(c.Root, inv, false)), ls, nil,
+		shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources that need examining%s:", inCorpus(root, inv, false)), ls, nil,
 			inv.Cmd("sources", "pending"),
 			fmt.Sprintf("Read each with `%s <source>` and record what came of it with `%s` before the work is merged.", inv.Cmd("sources", "read"), inv.Cmd("examine")))
 		for _, e := range entries[:shown] {
-			ctx.TellSource(c.Root, e.Name(), toldOf(e))
+			ctx.TellSource(root, e.Name(), toldOf(e))
 		}
 	}
 	if len(rs) > 0 {
 		// A source the corpus may not import is never to be read; the
 		// person decides whether to grant it.
-		shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources this corpus may not import%s:", inCorpus(c.Root, inv, false)), rs, nil,
+		shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources this corpus may not import%s:", inCorpus(root, inv, false)), rs, nil,
 			inv.Cmd("sources", "pending"),
 			"Do not read them. Tell the person: they can be examined only after the person grants their scope in imports.yaml.")
 		for _, e := range refused[:shown] {
-			ctx.TellSource(c.Root, e.Name(), toldOf(e))
+			ctx.TellSource(root, e.Name(), toldOf(e))
 		}
 	}
 }
