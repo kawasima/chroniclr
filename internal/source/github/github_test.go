@@ -374,6 +374,34 @@ func TestTheAccountIsTheLoginOnTheOriginsHostAndOnlyThere(t *testing.T) {
 	}
 }
 
+func TestASourceIsNamedTheSameWhateverTheCaseOfItsHost(t *testing.T) {
+	t.Parallel()
+	f := (&fakeGH{}).
+		on("number:$n", `{"data":{"repository":{"issueOrPullRequest":{`+metaJSON("Issue", "I_1", t1)+`},"discussion":null}},"errors":[{"type":"NOT_FOUND"}]}`).
+		on("nodes(ids", `{"data":{"nodes":[{`+discussion+`}]}}`)
+	rs, err := adapter(f).Revision(ctx, []string{"github:GitHub.com/me/app#12", "github:GITHUB.COM:D_1"})
+	if err != nil || len(rs) != 2 {
+		t.Fatalf("%+v %v", rs, err)
+	}
+	for _, r := range rs {
+		if r.Observation == nil || !strings.HasPrefix(r.Observation.Source, "github:github.com:") {
+			t.Errorf("%s: %+v", r.Ref, r.Observation)
+		}
+	}
+}
+
+func TestTheScopeOfEveryLocatorIsKnownFromItAlone(t *testing.T) {
+	t.Parallel()
+	d := map[string]source.Description{Kind: {Patterns: Patterns}}
+	for _, text := range []string{"https://github.com/Corp/Lib/issues/3", "see corp/lib#3", "fixes #3"} {
+		for _, r := range source.Find(text, "github.com/corp/lib", d) {
+			if got := source.ScopeOf(r.Locator, "github.com/corp/lib", d); got != r.Scope {
+				t.Errorf("%s: %q, want %q", r.Locator, got, r.Scope)
+			}
+		}
+	}
+}
+
 func TestASourceMovedWhileItIsReadIsReadAgain(t *testing.T) {
 	t.Parallel()
 	comments := `{"data":{"node":{"comments":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`

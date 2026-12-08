@@ -126,10 +126,13 @@ func (a *Adapter) Describe(ctx context.Context) (source.Description, error) {
 // served reports whether host is the one this adapter observes.
 func (a *Adapter) served(host string) bool { return a.Host != "" && strings.EqualFold(host, a.Host) }
 
-// Patterns find GitHub locators in text: a URL of an issue, a pull
-// request or a discussion on the corpus's host, owner/repo#N, and #N of
-// the corpus's own repository.
+// Patterns find GitHub locators in text: a locator written as it is, a
+// URL of an issue, a pull request or a discussion on the corpus's host,
+// owner/repo#N, and #N of the corpus's own repository. The first reads
+// every locator the others write, so its scope is known from it alone.
 var Patterns = []source.Pattern{
+	{Regexp: `github:${host}/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)\b`,
+		Locator: "github:${host}/$1#$2", Scope: "github:${host}/$1"},
 	{Regexp: `https?://${host}/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull|discussions)/([0-9]+)`,
 		Locator: "github:${host}/$1#$2", Scope: "github:${host}/$1"},
 	// An owner is letters, digits and hyphens, so a path such as ../x#4
@@ -235,7 +238,7 @@ func (m meta) hint() time.Time {
 
 func (a *Adapter) observation(host string, m meta) source.Observation {
 	return source.Observation{
-		Source:    "github:" + host + ":" + m.ID,
+		Source:    "github:" + strings.ToLower(host) + ":" + m.ID,
 		Scope:     "github:" + strings.ToLower(host+"/"+m.Repository.NameWithOwner),
 		Locator:   m.URL,
 		UpdatedAt: m.hint(),

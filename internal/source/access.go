@@ -183,11 +183,13 @@ type Known struct {
 }
 
 // ReadError is a read that failed. Observation is what the source was
-// observed to be before the read failed; nil when it failed before the
-// source was observed, so that what is not known is the source itself,
-// not only its content.
+// taken to be before the read failed; nil when it failed before the
+// source was known, so that what is not known is the source itself, not
+// only its content. Fresh says this read observed it; an observation
+// Known gave was made earlier, and is not new.
 type ReadError struct {
 	Observation *Observation
+	Fresh       bool
 	Err         error
 }
 
@@ -199,14 +201,16 @@ func (e *ReadError) Unwrap() error { return e.Err }
 // reads; checks the snapshot's scope again; and computes the revision
 // from the items. The observation of the same run, when known gives one,
 // stands for resolving ref again. A refusal is a NotAuthorizedError
-// carrying what was observed; any other failure is a ReadError.
+// carrying what the source was taken to be; any other failure is a
+// ReadError. Either says whether the read observed it itself.
 func (a *Access) Read(ctx context.Context, ref string, known Known) (Snapshot, error) {
 	kind := KindOf(ref)
 	if known.Scope != "" && !a.Allows(kind, known.Scope) {
-		return Snapshot{}, a.refusal(Observation{Scope: known.Scope}, ref)
+		return Snapshot{}, a.refusal(Observation{Scope: known.Scope}, ref, false)
 	}
 	var o Observation
-	if known.Observed != nil {
+	fresh := known.Observed == nil
+	if !fresh {
 		o = *known.Observed
 	} else {
 		rs, err := a.Resolve(ctx, kind, []string{ref})
@@ -219,9 +223,11 @@ func (a *Access) Read(ctx context.Context, ref string, known Known) (Snapshot, e
 		o = *rs[0].Observation
 	}
 	if !a.Allows(kind, o.Scope) {
-		return Snapshot{}, a.refusal(o, ref)
+		return Snapshot{}, a.refusal(o, ref, fresh)
 	}
-	failed := func(err error) (Snapshot, error) { return Snapshot{}, &ReadError{Observation: &o, Err: err} }
+	failed := func(err error) (Snapshot, error) {
+		return Snapshot{}, &ReadError{Observation: &o, Fresh: fresh, Err: err}
+	}
 	s, err := a.Adapters[kind].Read(ctx, o.Source)
 	if err != nil {
 		return failed(err)
@@ -233,7 +239,7 @@ func (a *Access) Read(ctx context.Context, ref string, known Known) (Snapshot, e
 		return failed(outside(kind, fmt.Errorf("it read %s when asked for %s", s.Source, o.Source)))
 	}
 	if !a.Allows(kind, s.Scope) {
-		return Snapshot{}, a.refusal(s.Observation, ref)
+		return Snapshot{}, a.refusal(s.Observation, ref, true)
 	}
 	s.Revision = Revise(s.Items)
 	if a.Snapshots != nil {
@@ -251,7 +257,7 @@ func (a *Access) Read(ctx context.Context, ref string, known Known) (Snapshot, e
 func (a *Access) Kept(id, revision, latest string) (Snapshot, bool, error) {
 	kind := KindOf(id)
 	if latest != "" && !a.Allows(kind, latest) {
-		return Snapshot{}, false, a.refusal(Observation{Source: id, Scope: latest}, id)
+		return Snapshot{}, false, a.refusal(Observation{Source: id, Scope: latest}, id, false)
 	}
 	if a.Snapshots == nil {
 		return Snapshot{}, false, nil
@@ -271,20 +277,23 @@ func (a *Access) Kept(id, revision, latest string) (Snapshot, bool, error) {
 		}
 	}
 	if refused.Source != "" {
-		return Snapshot{}, false, a.refusal(refused.Observation, id)
+		return Snapshot{}, false, a.refusal(refused.Observation, id, false)
 	}
 	return Snapshot{}, false, nil
 }
 
-func (a *Access) refusal(o Observation, what string) error {
+func (a *Access) refusal(o Observation, what string, fresh bool) error {
 	into := cmp.Or(a.Corpus, "a corpus whose origin could not be established")
-	return &NotAuthorizedError{Observation: o, msg: fmt.Sprintf("%s: %s is in %s, which is not permitted to be imported into %s", ErrNotAuthorized, what, o.Scope, into)}
+	return &NotAuthorizedError{Observation: o, Fresh: fresh, msg: fmt.Sprintf("%s: %s is in %s, which is not permitted to be imported into %s", ErrNotAuthorized, what, o.Scope, into)}
 }
 
-// NotAuthorizedError says what was observed of a source that may not be
-// imported. It is ErrNotAuthorized.
+// NotAuthorizedError says what a source that may not be imported was
+// taken to be: the scope known before resolving, an observation, or what
+// was kept. Fresh says the call refused observed it itself. It is
+// ErrNotAuthorized.
 type NotAuthorizedError struct {
 	Observation Observation
+	Fresh       bool
 	msg         string
 }
 
@@ -345,6 +354,25 @@ func (s Snapshot) check(kind string) error {
 		}
 	}
 	return nil
+}
+
+// ScopeOf returns the scope of locator known before resolving it: the one
+// a pattern of its kind writes when it reads the locator itself, written
+// whole; "" when none does. It needs no adapter and no scan, so a locator
+// named on the command line or only in an examination is checked as one
+// found in a commit message is.
+func ScopeOf(locator, origin string, descriptions map[string]Description) string {
+	kind := KindOf(locator)
+	d, ok := descriptions[kind]
+	if !ok {
+		return ""
+	}
+	for _, r := range Find(locator, origin, map[string]Description{kind: d}) {
+		if r.Locator == locator {
+			return r.Scope
+		}
+	}
+	return ""
 }
 
 // Find returns the references the patterns of each adapter's description

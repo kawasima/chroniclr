@@ -109,15 +109,16 @@ type Description struct {
 // external.
 type Adapter interface {
 	Describe(ctx context.Context) (Description, error)
-	// List observes the sources whose scope matches one of scopes, grant
-	// patterns as path.Match reads them, changed since cursor; an empty
-	// cursor lists them all. It may list more; it must not list less.
+	// List observes the sources of its listing target changed since
+	// cursor, within scopes, grant patterns as path.Match reads them; an
+	// empty cursor lists them all. It may list more than scopes admit.
 	List(ctx context.Context, scopes []string, cursor string) (Listing, error)
 	// Revision resolves each of refs, locators or source IDs, and observes
 	// the source each names now, without reading its content. It answers
 	// every ref, in any order.
 	Revision(ctx context.Context, refs []string) ([]Resolution, error)
-	// Read reads a source whole, at one state of it.
+	// Read reads a source whole, refusing a read during which it saw the
+	// source change.
 	Read(ctx context.Context, source string) (Snapshot, error)
 }
 

@@ -16,6 +16,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -631,7 +632,7 @@ func (w *Work) references(v *view, current []source.Reference) map[string]source
 	for _, x := range w.Corpus.Examinations {
 		for _, l := range x.References {
 			if _, ok := refs[l]; !ok {
-				refs[l] = source.Reference{Kind: source.KindOf(l), Locator: l}
+				refs[l] = source.Reference{Kind: source.KindOf(l), Locator: l, Scope: source.ScopeOf(l, w.Identity, v.descriptions)}
 			}
 		}
 	}
@@ -671,7 +672,7 @@ func (w *Work) tracked(v *view, current []source.Reference, urgent []string) (ma
 		// What a reference was found to name is followed only where the
 		// reference may be: a scope known before resolving is checked
 		// before anything learned by resolving.
-		if res, ok := v.resolved(l); ok && res.Source != "" && w.refused(v, r.Kind, r.Scope) == "" {
+		if res, ok := v.resolved(l); ok && res.Answered() && res.Source != "" && w.refused(v, r.Kind, r.Scope) == "" {
 			sources[res.Source] = sources[res.Source] || cur[l]
 			continue
 		}
@@ -848,11 +849,20 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 		r.Entries = append(r.Entries, e)
 	}
 	if len(changes) > 0 {
+		// What this survey loaded may be older than what another command
+		// kept since; a period is begun or ended only if what is kept now,
+		// read under the lock of the periods, still says so.
 		if err := w.Store.UpdatePeriods(w.Identity, func(p *sourcecache.Periods) error {
+			now := w.load()
 			for _, c := range changes {
-				if c.begin {
+				f := now.fact(c.id)
+				if w.refused(now, source.KindOf(c.id), f.scope) != "" {
+					continue
+				}
+				switch need := source.Need(f.revision, Heads(w.Corpus, c.id)); {
+				case c.begin && (need == source.Unexamined || need == source.Changed):
 					p.Begin(c.id, c.heads, w.Now)
-				} else {
+				case !c.begin && need == source.Examined:
 					p.End(c.id, c.heads)
 				}
 			}
@@ -911,18 +921,7 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 		if len(a.Scopes(kind)) == 0 {
 			continue
 		}
-		d, err := a.Describe(ctx, kind)
-		if uerr := w.Store.UpdateCorpus(w.Identity, func(c *sourcecache.Corpus) error {
-			if err != nil {
-				c.Undescribed[kind] = sourcecache.Failure{Reason: err.Error(), At: w.Now}
-				return nil
-			}
-			c.Descriptions[kind] = d
-			delete(c.Undescribed, kind)
-			return nil
-		}); uerr != nil {
-			fail("what %s was described as could not be kept: %v", kind, uerr)
-		}
+		d, err := w.describe(ctx, a, kind)
 		if err != nil {
 			fail("%s could not be described: %v", kind, err)
 			continue
@@ -1026,6 +1025,40 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	return current, problems
 }
 
+// describe asks a for the description of kind and keeps what came of it
+// before it is used: the description, or why there is none. Everything a
+// command observes is kept as the account the description names, and the
+// survey and reads of what was kept use the account the latest kept
+// description names, so a description that cannot be kept is not used.
+// The cache is written only when what it holds differs.
+func (w *Work) describe(ctx context.Context, a *source.Access, kind string) (source.Description, error) {
+	d, err := a.Describe(ctx, kind)
+	if errors.Is(err, source.ErrNotAuthorized) {
+		return d, err
+	}
+	if cc, cerr := w.Store.Corpus(w.Identity); err == nil && cerr == nil {
+		if _, failed := cc.Undescribed[kind]; !failed && reflect.DeepEqual(cc.Descriptions[kind], d) {
+			return d, nil
+		}
+	}
+	uerr := w.Store.UpdateCorpus(w.Identity, func(c *sourcecache.Corpus) error {
+		if err != nil {
+			c.Undescribed[kind] = sourcecache.Failure{Reason: err.Error(), At: w.Now}
+			return nil
+		}
+		c.Descriptions[kind] = d
+		delete(c.Undescribed, kind)
+		return nil
+	})
+	switch {
+	case err != nil:
+		return d, err
+	case uerr != nil:
+		return source.Description{}, fmt.Errorf("what it was described as could not be kept: %w", uerr)
+	}
+	return d, nil
+}
+
 // resolve asks the adapter of kind, observing as account, about refs,
 // keeps what it answers, and returns the observations it answered, by the
 // source each names. Every ref asked is answered or failed: a source ID
@@ -1048,7 +1081,7 @@ func (w *Work) resolve(ctx context.Context, a *source.Access, kind, account stri
 				got[r.Observation.Source] = *r.Observation
 			}
 			switch {
-			case locators && r.Observation != nil && r.Observation.Source != r.Ref:
+			case locators && r.Observation != nil:
 				o.Resolve(r.Ref, sourcecache.Resolved{Source: r.Observation.Source, Seq: seq, At: w.Now})
 			case locators && r.Missing:
 				o.Resolve(r.Ref, sourcecache.Resolved{Missing: true, Seq: seq, At: w.Now})
@@ -1082,12 +1115,12 @@ func (w *Work) resolve(ctx context.Context, a *source.Access, kind, account stri
 // gives, or else the one the reference was found with.
 func (w *Work) Read(ctx context.Context, a *source.Access, ref string, known source.Known) (source.Snapshot, error) {
 	kind := source.KindOf(ref)
-	if known.Scope == "" && known.Observed == nil {
-		known.Scope = w.scopeOf(ref)
-	}
-	d, err := a.Describe(ctx, kind)
+	d, err := w.describe(ctx, a, kind)
 	if err != nil {
 		return source.Snapshot{}, err
+	}
+	if known.Scope == "" && known.Observed == nil {
+		known.Scope = w.scopeOf(ref, d)
 	}
 	acct := sourcecache.Account{Kind: kind, Name: d.Account}
 	seq, err := w.Store.Begin(acct)
@@ -1095,21 +1128,28 @@ func (w *Work) Read(ctx context.Context, a *source.Access, ref string, known sou
 		return source.Snapshot{}, err
 	}
 	s, rerr := a.Read(ctx, ref, known)
+	// A read that resolved ref itself keeps what ref named, even when it
+	// is the source's own ID, so that a reference to it is followed.
+	resolved := known.Observed == nil
 	err = w.Store.UpdateObservations(acct, func(o *sourcecache.Observations) error {
 		var na *source.NotAuthorizedError
 		var re *source.ReadError
 		switch {
 		case rerr == nil:
 			o.PutRead(sourcecache.Read{Observation: s.Observation, Revision: s.Revision, Seq: seq, At: w.Now}, source.LastChange(s.Items))
-			if ref != s.Source {
+			if resolved {
 				o.Resolve(ref, sourcecache.Resolved{Source: s.Source, Seq: seq, At: w.Now})
 			}
-		case errors.As(rerr, &na) && na.Observation.Source != "":
-			o.Observe(sourcecache.Meta{Observation: na.Observation, Seq: seq, At: w.Now})
+		case errors.As(rerr, &na):
+			if na.Fresh && na.Observation.Source != "" {
+				o.Observe(sourcecache.Meta{Observation: na.Observation, Seq: seq, At: w.Now})
+			}
 		case errors.As(rerr, &re) && re.Observation != nil:
-			o.Observe(sourcecache.Meta{Observation: *re.Observation, Seq: seq, At: w.Now})
+			if re.Fresh {
+				o.Observe(sourcecache.Meta{Observation: *re.Observation, Seq: seq, At: w.Now})
+			}
 			o.FailRead(re.Observation.Source, sourcecache.Failure{Reason: rerr.Error(), Seq: seq, At: w.Now})
-			if ref != re.Observation.Source {
+			if resolved {
 				o.Resolve(ref, sourcecache.Resolved{Source: re.Observation.Source, Seq: seq, At: w.Now})
 			}
 		case errors.As(rerr, &re):
@@ -1131,10 +1171,15 @@ func (w *Work) Read(ctx context.Context, a *source.Access, ref string, known sou
 	return s, err
 }
 
-// scopeOf returns the scope ref was found with, by a scan of the canonical
-// branch or in an examination, if it is a reference found so.
-func (w *Work) scopeOf(ref string) string {
-	if r, ok := w.found(w.descriptions())[ref]; ok {
+// scopeOf returns the scope of ref known before resolving it, as kind's
+// description d gives it: the one its patterns write when they read ref,
+// or else the one a scan of the canonical branch found it with.
+func (w *Work) scopeOf(ref string, d source.Description) string {
+	ds := map[string]source.Description{source.KindOf(ref): d}
+	if s := source.ScopeOf(ref, w.Identity, ds); s != "" {
+		return s
+	}
+	if r, ok := w.found(ds)[ref]; ok {
 		return r.Scope
 	}
 	return ""

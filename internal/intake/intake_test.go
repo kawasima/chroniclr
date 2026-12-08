@@ -372,20 +372,137 @@ func TestAHintThatGoesBackIsAChange(t *testing.T) {
 
 func TestAReadAfterTheAccountChangedIsKeptAsTheNewAccounts(t *testing.T) {
 	t.Parallel()
-	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	v1 := source.Revise(items("v1"))
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", v1))
 	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
 	x.refresh(t)
 	me := sourcecache.Account{Kind: "demo", Name: "me"}
 	before, _ := x.w.Store.Observations(me)
+	// As work, the source is in a repository the corpus may not import.
 	x.f.Account = "work"
-	if _, err := x.w.Read(ctx, x.restart(), "demo:S1", source.Known{}); err != nil {
+	x.f.Put("demo:S1", foreign, day(1), items("v1"), "#1")
+	if _, err := x.w.Read(ctx, x.restart(), "demo:S1", source.Known{}); !errors.Is(err, source.ErrNotAuthorized) {
 		t.Fatal(err)
 	}
 	if after, _ := x.w.Store.Observations(me); after.Seq != before.Seq {
 		t.Errorf("the read was kept as me's")
 	}
-	if o, _ := x.w.Store.Observations(sourcecache.Account{Kind: "demo", Name: "work"}); o.Sources["demo:S1"] == nil || o.Sources["demo:S1"].Read == nil {
-		t.Errorf("the read was not kept as work's: %+v", o)
+	// What is read back is work's: the survey and the kept snapshot.
+	r := x.w.Survey(nil)
+	if r.Accounts["demo"] != "work" || !slices.Equal(statuses(r), []string{"#1 not authorized"}) {
+		t.Errorf("%v %v", r.Accounts, statuses(r))
+	}
+	if _, _, err := x.w.Kept(x.a, "demo:S1", v1); !errors.Is(err, source.ErrNotAuthorized) {
+		t.Errorf("served what me read: %v", err)
+	}
+}
+
+func TestAnEarlierObservationDoesNotUndoALaterOne(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		earlier, then string
+		failing       map[string]error
+		want          []string
+	}{
+		{"failed read", home, foreign, map[string]error{"read": errors.New("connection reset")}, []string{"#1 not authorized"}},
+		{"refusal", foreign, home, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+			x.f.Put("demo:S1", tc.earlier, day(1), items("v1"), "#1")
+			x.w.Refresh(ctx, x.a)
+			o, _ := x.w.Store.Observations(sourcecache.Account{Kind: "demo", Name: "me"})
+			earlier := o.Sources["demo:S1"].Meta.Observation
+			// Another command observes it in another scope since.
+			x.f.Put("demo:S1", tc.then, day(1), items("v1"), "#1")
+			x.w.Now = day(3)
+			x.w.Refresh(ctx, x.restart())
+			// A read goes on from what was observed before that.
+			x.f.Failing = tc.failing
+			if _, err := x.w.Read(ctx, x.a, "demo:S1", source.Known{Observed: &earlier}); err == nil {
+				t.Fatal("read")
+			}
+			if got := statuses(x.w.Survey(nil)); !slices.Equal(got, tc.want) {
+				t.Errorf("%v", got)
+			}
+		})
+	}
+}
+
+func TestASourceReferredToByItsIDIsFollowed(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(20), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.w.Corpus.Examinations["X-0000000000R1"].References = []string{"demo:S5"}
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.f.Put("demo:S5", lib, day(1), items("theirs"), "corp/lib#5")
+	x.f.Unlisted["demo:S5"] = true
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"corp/lib#5 pending"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAResolutionThatFailedSinceIsNotFollowed(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(20))
+	x.g["log --format=%B c1"] = "see corp/lib#5"
+	x.f.Put("demo:S5", lib, day(1), items("theirs"), "demo:github.com/corp/lib#5")
+	x.f.Unlisted["demo:S5"] = true
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"demo:github.com/corp/lib#5 pending"}) {
+		t.Fatalf("%v", got)
+	}
+	x.f.Failing = map[string]error{"revision": errors.New("connection reset")}
+	if _, err := x.w.Read(ctx, x.restart(), "demo:github.com/corp/lib#5", source.Known{}); err == nil {
+		t.Fatal("read")
+	}
+	r := x.w.Survey(nil)
+	if got := statuses(r); !slices.Equal(got, []string{"demo:github.com/corp/lib#5 unresolved"}) || !strings.Contains(r.Entries[0].Reason, "connection reset") {
+		t.Fatalf("%v %+v", got, r.Entries)
+	}
+}
+
+func TestALocatorOutsideTheGrantsIsNotAskedAboutWhereverItIsNamed(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.w.Corpus.Examinations["X-0000000000R1"].References = []string{"demo:github.com/corp/secret#7"}
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"demo:github.com/corp/secret#7 not authorized"}) {
+		t.Fatalf("%v", got)
+	}
+	if _, err := x.w.Read(ctx, x.restart(), "demo:github.com/corp/secret#9", source.Known{}); !errors.Is(err, source.ErrNotAuthorized) {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(x.f.Asked, func(ref string) bool { return strings.Contains(ref, "secret") }) {
+		t.Errorf("asked about %v", x.f.Asked)
+	}
+}
+
+func TestAnEarlierSurveyDoesNotEndANeedFoundSince(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.refresh(t)
+	// While a survey goes on from what it loaded, another command reads
+	// the source changed and another survey finds the need.
+	w := &intake.Work{Corpus: x.w.Corpus, Identity: origin, Config: x.w.Config, Policy: x.w.Policy, Store: x.w.Store, Now: day(3)}
+	once := true
+	w.Git = func(args ...string) (string, error) {
+		if once {
+			once = false
+			x.f.Put("demo:S1", home, day(3), items("v2"), "#1")
+			x.w.Now = day(3)
+			x.w.Survey(x.refresh(t))
+		}
+		return x.g.run(args...)
+	}
+	w.Survey(nil)
+	p, err := x.w.Store.Periods(origin)
+	if _, ok := p.Since["demo:S1"][sourcecache.HeadsKey([]string{"X-0000000000R1"})]; err != nil || !ok {
+		t.Errorf("the need was ended: %+v %v", p, err)
 	}
 }
 
