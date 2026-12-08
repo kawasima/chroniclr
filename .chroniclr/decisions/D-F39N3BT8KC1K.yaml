@@ -1,0 +1,85 @@
+id: D-F39N3BT8KC1K
+question: Q-WFFTD8HH2A7J
+statement: 'The built-in GitHub adapter runs gh api graphql through source.Exec with the X-Github-Next-Global-ID header and identifies every source by its next-format node ID as github:<host>:<node ID>, the host in lower case. Its first pattern reads its own locators, github:<host>/<owner>/<repo>#N, so the scope of one is known without a call wherever it is named. It observes only on its origin''s host, as the account <host>/<login>; a locator or ID on another host is answered missing and never read. One function gives a source''s update hint wherever it is reported: the node''s updatedAt and lastEditedAt and, for a discussion, its last 50 comments and their last 20 replies. Revision resolves owner/repo#N by one lookup each and IDs in batches with nodes(ids:), a null being missing. A read compares, before and after, the node, the repository it is in, its title and body, the hint and the count of every connection, reads again if any differs, at most three times, and fails when a connection gives other than its totalCount. Every paged loop goes through source.Pager. Scopes compare without case. Any GraphQL error beside data fails the call, except NOT_FOUND in a lookup.'
+rationale: gh carries the user's login and host settings, so Chroniclr holds no token, and a node ID survives renames and transfers. gh logs in per host, so what the adapter saw on another host was seen by another login while kept as the origin host's account; observing only the origin's host keeps one account per description, named with its host, since a login names an account only there. A listing, a revision and a read that computed the hint differently made the same unchanged discussion look updated, so the hint is one function. GitHub does not move a discussion's updatedAt for a reply, so counts of each connection tell that a read was taken while the source changed. A transfer may leave the hint and counts as they were while the content would be kept under another scope, so the repository is compared, and the title and body for what the hint may miss. A cursor GitHub repeats would loop forever without a check. GitHub repository names are case-insensitive, so the adapter says its scopes fold. gh and GitHub take a host in any case, so an ID written with the host as it came would give one source as many IDs as spellings, each examined apart; IDs are kept in published examinations, so the case is fixed before any is. A locator named on the command line or only in an examination was asked about before its scope was checked, because only a scan of commit messages gave one; a pattern that reads the locator gives it from the text alone.
+force: precedent
+scope:
+  include:
+  - internal/source/github/**
+  exclude:
+  - '**/*_test.go'
+context: 'D-RVF26J919ZH0 wrote the host of a source ID as it was asked or configured, and gave no pattern that reads a locator itself, so its scope was known only where a scan found it. A fourth review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found both (4.4, 4.1).'
+options:
+- id: O1
+  text: Origin host only, account <host>/<login>; host of an ID in lower case; a pattern for the adapter's own locators; node, repository, title, body, hint and counts compared before and after a read
+  chosen: true
+- id: O2
+  text: Describe every host a grant names and join their logins into one account
+  chosen: false
+  rejectedBecause: The account would change whenever a grant names another host, leaving everything observed under the old name, and corpora with different grants would observe the same sources twice.
+- id: O3
+  text: Judge consistency by the parent's updatedAt before and after
+  chosen: false
+  rejectedBecause: GitHub does not move a discussion's updatedAt for a reply or for a deleted comment.
+- id: O4
+  text: gh api REST, by owner/repo/number
+  chosen: false
+  rejectedBecause: Numbers change with transfers and renames, and each kind of comment is a separate paged endpoint.
+- id: O5
+  text: Write the host of an ID as the ref or the origin gave it
+  chosen: false
+  rejectedBecause: One source would have one ID for each spelling of its host, and its examinations would be counted apart.
+claims:
+- id: C1
+  text: 'With the next-format header, cli/cli#14621 and #14975 resolved to I_ and D_ node IDs, both resolved again by nodes(ids:), a made-up ID came back missing, both were read with every page, and the issues, pull requests and discussions of cli/cli were listed.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: live run of the adapter against github.com/cli/cli
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+- id: C2
+  text: TestTheAccountIsTheLoginOnTheOriginsHostAndOnlyThere, TestASourceMovedWhileItIsReadIsReadAgain, TestASourceIsNamedTheSameWhateverTheCaseOfItsHost, TestTheScopeOfEveryLocatorIsKnownFromItAlone, TestTheHintIsTheSameWhereverItIsGiven, TestAReadIsKeptOnlyWhenNothingMovedWhileReading and TestAListThatGaveFewerPostsThanItCountsFails pass, and the first four fail when the part of the change they cover is undone.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/source/github/github_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:c6c11c5
+- id: C3
+  text: The user accepted that the GitHub adapter may require gh.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: conversation of session 444836e4-2e60-4bad-8724-1b44f95d3b58
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: GitHUbのアダプタはghコマンド前提でいいかな。
+consequences:
+  expected:
+  - A renamed repository or transferred issue keeps its source ID.
+  - A source moved while it was read is read again in its new scope, which is checked against the policy again.
+  - A source ID asked for with its host in another case names the same source.
+  acceptedTradeoffs:
+  - Issues, pull requests and discussions on another GitHub host than the origin's cannot be imported, even with a grant.
+  - An edit to an older comment made and undone during a read is not seen.
+  - A reply further back than the last 50 comments and their last 20 replies is seen only when the discussion is read again.
+  - Discussions are listed whole each time.
+  - Changing the patterns makes the next scan search the canonical branch whole once.
+  reversal: Source IDs are stored in examinations published in corpora; changing the ID form would leave those examinations naming sources that no longer resolve.
+reconsiderWhen:
+- text: GitHub retires the next-format node IDs or the header.
+- text: gh stops offering api graphql or the user's hosts cannot use it.
+- text: Users need to import from another GitHub host than their origin's.
+supersedes:
+- D-RVF26J919ZH0
+recorded:
+  at: '2026-12-08T07:38:16Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: c6c11c559bdc51b4f26f69ff5027bba235c10e10

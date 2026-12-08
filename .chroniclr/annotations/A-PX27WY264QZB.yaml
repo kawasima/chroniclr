@@ -1,0 +1,15 @@
+id: A-PX27WY264QZB
+target:
+  decision: D-5ET0J6Y9QG53
+text: The scope of a locator known before resolving is now what the kind's patterns write when they read the locator itself, so a locator named on the command line or only in an examination is checked before the adapter is asked, as one a scan found is; a scan's scope is still used when no pattern reads the locator. A read that goes on from an observation made earlier in the run no longer keeps that observation again under its own sequence number when it is refused or fails, so it cannot set an earlier scope over one observed since. TestALocatorOutsideTheGrantsIsNotAskedAboutWhereverItIsNamed and TestAnEarlierObservationDoesNotUndoALaterOne hold it.
+provenance:
+  source: code:internal/intake/intake.go and internal/source/access.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:c6c11c5
+recorded:
+  at: '2026-12-08T07:38:25Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: c6c11c559bdc51b4f26f69ff5027bba235c10e10
