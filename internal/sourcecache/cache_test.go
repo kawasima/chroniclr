@@ -2,7 +2,6 @@ package sourcecache_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,9 +20,11 @@ const (
 )
 
 var (
-	ctx = context.Background()
-	t0  = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	now = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	ctx  = context.Background()
+	t0   = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	now  = time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	me   = sourcecache.Account{Kind: "demo", Name: "me"}
+	desc = source.Description{Protocol: source.Protocol, Account: "me"}
 )
 
 func items(text string) []source.Item {
@@ -45,145 +46,194 @@ func setup(t *testing.T, n int) (*sourcetest.Fake, *source.Access, *sourcecache.
 // own grants the demo kind's sources of the origin.
 var own = source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home}}}}
 
-func key() sourcecache.Key { return sourcecache.Key{Kind: "demo", Account: "me", Corpus: origin} }
+func key() sourcecache.Key {
+	return sourcecache.Key{Kind: "demo", Account: "me", Corpus: origin, Scopes: sourcecache.ScopesDigest([]string{home})}
+}
 
 func TestAListingThatFailsPartWayKeepsTheCursor(t *testing.T) {
 	t.Parallel()
 	f, a, s := setup(t, 3)
 	f.Page, f.FailAt = 1, 1
-	if _, err := sourcecache.Refresh(ctx, a, s, "demo", now); err == nil {
+	if _, _, err := sourcecache.Refresh(ctx, a, s, "demo", desc, now); err == nil {
 		t.Fatal("the failure was not reported")
 	}
 	c, err := s.Catalog(key())
-	if err != nil || c.Cursor != "" || len(c.Sources) != 0 || !c.LastAttempt.Equal(now) || !c.LastSuccess.IsZero() {
+	if err != nil || c.Cursor != "" || len(c.Listed) != 0 || !c.LastAttempt.Equal(now) || !c.LastSuccess.IsZero() {
 		t.Fatalf("%+v %v", c, err)
 	}
 	f.FailAt = -1
-	if c, err = sourcecache.Refresh(ctx, a, s, "demo", now); err != nil || len(c.Sources) != 3 || c.Cursor != "3" {
+	c, listed, err := sourcecache.Refresh(ctx, a, s, "demo", desc, now)
+	if err != nil || c.Cursor != "3" || len(c.Listed) != 3 || len(listed) != 3 {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
 
-func TestASourceListedOnceStaysInTheCatalog(t *testing.T) {
+func TestAFullListingForgetsWhatIsNoLongerListed(t *testing.T) {
+	t.Parallel()
+	f, a, s := setup(t, 2)
+	sourcecache.Refresh(ctx, a, s, "demo", desc, now)
+	f.Remove("demo:S0")
+	// An incremental listing cannot see the removal.
+	c, _, _ := sourcecache.Refresh(ctx, a, s, "demo", desc, now.Add(time.Hour))
+	if !c.Listed["demo:S0"] {
+		t.Fatalf("%v", c.Listed)
+	}
+	c, _, _ = sourcecache.Refresh(ctx, a, s, "demo", desc, now.Add(sourcecache.FullEvery))
+	if c.Listed["demo:S0"] || !c.Listed["demo:S1"] {
+		t.Fatalf("a full listing kept what it no longer lists: %v", c.Listed)
+	}
+}
+
+func TestCatalogsAreKeptByAccountAndScopes(t *testing.T) {
 	t.Parallel()
 	f, a, s := setup(t, 1)
-	sourcecache.Refresh(ctx, a, s, "demo", now)
-	f.Put("demo:S9", home, t0, items("new"))
-	c, err := sourcecache.Refresh(ctx, a, s, "demo", now)
-	if err != nil || len(c.Sources) != 2 {
-		t.Fatalf("%+v %v", c, err)
+	sourcecache.Refresh(ctx, a, s, "demo", desc, now)
+	other := desc
+	other.Account = "work"
+	c, _, _ := sourcecache.Refresh(ctx, a, s, "demo", other, now)
+	if c.Key.Account != "work" || c.Cursor != "1" || f.Calls["list"] != 2 {
+		t.Fatalf("%+v", c)
+	}
+	// Another grant lists from the start into a catalog of its own.
+	a.Policy = source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home, "demo:github.com/corp/*"}}}}
+	c, _, _ = sourcecache.Refresh(ctx, a, s, "demo", desc, now.Add(time.Hour))
+	if c.Key == key() || !c.LastFull.Equal(now.Add(time.Hour)) {
+		t.Fatalf("%+v", c)
 	}
 }
 
-func TestALostCacheIsRebuilt(t *testing.T) {
+// pages lists pages whose cursors go round.
+type pages struct {
+	*sourcetest.Fake
+	next []string
+}
+
+func (p *pages) List(_ context.Context, _ []string, cursor string) (source.Listing, error) {
+	n := p.next[0]
+	p.next = append(p.next[1:], n)
+	return source.Listing{Next: n}, nil
+}
+
+func TestAListingThatGoesRoundStops(t *testing.T) {
 	t.Parallel()
-	_, a, _ := setup(t, 2)
-	dir := t.TempDir()
-	sourcecache.Refresh(ctx, a, sourcecache.At(dir), "demo", now)
-	os.RemoveAll(dir)
-	c, err := sourcecache.Refresh(ctx, a, sourcecache.At(dir), "demo", now)
-	if err != nil || len(c.Sources) != 2 {
-		t.Fatalf("%+v %v", c, err)
+	for _, next := range [][]string{{"same"}, {"A", "B"}, {""}} {
+		f, a, s := setup(t, 0)
+		a.Adapters["demo"] = &pages{f, next}
+		done := make(chan error)
+		go func() { _, _, err := sourcecache.Refresh(ctx, a, s, "demo", desc, now); done <- err }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("%v: no error", next)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%v: the listing never ended", next)
+		}
+	}
+}
+
+func TestALateAnswerDoesNotReplaceANewerOne(t *testing.T) {
+	t.Parallel()
+	var o sourcecache.Observations
+	newer := sourcecache.Meta{Observation: source.Observation{Source: "demo:S1", Scope: "demo:a"}, Seq: 2}
+	older := sourcecache.Meta{Observation: source.Observation{Source: "demo:S1", Scope: "demo:b"}, Seq: 1}
+	o.Observe(newer)
+	o.Observe(older)
+	if got := o.Sources["demo:S1"].Meta; got.Scope != "demo:a" || got.Seq != 2 {
+		t.Fatalf("%+v", got)
+	}
+	o.PutRead(sourcecache.Read{Observation: newer.Observation, Revision: "r2", Seq: 2}, t0)
+	o.PutRead(sourcecache.Read{Observation: older.Observation, Revision: "r1", Seq: 1}, t0)
+	if got := o.Sources["demo:S1"].Read; got.Revision != "r2" || got.Scope != "demo:a" {
+		t.Fatalf("a read was merged with another: %+v", got)
+	}
+}
+
+func TestWhenContentChangedIsWhatTheReadFound(t *testing.T) {
+	t.Parallel()
+	var o sourcecache.Observations
+	read := func(rev string, seq int64, at, changed time.Time) time.Time {
+		o.PutRead(sourcecache.Read{Observation: source.Observation{Source: "demo:S1"}, Revision: rev, Seq: seq, At: at}, changed)
+		return o.Sources["demo:S1"].Read.ContentChangedAt
+	}
+	if got := read("r1", 1, now, t0); !got.Equal(t0) {
+		t.Fatalf("first read: %s", got)
+	}
+	// Something was removed: no item says when, so the read does.
+	if got := read("r2", 2, now.Add(time.Hour), t0); !got.Equal(now.Add(time.Hour)) {
+		t.Fatalf("removal: %s", got)
+	}
+	// Read again, unchanged: the time stands.
+	if got := read("r2", 3, now.Add(2*time.Hour), t0); !got.Equal(now.Add(time.Hour)) {
+		t.Fatalf("unchanged: %s", got)
+	}
+}
+
+func TestBeginOrdersRequests(t *testing.T) {
+	t.Parallel()
+	s := sourcecache.At(t.TempDir())
+	var wg sync.WaitGroup
+	seqs := make(chan int64, 20)
+	for range 20 {
+		wg.Go(func() {
+			n, err := s.Begin(me)
+			if err != nil {
+				t.Error(err)
+			}
+			seqs <- n
+		})
+	}
+	wg.Wait()
+	close(seqs)
+	seen := map[int64]bool{}
+	for n := range seqs {
+		if seen[n] {
+			t.Fatalf("seq %d taken twice", n)
+		}
+		seen[n] = true
 	}
 }
 
 func TestACorruptCacheIsStartedOver(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	s := sourcecache.At(dir)
-	s.UpdateCatalog(key(), func(c *sourcecache.Catalog) error { c.Cursor = "x"; return nil })
-	files, _ := filepath.Glob(filepath.Join(dir, "catalogs", "*.json"))
-	os.WriteFile(files[0], []byte("{"), 0o644)
-	if _, err := s.Catalog(key()); !errors.Is(err, sourcecache.ErrCorrupt) {
-		t.Fatalf("reading: %v", err)
+	_, a, s := setup(t, 1)
+	sourcecache.Refresh(ctx, a, s, "demo", desc, now)
+	var path string
+	filepath.WalkDir(s.Dir(), func(p string, d os.DirEntry, err error) error {
+		if filepath.Base(filepath.Dir(p)) == "observations" && filepath.Ext(p) == ".json" {
+			path = p
+		}
+		return nil
+	})
+	os.WriteFile(path, []byte("{"), 0o644)
+	if _, err := s.Observations(me); err == nil {
+		t.Fatal("a corrupt file was read")
 	}
-	if err := s.UpdateCatalog(key(), func(c *sourcecache.Catalog) error { c.Cursor = "y"; return nil }); err != nil {
+	if _, _, err := sourcecache.Refresh(ctx, a, s, "demo", desc, now); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := s.Catalog(key()); err != nil || c.Cursor != "y" {
-		t.Fatalf("%+v %v", c, err)
-	}
-}
-
-func TestCatalogsOfOtherAccountsAreApart(t *testing.T) {
-	t.Parallel()
-	s := sourcecache.At(t.TempDir())
-	other := key()
-	other.Account = "someone-else"
-	s.UpdateCatalog(key(), func(c *sourcecache.Catalog) error { c.Cursor = "mine"; return nil })
-	if c, err := s.Catalog(other); err != nil || c.Cursor != "" {
-		t.Fatalf("%+v %v", c, err)
-	}
-}
-
-func TestConcurrentUpdatesKeepEachOther(t *testing.T) {
-	t.Parallel()
-	s := sourcecache.At(t.TempDir())
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Go(func() {
-			s.UpdateCatalog(key(), func(c *sourcecache.Catalog) error {
-				c.Observe(source.Observation{Source: fmt.Sprintf("demo:S%d", i), Scope: home, ChangedAt: t0})
-				return nil
-			})
-		})
-	}
-	wg.Wait()
-	if c, err := s.Catalog(key()); err != nil || len(c.Sources) != 8 {
-		t.Fatalf("%d sources, %v", len(c.Sources), err)
+	if o, err := s.Observations(me); err != nil || len(o.Sources) != 1 {
+		t.Fatalf("%+v %v", o, err)
 	}
 }
 
 func TestAKeptSnapshotIsServedOnlyWherePermitted(t *testing.T) {
 	t.Parallel()
-	_, a, s := setup(t, 1)
-	snap, err := a.Read(ctx, "demo:S0", "")
+	f, a, s := setup(t, 0)
+	f.Put("demo:S1", home, t0, items("text"))
+	snap, err := a.Read(ctx, "demo:S1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := a.Kept("demo:S0", snap.Revision); !ok || err != nil {
-		t.Fatalf("not served where it was read: %v", err)
+	if _, ok, err := a.Kept("demo:S1", snap.Revision, ""); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
 	}
-	elsewhere := &source.Access{Corpus: "github.com/other/public", Snapshots: s}
-	if _, ok, err := elsewhere.Kept("demo:S0", snap.Revision); ok || !errors.Is(err, source.ErrNotAuthorized) {
-		t.Fatalf("served to another corpus: %v %v", ok, err)
+	// Moved out since it was read.
+	if _, _, err := a.Kept("demo:S1", snap.Revision, "demo:github.com/corp/secret"); err == nil {
+		t.Fatal("served after it moved out")
 	}
-}
-
-func TestObserve(t *testing.T) {
-	t.Parallel()
-	var c sourcecache.Catalog
-	read := source.Observation{Source: "demo:S", Scope: home, Revision: "r1", ChangedAt: t0}
-	c.Observe(read)
-	c.Observe(source.Observation{Source: "demo:S", Scope: home, ChangedAt: t0})
-	if c.Sources["demo:S"].Revision != "r1" {
-		t.Error("a hint no newer dropped the revision read")
-	}
-	c.Observe(source.Observation{Source: "demo:S", Scope: home, ChangedAt: t0.Add(time.Hour)})
-	if c.Sources["demo:S"].Revision != "" {
-		t.Error("a newer change kept the revision read before it")
-	}
-}
-
-// stuck lists one page again and again without completing.
-type stuck struct{ *sourcetest.Fake }
-
-func (stuck) List(context.Context, string) (source.Listing, error) {
-	return source.Listing{Next: "same", Complete: false}, nil
-}
-
-func TestAListingThatDoesNotMoveOnStops(t *testing.T) {
-	t.Parallel()
-	f, a, s := setup(t, 0)
-	a.Adapters["demo"] = stuck{f}
-	done := make(chan error)
-	go func() { _, err := sourcecache.Refresh(ctx, a, s, "demo", now); done <- err }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("no error")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the listing never ended")
+	other := &source.Access{Corpus: "github.com/other/repo", Adapters: a.Adapters, Snapshots: s}
+	if _, _, err := other.Kept("demo:S1", snap.Revision, ""); err == nil {
+		t.Fatal("served to a corpus that may not import it")
 	}
 }

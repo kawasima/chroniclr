@@ -26,6 +26,9 @@ const Protocol = 1
 var ErrUnavailable = errors.New("the source cannot be observed")
 
 // Observation is what can be seen of a source without reading it whole.
+// It is a fact about the source as one account saw it at one moment;
+// whether the source may be imported is decided from it later, under the
+// policy in force then.
 type Observation struct {
 	// Source is the source's identity, assigned by its adapter.
 	Source string `json:"source"`
@@ -34,17 +37,17 @@ type Observation struct {
 	Scope string `json:"scope"`
 	// Locator is where the source can be found now, for people.
 	Locator string `json:"locator,omitempty"`
-	// Revision is the source's revision. Only a Snapshot's is required,
-	// and it is always Revise of its items; List and Revision may leave it
-	// out and give only ChangedAt as a hint.
-	Revision string `json:"revision,omitempty"`
-	// ChangedAt is when the source's content last changed, as far as the
-	// adapter can tell.
-	ChangedAt time.Time `json:"changedAt"`
+	// UpdatedAt is the adapter's hint that the source may have changed: it
+	// moves whenever the content does, and may move for other reasons. An
+	// adapter computes it by one function wherever it gives it, in list,
+	// revision and read, so that two observations of one state agree.
+	UpdatedAt time.Time `json:"updatedAt"`
+	// CreatedAt is when the source was created.
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 // Item is one part of a source's content: its body, a comment, a reply or
-// a review.
+// a review. ChangedAt is when its text last changed.
 type Item struct {
 	ID        string    `json:"id"`
 	Author    string    `json:"author,omitempty"`
@@ -53,10 +56,13 @@ type Item struct {
 	ChangedAt time.Time `json:"changedAt"`
 }
 
-// Snapshot is a source read whole at one revision.
+// Snapshot is a source read whole at one revision. An adapter returns a
+// snapshot only of one state of the source, or fails the read.
 type Snapshot struct {
 	Observation
-	Items []Item `json:"items"`
+	// Revision is Revise of Items, computed by Chroniclr.
+	Revision string `json:"revision,omitempty"`
+	Items    []Item `json:"items"`
 	// References are the locators of other sources the content names.
 	References []string `json:"references,omitempty"`
 }
@@ -68,9 +74,14 @@ type Listing struct {
 	Observations []Observation `json:"observations"`
 	Next         string        `json:"next"`
 	Complete     bool          `json:"complete"`
-	// Refused holds what the adapter listed in scopes the corpus may not
-	// import, which Access leaves out of Observations.
-	Refused []Observation `json:"-"`
+}
+
+// Resolution is what Revision found for one reference: the source it names
+// now, or Missing when it names nothing the account can see.
+type Resolution struct {
+	Ref         string       `json:"ref"`
+	Observation *Observation `json:"observation,omitempty"`
+	Missing     bool         `json:"missing,omitempty"`
 }
 
 // Pattern finds locators of a kind of source in local text: every match of
@@ -85,24 +96,28 @@ type Pattern struct {
 }
 
 // Description says which contract an adapter speaks, as which account it
-// observes, and how to find its locators in local text.
+// observes, how to find its locators in local text, and whether its scopes
+// compare without case.
 type Description struct {
-	Protocol int       `json:"protocol"`
-	Account  string    `json:"account,omitempty"`
-	Patterns []Pattern `json:"patterns,omitempty"`
+	Protocol   int       `json:"protocol"`
+	Account    string    `json:"account,omitempty"`
+	Patterns   []Pattern `json:"patterns,omitempty"`
+	FoldScopes bool      `json:"foldScopes,omitempty"`
 }
 
 // Adapter is the contract every kind of source implements, built in or
 // external.
 type Adapter interface {
 	Describe(ctx context.Context) (Description, error)
-	// List observes the sources in the adapter's scope changed since
-	// cursor; an empty cursor lists them all.
-	List(ctx context.Context, cursor string) (Listing, error)
-	// Revision resolves a locator or a source ID and observes the
-	// source's current scope and revision, without reading its content.
-	Revision(ctx context.Context, ref string) (Observation, error)
-	// Read reads a source whole.
+	// List observes the sources whose scope matches one of scopes, grant
+	// patterns as path.Match reads them, changed since cursor; an empty
+	// cursor lists them all. It may list more; it must not list less.
+	List(ctx context.Context, scopes []string, cursor string) (Listing, error)
+	// Revision resolves each of refs, locators or source IDs, and observes
+	// the source each names now, without reading its content. It answers
+	// every ref, in any order.
+	Revision(ctx context.Context, refs []string) ([]Resolution, error)
+	// Read reads a source whole, at one state of it.
 	Read(ctx context.Context, source string) (Snapshot, error)
 }
 
@@ -122,7 +137,7 @@ func Revise(items []Item) string {
 }
 
 // LastChange returns when the content of items last changed, or the zero
-// time when none says.
+// time when none says. It does not see what was removed.
 func LastChange(items []Item) time.Time {
 	var t time.Time
 	for _, it := range items {

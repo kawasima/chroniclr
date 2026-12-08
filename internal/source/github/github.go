@@ -8,12 +8,10 @@
 package github
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,37 +45,27 @@ func New(origin string) *Adapter {
 	return a
 }
 
-// runGH runs gh api graphql with the request on stdin. gh prints the
-// response even when GraphQL reports errors beside data, so its output is
-// kept whatever it exits with; a missing gh or one not logged in cannot
-// observe at all.
+// runGH runs gh api graphql with the request on stdin, through
+// source.Exec. gh prints the response even when GraphQL reports errors and
+// exits with another status, so its output is kept whatever it exits
+// with; gh exits with 4 when it is not logged in.
 func runGH(ctx context.Context, host string, body []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "api", "graphql", "--hostname", host, "-H", "X-Github-Next-Global-ID: 1", "--input", "-")
-	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdin = bytes.NewReader(body)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	var exit *exec.ExitError
+	out, err := source.Exec(ctx, "gh", []string{"api", "graphql", "--hostname", host, "-H", "X-Github-Next-Global-ID: 1", "--input", "-"}, body)
+	var exit *source.ExitError
 	switch {
-	case errors.Is(err, exec.ErrNotFound):
-		return nil, fmt.Errorf("%w: gh is not installed", source.ErrUnavailable)
-	case errors.As(err, &exit) && exit.ExitCode() == 4:
+	case errors.As(err, &exit) && exit.Code == 4:
 		return nil, fmt.Errorf("%w: gh is not logged in to %s", source.ErrUnavailable, host)
-	case ctx.Err() != nil:
-		return nil, fmt.Errorf("gh did not answer in time: %w", ctx.Err())
-	case err != nil && stdout.Len() == 0:
-		return nil, fmt.Errorf("gh: %v: %s", err, strings.TrimSpace(stderr.String()))
+	case errors.As(err, &exit) && len(exit.Stdout) > 0:
+		return exit.Stdout, nil
 	}
-	return stdout.Bytes(), nil
+	return out, err
 }
 
+// gqlError is an error GitHub's GraphQL answer holds. Its path, which
+// mixes names and list indexes, is not read.
 type gqlError struct {
-	Type    string   `json:"type"`
-	Path    []string `json:"path"`
-	Message string   `json:"message"`
+	Type    string `json:"type"`
+	Message string `json:"message"`
 }
 
 // query runs a GraphQL query and decodes its data into out. Any error
@@ -127,7 +115,7 @@ func (a *Adapter) Describe(ctx context.Context) (source.Description, error) {
 	if err := a.query(ctx, a.Host, `query{viewer{login}}`, nil, &v); err != nil {
 		return source.Description{}, err
 	}
-	return source.Description{Protocol: source.Protocol, Account: v.Viewer.Login, Patterns: Patterns}, nil
+	return source.Description{Protocol: source.Protocol, Account: v.Viewer.Login, Patterns: Patterns, FoldScopes: true}, nil
 }
 
 // Patterns find GitHub locators in text: a URL of an issue, a pull
@@ -150,67 +138,186 @@ var locator = regexp.MustCompile(`^github:([^/:#]+)/([^/#]+)/([^/#]+)#([0-9]+)$`
 // id reads github:<host>:<node id>.
 var id = regexp.MustCompile(`^github:([^/:#]+):([A-Za-z0-9_=-]+)$`)
 
+// meta is what is observed of a source without reading it: its identity,
+// scope, creation and the fields its change hint is computed from.
 type meta struct {
-	Typename   string    `json:"__typename"`
-	ID         string    `json:"id"`
-	URL        string    `json:"url"`
-	UpdatedAt  time.Time `json:"updatedAt"`
-	Repository struct {
+	Typename     string     `json:"__typename"`
+	ID           string     `json:"id"`
+	URL          string     `json:"url"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
+	LastEditedAt *time.Time `json:"lastEditedAt"`
+	Repository   struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"repository"`
+	// LastComments are a discussion's latest comments with their latest
+	// replies; GitHub does not move a discussion's updatedAt for a reply.
+	LastComments *struct {
+		Nodes []struct {
+			stamp
+			Replies struct {
+				Nodes []stamp `json:"nodes"`
+			} `json:"replies"`
+		} `json:"nodes"`
+	} `json:"lastComments"`
 }
 
-const metaFields = `__typename id url updatedAt repository{nameWithOwner}`
+type stamp struct {
+	CreatedAt    time.Time  `json:"createdAt"`
+	LastEditedAt *time.Time `json:"lastEditedAt"`
+}
+
+func (s stamp) latest() time.Time {
+	if s.LastEditedAt != nil && s.LastEditedAt.After(s.CreatedAt) {
+		return *s.LastEditedAt
+	}
+	return s.CreatedAt
+}
+
+// hintWindow bounds the comments and replies a discussion's hint looks at.
+const hintComments, hintReplies = 50, 20
+
+// metaOf is the selection of meta for a type, the one place what the
+// change hint is computed from is asked for: listings, resolutions and
+// reads all use it, so they agree on the hint of one state.
+func metaOf(typ string) string {
+	f := `__typename id url createdAt updatedAt lastEditedAt repository{nameWithOwner}`
+	if typ == "Discussion" {
+		f += fmt.Sprintf(` lastComments:comments(last:%d){nodes{createdAt lastEditedAt replies(last:%d){nodes{createdAt lastEditedAt}}}}`, hintComments, hintReplies)
+	}
+	return f
+}
+
+// onEach selects, for a node that may be any of the source types, fields
+// for each type.
+func onEach(fields func(typ string) string) string {
+	var b strings.Builder
+	for _, typ := range types {
+		b.WriteString(`... on ` + typ + `{` + fields(typ) + `} `)
+	}
+	return b.String()
+}
+
+// types are the types of node this adapter serves.
+var types = []string{"Issue", "PullRequest", "Discussion"}
+
+// hint is the change hint of a source, computed by this one function: the
+// latest of its updatedAt, the last edit of its body, and, for a
+// discussion, the latest comments and replies.
+func (m meta) hint() time.Time {
+	t := m.UpdatedAt
+	later := func(u time.Time) {
+		if u.After(t) {
+			t = u
+		}
+	}
+	if m.LastEditedAt != nil {
+		later(*m.LastEditedAt)
+	}
+	if m.LastComments != nil {
+		for _, c := range m.LastComments.Nodes {
+			later(c.latest())
+			for _, r := range c.Replies.Nodes {
+				later(r.latest())
+			}
+		}
+	}
+	return t
+}
 
 func (a *Adapter) observation(host string, m meta) source.Observation {
 	return source.Observation{
 		Source:    "github:" + host + ":" + m.ID,
 		Scope:     "github:" + strings.ToLower(host+"/"+m.Repository.NameWithOwner),
 		Locator:   m.URL,
-		ChangedAt: m.UpdatedAt,
+		UpdatedAt: m.hint(),
+		CreatedAt: m.CreatedAt,
 	}
 }
 
-func (a *Adapter) Revision(ctx context.Context, ref string) (source.Observation, error) {
-	if m := locator.FindStringSubmatch(ref); m != nil {
-		n, _ := strconv.Atoi(m[4])
+// Revision resolves locators one query each, and source IDs a host at a
+// time in one query.
+func (a *Adapter) Revision(ctx context.Context, refs []string) ([]source.Resolution, error) {
+	var out []source.Resolution
+	byHost := map[string][]string{}
+	for _, ref := range refs {
+		if m := locator.FindStringSubmatch(ref); m != nil {
+			r, err := a.byNumber(ctx, ref, m)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+			continue
+		}
+		host, _, err := parseID(ref)
+		if err != nil {
+			return nil, err
+		}
+		byHost[host] = append(byHost[host], ref)
+	}
+	for host, ids := range byHost {
+		nodes := make([]string, len(ids))
+		for i, ref := range ids {
+			_, nodes[i], _ = parseID(ref)
+		}
 		var v struct {
-			Repository *struct {
-				IssueOrPullRequest *meta `json:"issueOrPullRequest"`
-				Discussion         *meta `json:"discussion"`
-			} `json:"repository"`
+			Nodes []*meta `json:"nodes"`
 		}
-		q := `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){` +
-			`issueOrPullRequest(number:$n){... on Issue{` + metaFields + `} ... on PullRequest{` + metaFields + `}} ` +
-			`discussion(number:$n){` + metaFields + `}}}`
-		if err := a.lookup(ctx, m[1], q, map[string]any{"o": m[2], "r": m[3], "n": n}, &v); err != nil {
-			return source.Observation{}, err
+		q := `query($ids:[ID!]!){nodes(ids:$ids){` + onEach(metaOf) + `}}`
+		if err := a.lookup(ctx, host, q, map[string]any{"ids": nodes}, &v); err != nil {
+			return nil, err
 		}
-		switch {
-		case v.Repository == nil:
-			return source.Observation{}, fmt.Errorf("no repository %s/%s on %s", m[2], m[3], m[1])
-		case v.Repository.IssueOrPullRequest != nil:
-			return a.observation(m[1], *v.Repository.IssueOrPullRequest), nil
-		case v.Repository.Discussion != nil:
-			return a.observation(m[1], *v.Repository.Discussion), nil
+		if len(v.Nodes) != len(ids) {
+			return nil, fmt.Errorf("GitHub answered %d nodes for %d IDs", len(v.Nodes), len(ids))
 		}
-		return source.Observation{}, fmt.Errorf("nothing numbered %s in %s/%s", m[4], m[2], m[3])
+		for i, n := range v.Nodes {
+			r := source.Resolution{Ref: ids[i]}
+			if n == nil || n.ID == "" {
+				r.Missing = true
+			} else {
+				o := a.observation(host, *n)
+				r.Observation = &o
+			}
+			out = append(out, r)
+		}
 	}
-	host, node, err := parseID(ref)
-	if err != nil {
-		return source.Observation{}, err
-	}
+	return out, nil
+}
+
+// byNumber resolves a locator github:<host>/<owner>/<repo>#<n>.
+func (a *Adapter) byNumber(ctx context.Context, ref string, m []string) (source.Resolution, error) {
+	n, _ := strconv.Atoi(m[4])
 	var v struct {
-		Node *meta `json:"node"`
+		Repository *struct {
+			IssueOrPullRequest *meta `json:"issueOrPullRequest"`
+			Discussion         *meta `json:"discussion"`
+		} `json:"repository"`
 	}
-	q := `query($id:ID!){node(id:$id){... on Issue{` + metaFields + `} ... on PullRequest{` + metaFields + `} ... on Discussion{` + metaFields + `}}}`
-	if err := a.lookup(ctx, host, q, map[string]any{"id": node}, &v); err != nil {
-		return source.Observation{}, err
+	q := `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){` +
+		`issueOrPullRequest(number:$n){... on Issue{` + metaOf("Issue") + `} ... on PullRequest{` + metaOf("PullRequest") + `}} ` +
+		`discussion(number:$n){` + metaOf("Discussion") + `}}}`
+	if err := a.lookup(ctx, m[1], q, map[string]any{"o": m[2], "r": m[3], "n": n}, &v); err != nil {
+		return source.Resolution{}, err
 	}
-	if v.Node == nil || v.Node.ID == "" {
-		return source.Observation{}, fmt.Errorf("no issue, pull request or discussion %s", ref)
+	r := source.Resolution{Ref: ref}
+	var found *meta
+	if v.Repository != nil {
+		found = cmpOr(v.Repository.IssueOrPullRequest, v.Repository.Discussion)
 	}
-	return a.observation(host, *v.Node), nil
+	if found == nil {
+		r.Missing = true
+		return r, nil
+	}
+	o := a.observation(m[1], *found)
+	r.Observation = &o
+	return r, nil
+}
+
+func cmpOr(a, b *meta) *meta {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 func parseID(ref string) (host, node string, err error) {

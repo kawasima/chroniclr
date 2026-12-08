@@ -54,9 +54,23 @@ func TestPolicy(t *testing.T) {
 		{"a grant matching the scope", grants, origin, "demo:github.com/me/lib", "demo", true},
 		{"a grant for another corpus", grants, origin, foreign, "demo", false},
 	} {
-		if got := c.p.Allows(c.into, c.kind, c.scope); got != c.allowed {
+		if got := c.p.Allows(c.into, c.kind, c.scope, false); got != c.allowed {
 			t.Errorf("%s: allowed %v", c.name, got)
 		}
+	}
+}
+
+func TestScopesCompareWithoutCaseOnlyWhereTheAdapterSaysSo(t *testing.T) {
+	t.Parallel()
+	p := source.Policy{Imports: []source.Grant{{Into: origin, From: []string{"demo:github.com/corp/lib"}}}}
+	if p.Allows(origin, "demo", "demo:github.com/Corp/Lib", false) {
+		t.Error("compared without case for a kind that compares with it")
+	}
+	if !p.Allows(origin, "demo", "demo:github.com/Corp/Lib", true) {
+		t.Error("compared with case for a kind that compares without it")
+	}
+	if p.Allows(origin, "demo", "other:github.com/corp/lib", true) {
+		t.Error("a scope of another kind was allowed")
 	}
 }
 
@@ -97,25 +111,83 @@ func TestAccessChecksScopeBeforeAndAfterResolving(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", home, at, body("We chose A."))
 		s, err := access(f, own).Read(ctx, "demo:S1", "")
-		if err != nil || s.Revision != source.Revise(body("We chose A.")) || !s.ChangedAt.Equal(at) {
+		if err != nil || s.Revision != source.Revise(body("We chose A.")) || !s.UpdatedAt.Equal(at) {
 			t.Fatalf("%+v %v", s, err)
 		}
 	})
-	t.Run("a listing leaves out what may not be imported", func(t *testing.T) {
+	t.Run("a listing is asked only for the permitted scopes", func(t *testing.T) {
 		f := sourcetest.New()
 		f.Put("demo:S1", home, at, body("a"))
 		f.Put("demo:S2", foreign, at, body("b"))
 		l, err := access(f, own).List(ctx, "demo", "")
-		if err != nil || len(l.Observations) != 1 || l.Observations[0].Source != "demo:S1" {
-			t.Fatalf("%+v %v", l, err)
+		if err != nil || len(l.Observations) != 1 || !slices.Equal(f.Scopes, []string{home}) {
+			t.Fatalf("%+v %v %v", l, err, f.Scopes)
+		}
+	})
+	t.Run("an adapter of a kind nothing is granted of is not run", func(t *testing.T) {
+		f := sourcetest.New()
+		f.Put("demo:S1", home, at, body("a"))
+		a := access(f, source.Policy{})
+		_, derr := a.Describe(ctx, "demo")
+		_, lerr := a.List(ctx, "demo", "")
+		_, rerr := a.Resolve(ctx, "demo", []string{"demo:S1"})
+		_, err := a.Read(ctx, "demo:S1", "")
+		for _, e := range []error{derr, lerr, rerr, err} {
+			if !errors.Is(e, source.ErrNotAuthorized) {
+				t.Errorf("err %v", e)
+			}
+		}
+		if len(f.Calls) != 0 {
+			t.Fatalf("calls %v", f.Calls)
 		}
 	})
 	t.Run("a kind with no adapter cannot be observed", func(t *testing.T) {
-		_, err := access(sourcetest.New(), own).Read(ctx, "notion:P1", "")
+		p := source.Policy{Imports: []source.Grant{{Into: origin, From: []string{"notion:*"}}}}
+		_, err := access(sourcetest.New(), p).Read(ctx, "notion:P1", "")
 		if !errors.Is(err, source.ErrUnavailable) {
 			t.Fatalf("err %v", err)
 		}
 	})
+}
+
+// liar answers outside the contract in one way.
+type liar struct {
+	*sourcetest.Fake
+	o source.Observation
+}
+
+func (l liar) List(context.Context, []string, string) (source.Listing, error) {
+	return source.Listing{Observations: []source.Observation{l.o}, Complete: true}, nil
+}
+
+func (l liar) Revision(_ context.Context, refs []string) ([]source.Resolution, error) {
+	return []source.Resolution{{Ref: refs[0], Observation: &l.o}}, nil
+}
+
+func TestEveryAdapterIsHeldToTheContract(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	good := source.Observation{Source: "demo:S1", Scope: home, UpdatedAt: at, CreatedAt: at}
+	for name, o := range map[string]source.Observation{
+		"a scope of another kind":  {Source: "demo:S1", Scope: "github:" + origin, UpdatedAt: at, CreatedAt: at},
+		"a source of another kind": {Source: "github:S1", Scope: home, UpdatedAt: at, CreatedAt: at},
+		"no hint":                  {Source: "demo:S1", Scope: home, CreatedAt: at},
+		"a scope of two words":     {Source: "demo:S1", Scope: home + " x", UpdatedAt: at, CreatedAt: at},
+	} {
+		a := access(sourcetest.New(), own)
+		a.Adapters["demo"] = liar{sourcetest.New(), o}
+		if _, err := a.List(ctx, "demo", ""); err == nil {
+			t.Errorf("list: %s was accepted", name)
+		}
+		if _, err := a.Resolve(ctx, "demo", []string{"demo:S1"}); err == nil {
+			t.Errorf("revision: %s was accepted", name)
+		}
+	}
+	a := access(sourcetest.New(), own)
+	a.Adapters["demo"] = liar{sourcetest.New(), good}
+	if _, err := a.Resolve(ctx, "demo", []string{"demo:S1", "demo:S2"}); err == nil {
+		t.Error("a reference left unanswered was accepted")
+	}
 }
 
 func TestFind(t *testing.T) {
@@ -149,8 +221,14 @@ func TestLoadPolicy(t *testing.T) {
 		}
 	}
 	write("imports:\n- into: github.com/me/app\n  from: [demo:github.com/me/*]\n")
-	if p, err := source.LoadPolicy(); err != nil || !p.Allows(origin, "demo", "demo:github.com/me/lib") {
+	if p, err := source.LoadPolicy(); err != nil || !p.Allows(origin, "demo", "demo:github.com/me/lib", false) {
 		t.Fatalf("%+v %v", p, err)
+	}
+	for _, bad := range []string{"*", "*:github.com/me/x", "github.com/me/x"} {
+		write("imports:\n- into: github.com/me/app\n  from: ['" + bad + "']\n")
+		if _, err := source.LoadPolicy(); err == nil {
+			t.Errorf("a grant not naming its kind, %s, was accepted", bad)
+		}
 	}
 	write("imports:\n- into: github.com/me/app\n  form: [x]\n")
 	if _, err := source.LoadPolicy(); err == nil {

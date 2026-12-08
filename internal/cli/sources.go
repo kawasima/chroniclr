@@ -55,28 +55,24 @@ func runSourcesPending(env Env, args []string) error {
 	}
 	a := w.Access()
 	var problems []string
-	descriptions := map[string]source.Description{}
 	for _, k := range w.Kinds() {
-		if _, ok := a.Adapters[k]; !ok {
+		if _, ok := a.Adapters[k]; !ok && len(a.Scopes(k)) > 0 {
 			problems = append(problems, fmt.Sprintf("%s cannot be observed: no adapter (chroniclr-source-%s is not on PATH)", k, k))
 		}
 	}
-	if cc, err := w.Store.Corpus(w.Identity); err == nil {
-		descriptions = cc.Descriptions
-	}
-	current, err := w.CurrentWork(descriptions)
-	if err != nil {
-		problems = append(problems, fmt.Sprintf("current work could not be read: %v", err))
-	}
-	if !*offline {
-		problems = append(problems, w.Refresh(context.Background(), a, current)...)
-		// The descriptions just fetched may find more in current work.
-		if cc, err := w.Store.Corpus(w.Identity); err == nil && len(cc.Descriptions) > len(descriptions) {
-			if more, err := w.CurrentWork(cc.Descriptions); err == nil {
-				current = more
-				problems = append(problems, w.Refresh(context.Background(), a, current)...)
-			}
+	var current []source.Reference
+	if *offline {
+		var cached map[string]source.Description
+		if cc, err := w.Store.Corpus(w.Identity); err == nil {
+			cached = cc.Descriptions
 		}
+		if current, err = w.CurrentWork(cached); err != nil {
+			problems = append(problems, fmt.Sprintf("current work could not be read: %v", err))
+		}
+	} else {
+		var more []string
+		current, more = w.Refresh(context.Background(), a)
+		problems = append(problems, more...)
 	}
 	if w.Identity == "" {
 		problems = append(problems, "the repository's origin cannot be established, so no source is permitted by default")
@@ -159,17 +155,14 @@ func runSourcesRead(env Env, args []string) error {
 	var s source.Snapshot
 	if *revision != "" {
 		var ok bool
-		if s, ok, err = a.Kept(ref, *revision); err != nil {
+		if s, ok, err = w.Kept(a, ref, *revision); err != nil {
 			return err
 		} else if !ok {
 			return fmt.Errorf("no snapshot of %s at %s is kept; read it again without --revision", ref, *revision)
 		}
 	} else {
-		if s, err = a.Read(context.Background(), ref, ""); err != nil {
+		if s, err = w.Read(context.Background(), a, ref, ""); err != nil {
 			return err
-		}
-		if err := w.Remember(s.Observation, ref); err != nil {
-			fmt.Fprintf(env.Stderr, "chroniclr: what was read could not be kept in the cache: %v\n", err)
 		}
 	}
 	inv := invocationAt(env, w.Corpus.Root)
@@ -193,8 +186,11 @@ func cmpOr(s, def string) string {
 // of the source and what changed since its heads were examined.
 func snapshotText(c *corpus.Corpus, a *source.Access, s source.Snapshot) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Locator: %s\nScope: %s\nRevision: %s\nChanged: %s\n",
-		plain.Line(s.Locator), plain.Line(s.Scope), plain.Line(s.Revision), s.ChangedAt.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "Locator: %s\nScope: %s\nRevision: %s\n",
+		plain.Line(s.Locator), plain.Line(s.Scope), plain.Line(s.Revision))
+	if t := source.LastChange(s.Items); !t.IsZero() {
+		fmt.Fprintf(&b, "Changed: %s\n", t.UTC().Format(time.RFC3339))
+	}
 	heads := intake.Heads(c, s.Source)
 	if len(heads) == 0 {
 		b.WriteString("Heads: none; the source was never examined, so previous is empty.\n")
@@ -216,7 +212,7 @@ func snapshotText(c *corpus.Corpus, a *source.Access, s source.Snapshot) string 
 			fmt.Fprintf(&b, "Since %s: nothing changed.\n", h.ID)
 			continue
 		}
-		old, ok, err := a.Kept(s.Source, h.Revision)
+		old, ok, err := a.Kept(s.Source, h.Revision, s.Scope)
 		if err != nil || !ok {
 			fmt.Fprintf(&b, "Since %s: the snapshot it examined is not kept, so what changed cannot be shown.\n", h.ID)
 			continue
@@ -275,9 +271,11 @@ func changes(old, now []source.Item) string {
 	return strings.Join(parts, "; ") + "."
 }
 
-// runExamine records an examination read as JSON from stdin. It reads no
-// source: the revision must be one a read kept, so that what is recorded
-// as examined is what the agent read.
+// runExamine records an examination read as JSON from stdin: the agent's
+// statement that it examined the source at that revision. It reads no
+// source; it checks only that a snapshot of that revision was read on this
+// machine and may be imported, so that what is recorded names content
+// that existed and that the agent could have read.
 func runExamine(env Env, args []string) error {
 	fl := newFlags("examine", env.Stderr)
 	asJSON := fl.Bool("json", false, "print the result as JSON")
@@ -297,7 +295,7 @@ func runExamine(env Env, args []string) error {
 	}
 	src, _ := m["source"].(string)
 	rev, _ := m["revision"].(string)
-	snap, ok, err := w.Access().Kept(src, rev)
+	snap, ok, err := w.Kept(w.Access(), src, rev)
 	if err != nil {
 		return err
 	}

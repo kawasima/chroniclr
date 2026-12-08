@@ -1,8 +1,11 @@
 // Package sourcecache keeps what has been observed of sources outside the
-// corpus, on the user's machine: catalogs of the sources each adapter
-// listed, snapshots that were read, and what each corpus needs offline. It
-// is a cache: losing it costs calls to the services, never knowledge,
-// since whether a source was examined is kept only in the corpus.
+// corpus, on the user's machine: the observations each account made, the
+// catalogs of what each listing found, snapshots that were read, and what
+// each corpus needs offline. Everything kept is a fact or progress keyed by
+// everything it holds under; nothing kept is a conclusion, such as whether
+// a source needs examining, which is derived when asked. It is a cache:
+// losing it costs calls to the services, never knowledge, since whether a
+// source was examined is kept only in the corpus.
 package sourcecache
 
 import (
@@ -13,6 +16,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/digest"
@@ -48,68 +52,239 @@ func Open() (*Store, error) {
 	return &Store{dir: d}, nil
 }
 
+// Dir returns the directory of the store.
+func (s *Store) Dir() string { return s.dir }
+
 // At returns the store at dir.
 func At(dir string) *Store { return &Store{dir: dir} }
 
-// Key names a catalog: what an adapter of Kind, observing as Account,
-// lists for the corpus with identity Corpus. Catalogs of different keys
-// are never mixed, so a cursor of one account or host never skips what
-// another would list.
+// Account names the observations of one kind as one account: what an
+// account sees of a source is a fact about the source under that account,
+// kept apart from what another account sees.
+type Account struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// Observations is what one account has observed of sources of one kind.
+// Each record is a fact, replaced whole and only by one of its sort with
+// a higher Seq: Seq is taken from this file, under its lock, when a
+// request is issued, so records are ordered by when they were asked for,
+// whatever the clocks say, and a late answer never replaces a newer one.
+// Whether a source may be imported, and whether it needs examining, is
+// derived from these records when asked, never stored.
+type Observations struct {
+	Account  Account             `json:"account"`
+	Seq      int64               `json:"seq"`
+	Sources  map[string]*Records `json:"sources"`
+	Resolved map[string]Resolved `json:"resolved"`
+}
+
+// Records are the latest facts observed of one source.
+type Records struct {
+	// Meta is the latest observation without reading: a listing's or a
+	// resolution's.
+	Meta *Meta `json:"meta,omitempty"`
+	// Read is the latest read whole.
+	Read *Read `json:"read,omitempty"`
+	// Failure is the latest attempt to observe or read the source that
+	// failed; it says nothing once a record with a higher Seq exists.
+	Failure *Failure `json:"failure,omitempty"`
+}
+
+// Meta is an observation of a source without reading it.
+type Meta struct {
+	source.Observation
+	Seq int64     `json:"seq"`
+	At  time.Time `json:"at"`
+}
+
+// Read is what a read of a source found: the observation it read at, the
+// revision, and when its content last changed.
+type Read struct {
+	source.Observation
+	Revision string `json:"revision"`
+	// ContentChangedAt is when the content last changed: the read
+	// before's when the revision is the same; else the latest item change,
+	// or, when no item changed after the read before's ContentChangedAt, as
+	// when something was removed, the time of this read, which stands in
+	// for it.
+	ContentChangedAt time.Time `json:"contentChangedAt"`
+	Seq              int64     `json:"seq"`
+	At               time.Time `json:"at"`
+}
+
+// Failure is an attempt to observe or read a source that failed, with why.
+type Failure struct {
+	Reason string    `json:"reason"`
+	Seq    int64     `json:"seq"`
+	At     time.Time `json:"at"`
+}
+
+// Resolved is what a locator was found to name: a source, or nothing.
+type Resolved struct {
+	Source  string    `json:"source,omitempty"`
+	Missing bool      `json:"missing,omitempty"`
+	Seq     int64     `json:"seq"`
+	At      time.Time `json:"at"`
+}
+
+func (o *Observations) records(id string) *Records {
+	if o.Sources == nil {
+		o.Sources = map[string]*Records{}
+	}
+	r := o.Sources[id]
+	if r == nil {
+		r = &Records{}
+		o.Sources[id] = r
+	}
+	return r
+}
+
+// Observe keeps m unless a later observation of the source is kept.
+func (o *Observations) Observe(m Meta) {
+	r := o.records(m.Source)
+	if r.Meta == nil || m.Seq > r.Meta.Seq {
+		r.Meta = &m
+	}
+}
+
+// PutRead keeps what a read found unless a later read is kept. changed is
+// the latest change its items say; ContentChangedAt is derived from it and
+// the read before.
+func (o *Observations) PutRead(rd Read, changed time.Time) {
+	r := o.records(rd.Source)
+	if r.Read != nil && rd.Seq <= r.Read.Seq {
+		return
+	}
+	rd.ContentChangedAt = changed
+	switch prev := r.Read; {
+	case prev == nil:
+	case prev.Revision == rd.Revision:
+		rd.ContentChangedAt = prev.ContentChangedAt
+	case !changed.After(prev.ContentChangedAt):
+		rd.ContentChangedAt = rd.At
+	}
+	if rd.ContentChangedAt.IsZero() {
+		rd.ContentChangedAt = rd.CreatedAt
+	}
+	r.Read = &rd
+}
+
+// Fail keeps a failed attempt unless a later one is kept.
+func (o *Observations) Fail(id string, f Failure) {
+	r := o.records(id)
+	if r.Failure == nil || f.Seq > r.Failure.Seq {
+		r.Failure = &f
+	}
+}
+
+// Resolve keeps what a locator was found to name unless a later answer is
+// kept.
+func (o *Observations) Resolve(locator string, res Resolved) {
+	if o.Resolved == nil {
+		o.Resolved = map[string]Resolved{}
+	}
+	if old, ok := o.Resolved[locator]; !ok || res.Seq > old.Seq {
+		o.Resolved[locator] = res
+	}
+}
+
+func (s *Store) observationsPath(a Account) string {
+	sum := digest.Fields(a.Kind, a.Name)
+	return filepath.Join(s.dir, "observations", hex.EncodeToString(sum[:16])+".json")
+}
+
+// Observations reads what account a has observed.
+func (s *Store) Observations(a Account) (*Observations, error) {
+	o := &Observations{Account: a}
+	if err := readJSON(s.observationsPath(a), o); err != nil {
+		return nil, err
+	}
+	if o.Account != a {
+		return nil, fmt.Errorf("the observations at %s are of another account", s.observationsPath(a))
+	}
+	return o, nil
+}
+
+// UpdateObservations applies fn to what account a has observed under a
+// lock and writes the result atomically when fn succeeds.
+func (s *Store) UpdateObservations(a Account, fn func(*Observations) error) error {
+	return s.update(s.observationsPath(a), func() (any, error) {
+		o, err := s.Observations(a)
+		if errors.Is(err, ErrCorrupt) {
+			o, err = &Observations{Account: a}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return o, fn(o)
+	})
+}
+
+// Begin takes the next Seq of account a's observations, for a request
+// about to be issued.
+func (s *Store) Begin(a Account) (int64, error) {
+	var seq int64
+	err := s.UpdateObservations(a, func(o *Observations) error {
+		o.Seq++
+		seq = o.Seq
+		return nil
+	})
+	return seq, err
+}
+
+// Key names a catalog: what the adapter of Kind, observing as Account,
+// lists for the corpus with identity Corpus when asked for the scopes
+// whose digest is Scopes. A cursor holds only for all four: another
+// account, corpus or set of permitted scopes lists from the start.
 type Key struct {
 	Kind    string `json:"kind"`
 	Account string `json:"account"`
 	Corpus  string `json:"corpus"`
+	Scopes  string `json:"scopes"`
+}
+
+// ScopesDigest identifies a set of permitted scopes in a Key.
+func ScopesDigest(scopes []string) string {
+	sorted := slices.Sorted(slices.Values(scopes))
+	sum := digest.Fields(sorted...)
+	return hex.EncodeToString(sum[:8])
 }
 
 func (k Key) file() string {
-	sum := digest.Fields(k.Kind, k.Account, k.Corpus)
+	sum := digest.Fields(k.Kind, k.Account, k.Corpus, k.Scopes)
 	return hex.EncodeToString(sum[:16]) + ".json"
 }
 
-// Catalog is what one key's listings have observed. The cursor and the
-// observations are written together, so that the cursor never passes a
-// source the catalog does not hold.
+// Catalog is which sources one key's listings found, and where the next
+// listing goes on from. A full listing, from the empty cursor, replaces
+// Listed, so a source deleted or moved out is no longer listed.
 type Catalog struct {
-	Key         Key                           `json:"key"`
-	Cursor      string                        `json:"cursor"`
-	LastAttempt time.Time                     `json:"lastAttempt"`
-	LastSuccess time.Time                     `json:"lastSuccess"`
-	Sources     map[string]source.Observation `json:"sources"`
-	// Refused holds the scope of each source listed that the corpus may
-	// not import, by source ID; listing it again in a permitted scope
-	// takes it out.
-	Refused map[string]string `json:"refused,omitempty"`
+	Key         Key             `json:"key"`
+	Cursor      string          `json:"cursor"`
+	LastAttempt time.Time       `json:"lastAttempt"`
+	LastSuccess time.Time       `json:"lastSuccess"`
+	LastFull    time.Time       `json:"lastFull"`
+	Listed      map[string]bool `json:"listed"`
 }
 
-// Corpus is what the cache keeps for one corpus: the catalogs that serve
-// it, the descriptions of its kinds, for finding references offline, the
-// sources locators were resolved to, observations of sources found by
-// reference rather than listed, and when each source was first seen
-// needing examination.
+// Corpus is what the cache keeps for one corpus: the catalog each kind was
+// last listed into, and the descriptions of its kinds, for finding
+// references offline.
 type Corpus struct {
 	Identity     string                        `json:"identity"`
 	Catalogs     map[string]Key                `json:"catalogs"`
 	Descriptions map[string]source.Description `json:"descriptions"`
-	Resolved     map[string]string             `json:"resolved"`
-	Referenced   map[string]source.Observation `json:"referenced"`
-	FirstSeen    map[string]time.Time          `json:"firstSeen"`
-	// Found holds the references found in the messages of the canonical
-	// branch's commits, by locator, up to Scanned, the last commit
-	// searched.
-	Found   map[string]source.Reference `json:"found"`
-	Scanned string                      `json:"scanned,omitempty"`
-	// Refused holds the locators and sources that resolved to a scope the
-	// corpus may not import, by locator or source ID, with the policy
-	// they were refused under; they are not asked for again under it.
-	Refused map[string]Refusal `json:"refused"`
-	// ReadAt holds when each source was last read whole.
-	ReadAt map[string]time.Time `json:"readAt"`
 }
 
-// Refusal is a scope a reference was found in that a policy refused.
-type Refusal struct {
-	Scope  string `json:"scope"`
-	Policy string `json:"policy"`
+// Scan is what searching the canonical branch's commit messages found, by
+// locator: everything up to Tip, with the reference patterns whose digest
+// is Patterns. Found holds only for both.
+type Scan struct {
+	Tip      string                      `json:"tip"`
+	Patterns string                      `json:"patterns"`
+	Found    map[string]source.Reference `json:"found"`
 }
 
 func (s *Store) catalogPath(k Key) string { return filepath.Join(s.dir, "catalogs", k.file()) }
@@ -119,14 +294,22 @@ func (s *Store) corpusPath(identity string) string {
 	return filepath.Join(s.dir, "corpora", hex.EncodeToString(sum[:16])+".json")
 }
 
+func (s *Store) scanPath(identity, repository string) string {
+	sum := digest.Fields(identity, repository)
+	return filepath.Join(s.dir, "scans", hex.EncodeToString(sum[:16])+".json")
+}
+
 // Catalog reads the catalog of k; one never written is empty.
 func (s *Store) Catalog(k Key) (*Catalog, error) {
-	c := &Catalog{Key: k, Sources: map[string]source.Observation{}}
+	c := &Catalog{Key: k}
 	if err := readJSON(s.catalogPath(k), c); err != nil {
 		return nil, err
 	}
 	if c.Key != k {
 		return nil, fmt.Errorf("the catalog at %s is for another key", s.catalogPath(k))
+	}
+	if c.Listed == nil {
+		c.Listed = map[string]bool{}
 	}
 	return c, nil
 }
@@ -137,7 +320,7 @@ func (s *Store) UpdateCatalog(k Key, fn func(*Catalog) error) error {
 	return s.update(s.catalogPath(k), func() (any, error) {
 		c, err := s.Catalog(k)
 		if errors.Is(err, ErrCorrupt) {
-			c, err = &Catalog{Key: k, Sources: map[string]source.Observation{}}, nil
+			c, err = &Catalog{Key: k, Listed: map[string]bool{}}, nil
 		}
 		if err != nil {
 			return nil, err
@@ -148,46 +331,20 @@ func (s *Store) UpdateCatalog(k Key, fn func(*Catalog) error) error {
 
 // Corpus reads what the cache keeps for a corpus.
 func (s *Store) Corpus(identity string) (*Corpus, error) {
-	c := emptyCorpus(identity)
+	c := &Corpus{Identity: identity}
 	if err := readJSON(s.corpusPath(identity), c); err != nil {
 		return nil, err
 	}
 	if c.Identity != identity {
 		return nil, fmt.Errorf("the cache at %s is for another corpus", s.corpusPath(identity))
 	}
-	fresh := emptyCorpus(identity)
 	if c.Catalogs == nil {
-		c.Catalogs = fresh.Catalogs
+		c.Catalogs = map[string]Key{}
 	}
 	if c.Descriptions == nil {
-		c.Descriptions = fresh.Descriptions
-	}
-	if c.Resolved == nil {
-		c.Resolved = fresh.Resolved
-	}
-	if c.Referenced == nil {
-		c.Referenced = fresh.Referenced
-	}
-	if c.FirstSeen == nil {
-		c.FirstSeen = fresh.FirstSeen
-	}
-	if c.Found == nil {
-		c.Found = fresh.Found
-	}
-	if c.Refused == nil {
-		c.Refused = fresh.Refused
-	}
-	if c.ReadAt == nil {
-		c.ReadAt = fresh.ReadAt
+		c.Descriptions = map[string]source.Description{}
 	}
 	return c, nil
-}
-
-func emptyCorpus(identity string) *Corpus {
-	return &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{},
-		Resolved: map[string]string{}, Referenced: map[string]source.Observation{}, FirstSeen: map[string]time.Time{},
-		Found: map[string]source.Reference{}, Refused: map[string]Refusal{},
-		ReadAt: map[string]time.Time{}}
 }
 
 // UpdateCorpus applies fn to what the cache keeps for a corpus under a
@@ -196,7 +353,35 @@ func (s *Store) UpdateCorpus(identity string, fn func(*Corpus) error) error {
 	return s.update(s.corpusPath(identity), func() (any, error) {
 		c, err := s.Corpus(identity)
 		if errors.Is(err, ErrCorrupt) {
-			c, err = emptyCorpus(identity), nil
+			c, err = &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{}}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return c, fn(c)
+	})
+}
+
+// Scan reads what was found searching the canonical branch of the corpus
+// with identity in the repository whose Git directory is repository.
+func (s *Store) Scan(identity, repository string) (*Scan, error) {
+	c := &Scan{}
+	if err := readJSON(s.scanPath(identity, repository), c); err != nil {
+		return nil, err
+	}
+	if c.Found == nil {
+		c.Found = map[string]source.Reference{}
+	}
+	return c, nil
+}
+
+// UpdateScan applies fn to a scan under a lock and writes the result
+// atomically when fn succeeds.
+func (s *Store) UpdateScan(identity, repository string, fn func(*Scan) error) error {
+	return s.update(s.scanPath(identity, repository), func() (any, error) {
+		c, err := s.Scan(identity, repository)
+		if errors.Is(err, ErrCorrupt) {
+			c, err = &Scan{Found: map[string]source.Reference{}}, nil
 		}
 		if err != nil {
 			return nil, err

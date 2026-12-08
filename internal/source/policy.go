@@ -1,8 +1,6 @@
 package source
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -34,42 +33,56 @@ type Grant struct {
 	From []string `json:"from"`
 }
 
-// Allows reports whether sources in scope, of kind, may be imported into
-// the corpus with identity into. A corpus may import the GitHub issues,
-// pull requests and discussions of its own origin repository by default;
-// anything else, another kind of source included, needs a grant: what
-// another kind calls a scope is the adapter's to say, and nothing proves
-// it is the origin's. A corpus with no
-// identity is granted nothing. Scopes name hosts and paths, which are
-// compared without case, as a scope written in text may spell them.
-// Digest identifies the policy: a refusal made under one policy holds
-// until the policy changes.
-func (p Policy) Digest() string {
-	raw, _ := json.Marshal(p)
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:8])
-}
-
 // DefaultKind is the one kind of source a corpus may import from its own
 // origin without a grant.
 const DefaultKind = "github"
 
-func (p Policy) Allows(into, kind, scope string) bool {
+// Scopes returns the scopes, as grant patterns, from which sources of kind
+// may be imported into the corpus with identity into: github:<into> for
+// the default kind, and the patterns of every grant into it for that kind.
+// A kind with none may not be observed for the corpus at all. A corpus
+// with no identity is granted nothing.
+func (p Policy) Scopes(into, kind string) []string {
 	if into == "" {
-		return false
+		return nil
 	}
-	into, scope = strings.ToLower(into), strings.ToLower(scope)
-	if kind == DefaultKind && scope == kind+":"+into {
-		return true
+	var out []string
+	if kind == DefaultKind {
+		out = append(out, kind+":"+into)
 	}
 	for _, g := range p.Imports {
-		if strings.ToLower(g.Into) != into {
+		if !strings.EqualFold(g.Into, into) {
 			continue
 		}
 		for _, f := range g.From {
-			if ok, _ := path.Match(strings.ToLower(f), scope); ok {
+			if k, _, _ := strings.Cut(f, ":"); k == kind && !slices.Contains(out, f) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// Allows reports whether sources of kind in scope may be imported into the
+// corpus with identity into: whether scope matches one of Scopes, as
+// path.Match matches, without case when fold is set, as the kind's adapter
+// says its scopes compare. Anything else, another kind of source included,
+// needs a grant: what a kind calls a scope is its adapter's to say, and
+// nothing proves it is the origin's.
+func (p Policy) Allows(into, kind, scope string, fold bool) bool {
+	if !strings.HasPrefix(scope, kind+":") {
+		return false
+	}
+	for _, f := range p.Scopes(into, kind) {
+		if fold {
+			f, scope := strings.ToLower(f), strings.ToLower(scope)
+			if ok, _ := path.Match(f, scope); ok {
 				return true
 			}
+			continue
+		}
+		if ok, _ := path.Match(f, scope); ok {
+			return true
 		}
 	}
 	return false
@@ -123,6 +136,11 @@ func LoadPolicy() (Policy, error) {
 		for _, f := range g.From {
 			if _, err := path.Match(f, ""); err != nil {
 				return p, fmt.Errorf("%s: pattern %q: %v", file, f, err)
+			}
+			// A grant names its kind literally, so that which kinds a
+			// corpus may observe is known before any adapter runs.
+			if k, _, ok := strings.Cut(f, ":"); !ok || !corpus.ValidSourceKind(k) {
+				return p, fmt.Errorf("%s: pattern %q does not begin with a kind of source and a colon, such as github:", file, f)
 			}
 		}
 	}

@@ -2,87 +2,104 @@ package sourcecache
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/source"
 )
 
-// Refresh lists what the adapter of kind has changed since the catalog's
-// cursor, page by page, and writes the observations and the new cursor
-// together once the listing is complete. A listing that fails part way
+// FullEvery is how old the last full listing of a catalog may be before
+// the next listing starts from the empty cursor: an incremental listing
+// sees what changed, never what was deleted or moved out.
+const FullEvery = 7 * 24 * time.Hour
+
+// Refresh lists what the adapter of kind, described by d, has changed
+// since the catalog's cursor, or everything when a full listing is due,
+// page by page, and writes the observations, the sources listed and the
+// new cursor once the listing is complete. A listing that fails part way
 // changes nothing but the time of the attempt, so no source listed in it
-// is lost behind an advanced cursor. It returns the catalog as written.
-func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, now time.Time) (*Catalog, error) {
-	d, err := a.Describe(ctx, kind)
-	if err != nil {
-		return nil, err
-	}
-	k := Key{Kind: kind, Account: d.Account, Corpus: a.Corpus}
+// is lost behind an advanced cursor. It returns the catalog as written and
+// the sources this listing returned.
+func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d source.Description, now time.Time) (*Catalog, map[string]bool, error) {
+	k := Key{Kind: kind, Account: d.Account, Corpus: a.Corpus, Scopes: ScopesDigest(a.Scopes(kind))}
+	acct := Account{Kind: kind, Name: d.Account}
 	if err := s.UpdateCorpus(a.Corpus, func(c *Corpus) error {
 		c.Catalogs[kind], c.Descriptions[kind] = k, d
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	start, err := s.Catalog(k)
 	if err != nil {
 		start = &Catalog{Key: k}
 	}
+	// The cursor holds only while what the listings before it observed is
+	// kept: a listed source whose observation is lost is listed again.
+	full := start.Cursor == "" || now.Sub(start.LastFull) >= FullEvery
+	if o, err := s.Observations(acct); err != nil {
+		full = true
+	} else {
+		for id := range start.Listed {
+			if r := o.Sources[id]; r == nil || r.Meta == nil {
+				full = true
+				break
+			}
+		}
+	}
 	cursor := start.Cursor
-	var seen, refused []source.Observation
+	if full {
+		cursor = ""
+	}
+	seq, err := s.Begin(acct)
+	if err != nil {
+		return nil, nil, err
+	}
+	failed := func(err error) (*Catalog, map[string]bool, error) {
+		s.UpdateCatalog(k, func(c *Catalog) error { c.LastAttempt = now; return nil })
+		return nil, nil, err
+	}
+	var seen []source.Observation
+	var pager source.Pager
 	for {
 		l, err := a.List(ctx, kind, cursor)
 		if err != nil {
-			s.UpdateCatalog(k, func(c *Catalog) error { c.LastAttempt = now; return nil })
-			return nil, err
+			return failed(err)
 		}
 		seen = append(seen, l.Observations...)
-		refused = append(refused, l.Refused...)
-		if !l.Complete && l.Next == cursor {
-			s.UpdateCatalog(k, func(c *Catalog) error { c.LastAttempt = now; return nil })
-			return nil, fmt.Errorf("the adapter for %s did not move its cursor past %q", kind, cursor)
-		}
-		cursor = l.Next
 		if l.Complete {
+			cursor = l.Next
 			break
 		}
+		if _, err := pager.More(true, l.Next); err != nil || l.Next == cursor {
+			if err == nil {
+				err = errors.New("the adapter did not move its cursor on")
+			}
+			return failed(fmt.Errorf("the listing of %s cannot go on: %w", kind, err))
+		}
+		cursor = l.Next
+	}
+	listed := map[string]bool{}
+	if err := s.UpdateObservations(acct, func(o *Observations) error {
+		for _, ob := range seen {
+			o.Observe(Meta{Observation: ob, Seq: seq, At: now})
+			listed[ob.Source] = true
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
 	var out *Catalog
 	err = s.UpdateCatalog(k, func(c *Catalog) error {
-		for _, o := range seen {
-			c.Observe(o)
-			delete(c.Refused, o.Source)
+		if full {
+			c.Listed, c.LastFull = map[string]bool{}, now
 		}
-		for _, o := range refused {
-			if c.Refused == nil {
-				c.Refused = map[string]string{}
-			}
-			c.Refused[o.Source] = o.Scope
+		for id := range listed {
+			c.Listed[id] = true
 		}
 		c.Cursor, c.LastAttempt, c.LastSuccess = cursor, now, now
 		out = c
 		return nil
 	})
-	return out, err
-}
-
-// Observe merges what was observed of a source. A newer change replaces
-// what was known, including a revision read before it; an observation no
-// newer keeps a known revision.
-func (c *Catalog) Observe(o source.Observation) {
-	if c.Sources == nil {
-		c.Sources = map[string]source.Observation{}
-	}
-	old, ok := c.Sources[o.Source]
-	switch {
-	case !ok, o.ChangedAt.After(old.ChangedAt):
-		c.Sources[o.Source] = o
-	case o.Revision != "":
-		old.Revision, old.Scope = o.Revision, o.Scope
-		if o.Locator != "" {
-			old.Locator = o.Locator
-		}
-		c.Sources[o.Source] = old
-	}
+	return out, listed, err
 }

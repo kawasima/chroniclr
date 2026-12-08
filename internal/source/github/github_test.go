@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -12,13 +14,79 @@ import (
 	"github.com/kawasima/chroniclr/internal/source"
 )
 
+// schema holds, for each type a query selects fields of in a fragment,
+// the fields GitHub's GraphQL schema gives it that this adapter uses.
+// GitHub refuses a query naming a field its type lacks, even in a
+// fragment that cannot match.
+var schema = map[string][]string{
+	"Issue":             {"__typename", "id", "url", "createdAt", "updatedAt", "lastEditedAt", "repository", "title", "body", "author", "comments"},
+	"PullRequest":       {"__typename", "id", "url", "createdAt", "updatedAt", "lastEditedAt", "repository", "title", "body", "author", "comments", "reviews"},
+	"Discussion":        {"__typename", "id", "url", "createdAt", "updatedAt", "lastEditedAt", "repository", "title", "body", "author", "comments"},
+	"PullRequestReview": {"id", "url", "body", "author", "createdAt", "lastEditedAt", "comments"},
+	"DiscussionComment": {"id", "url", "body", "author", "createdAt", "lastEditedAt", "replies"},
+}
+
+var fragment = regexp.MustCompile(`\.\.\. on (\w+)\{`)
+
+// checkFragments fails when a fragment of q selects, at its top, a field
+// its type does not have.
+func checkFragments(q string) error {
+	for _, m := range fragment.FindAllStringSubmatchIndex(q, -1) {
+		typ, depth, parens, word := q[m[2]:m[3]], 0, 0, ""
+		fields := schema[typ]
+		if fields == nil {
+			return fmt.Errorf("a fragment on %s, which the test schema does not know", typ)
+		}
+		flush := func() error {
+			name := word[strings.LastIndex(word, ":")+1:]
+			word = ""
+			if name != "" && !slices.Contains(fields, name) {
+				return fmt.Errorf("%s has no field %s", typ, name)
+			}
+			return nil
+		}
+	scan:
+		for _, c := range q[m[1]:] {
+			switch {
+			case c == '(':
+				parens++
+			case c == ')':
+				parens--
+			case parens > 0:
+			case c == '{':
+				if depth == 0 {
+					if err := flush(); err != nil {
+						return err
+					}
+				}
+				depth++
+			case c == '}':
+				if depth == 0 {
+					if err := flush(); err != nil {
+						return err
+					}
+					break scan
+				}
+				depth--
+			case depth > 0:
+			case c == ' ':
+				if err := flush(); err != nil {
+					return err
+				}
+			default:
+				word += string(c)
+			}
+		}
+	}
+	return nil
+}
+
 // fakeGH answers GraphQL requests by the first route whose key the query
 // holds, each route giving its responses in turn and repeating the last.
+// It refuses a query whose fragments name fields their types lack.
 type fakeGH struct {
-	mu     sync.Mutex
-	routes [][2]any // key string, responses []string
-	asked  []string
-	// queries are the queries asked, in turn.
+	mu      sync.Mutex
+	routes  [][2]any // key string, responses []string
 	queries []string
 }
 
@@ -31,15 +99,16 @@ func (f *fakeGH) run(_ context.Context, host string, body []byte) ([]byte, error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var req struct {
-		Query     string         `json:"query"`
-		Variables map[string]any `json:"variables"`
+		Query string `json:"query"`
 	}
 	json.Unmarshal(body, &req)
 	f.queries = append(f.queries, req.Query)
+	if err := checkFragments(req.Query); err != nil {
+		return []byte(`{"errors":[{"message":"` + err.Error() + `"}]}`), nil
+	}
 	for i, r := range f.routes {
 		key, rs := r[0].(string), r[1].([]string)
 		if strings.Contains(req.Query, key) {
-			f.asked = append(f.asked, key)
 			if len(rs) > 1 {
 				f.routes[i][1] = rs[1:]
 			}
@@ -53,39 +122,101 @@ func adapter(f *fakeGH) *Adapter {
 	return &Adapter{Host: "github.com", Owner: "me", Repo: "app", Run: f.run}
 }
 
-const issueMeta = `{"__typename":"Issue","id":"I_1","url":"https://github.com/Me/App/issues/12","updatedAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"Me/App"}}`
+var ctx = context.Background()
 
-func TestRevisionResolvesALocator(t *testing.T) {
+const (
+	t1 = `"2026-12-01T00:00:00Z"`
+	t2 = `"2026-12-02T00:00:00Z"`
+	t3 = `"2026-12-03T00:00:00Z"`
+)
+
+func metaJSON(typ, id, updated string) string {
+	return `"__typename":"` + typ + `","id":"` + id + `","url":"https://github.com/Me/App/x","createdAt":` + t1 + `,"updatedAt":` + updated + `,"lastEditedAt":null,"repository":{"nameWithOwner":"Me/App"}`
+}
+
+// discussion is a discussion whose node was updated at t1 and whose last
+// reply came at t3.
+var discussion = metaJSON("Discussion", "D_1", t1) + `,"lastComments":{"nodes":[{"createdAt":` + t2 + `,"lastEditedAt":null,"replies":{"nodes":[{"createdAt":` + t3 + `,"lastEditedAt":null}]}}]}`
+
+func TestRevisionResolvesLocatorsAndIDs(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	f := (&fakeGH{}).on("issueOrPullRequest", `{"data":{"repository":{"issueOrPullRequest":`+issueMeta+`,"discussion":null}},"errors":[{"type":"NOT_FOUND"}]}`)
-	o, err := adapter(f).Revision(ctx, "github:github.com/me/app#12")
-	if err != nil || o.Source != "github:github.com:I_1" || o.Scope != "github:github.com/me/app" || o.Locator != "https://github.com/Me/App/issues/12" {
-		t.Fatalf("%+v %v", o, err)
+	f := (&fakeGH{}).
+		on("number:$n", `{"data":{"repository":{"issueOrPullRequest":{`+metaJSON("Issue", "I_1", t1)+`},"discussion":null}},"errors":[{"type":"NOT_FOUND"}]}`,
+			`{"data":{"repository":{"issueOrPullRequest":null,"discussion":null}},"errors":[{"type":"NOT_FOUND"},{"type":"NOT_FOUND"}]}`).
+		on("nodes(ids", `{"data":{"nodes":[{`+discussion+`},null]},"errors":[{"type":"NOT_FOUND","path":["nodes",1]}]}`)
+	rs, err := adapter(f).Revision(ctx, []string{"github:github.com/me/app#12", "github:github.com/me/app#13", "github:github.com:D_1", "github:github.com:I_gone"})
+	if err != nil || len(rs) != 4 {
+		t.Fatalf("%+v %v", rs, err)
 	}
-	d := (&fakeGH{}).on("issueOrPullRequest", `{"data":{"repository":{"issueOrPullRequest":null,"discussion":{"__typename":"Discussion","id":"D_1","url":"u","updatedAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"me/app"}}}}}`)
-	if o, err := adapter(d).Revision(ctx, "github:github.com/me/app#3"); err != nil || o.Source != "github:github.com:D_1" {
-		t.Fatalf("a discussion: %+v %v", o, err)
+	got := map[string]string{}
+	for _, r := range rs {
+		got[r.Ref] = "missing"
+		if r.Observation != nil {
+			got[r.Ref] = r.Observation.Source + " " + r.Observation.Scope
+		}
 	}
-	if _, err := adapter(&fakeGH{}).Revision(ctx, "notion:abc"); err == nil {
+	want := map[string]string{
+		"github:github.com/me/app#12": "github:github.com:I_1 github:github.com/me/app",
+		"github:github.com/me/app#13": "missing",
+		"github:github.com:D_1":       "github:github.com:D_1 github:github.com/me/app",
+		"github:github.com:I_gone":    "missing",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: %s, want %s", k, got[k], v)
+		}
+	}
+	if _, err := adapter(&fakeGH{}).Revision(ctx, []string{"notion:abc"}); err == nil {
 		t.Fatal("accepted a reference of another kind")
 	}
 }
 
+func TestTheHintIsTheSameWhereverItIsGiven(t *testing.T) {
+	t.Parallel()
+	f := (&fakeGH{}).
+		on("discussions(", `{"data":{"repository":{"hasDiscussionsEnabled":true,"discussions":{"pageInfo":{"hasNextPage":false},"nodes":[{`+discussion+`}]}}}}`).
+		on("issues(", `{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`).
+		on("pullRequests(", `{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`).
+		on("nodes(ids", `{"data":{"nodes":[{`+discussion+`}]}}`).
+		on("nComments", `{"data":{"node":{`+discussion+`,"title":"t","body":"b","author":null,"nComments":{"totalCount":0}}}}`).
+		on("comments(first", `{"data":{"node":{"comments":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`)
+	a := adapter(f)
+	l, err := a.List(ctx, []string{"github:github.com/me/app"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := a.Revision(ctx, []string{"github:github.com:D_1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.Read(ctx, "github:github.com:D_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, resolved, read := l.Observations[0].UpdatedAt, rs[0].Observation.UpdatedAt, s.UpdatedAt
+	if !listed.Equal(resolved) || !listed.Equal(read) || listed.Format("02") != "03" {
+		t.Fatalf("listed %s, resolved %s, read %s", listed, resolved, read)
+	}
+}
+
+func postJSON(id, body string) string {
+	return `{"id":"` + id + `","url":"u","body":"` + body + `","author":{"login":"bob"},"createdAt":` + t1 + `,"lastEditedAt":null}`
+}
+
+func prHead(comments, reviews int) string {
+	return fmt.Sprintf(`{"data":{"node":{%s,"title":"Use A","body":"Fixes #7","author":{"login":"alice"},"nComments":{"totalCount":%d},"nReviews":{"totalCount":%d}}}}`,
+		metaJSON("PullRequest", "PR_1", t2), comments, reviews)
+}
+
 func TestReadReadsEveryPage(t *testing.T) {
 	t.Parallel()
-	head := `{"data":{"node":{"__typename":"PullRequest","id":"PR_1","url":"u","updatedAt":"2026-12-02T00:00:00Z","title":"Use A","body":"Fixes #7","author":{"login":"alice"},"createdAt":"2026-12-01T00:00:00Z","lastEditedAt":null,"repository":{"nameWithOwner":"me/app"}}}}`
-	post := func(id, body string) string {
-		return `{"id":"` + id + `","url":"u","body":"` + body + `","author":{"login":"bob"},"createdAt":"2026-12-01T00:00:00Z","lastEditedAt":null}`
-	}
 	f := (&fakeGH{}).
-		on("title body", head).
-		on("PullRequestReview", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+post("RC_2", "late")+`]}}}}`).
-		on("... on PullRequest{comments(", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[`+post("IC_1", "first")+`]}}}}`,
-			`{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+post("IC_2", "see other/lib#4")+`]}}}}`).
-		on("... on PullRequest{reviews(", `{"data":{"node":{"reviews":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"PRR_1","url":"u","body":"LGTM","author":{"login":"carol"},"createdAt":"2026-12-01T00:00:00Z","lastEditedAt":null,`+
-			`"comments":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"r1"},"nodes":[`+post("RC_1", "nit")+`]}}]}}}}`)
-	s, err := adapter(f).Read(context.Background(), "github:github.com:PR_1")
+		on("nComments", prHead(2, 1)).
+		on("... on PullRequest{comments(", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[`+postJSON("C_1", "one")+`]}}}}`,
+			`{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+postJSON("C_2", "see corp/lib#3")+`]}}}}`).
+		on("... on PullRequest{reviews(", `{"data":{"node":{"reviews":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"R_1","url":"u","body":"ok","author":null,"createdAt":`+t1+`,"lastEditedAt":null,"comments":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"r1"},"nodes":[`+postJSON("RC_1", "nit")+`]}}]}}}}`).
+		on("... on PullRequestReview{comments(", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+postJSON("RC_2", "nit 2")+`]}}}}`)
+	s, err := adapter(f).Read(ctx, "github:github.com:PR_1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,29 +224,107 @@ func TestReadReadsEveryPage(t *testing.T) {
 	for _, it := range s.Items {
 		ids = append(ids, it.ID)
 	}
-	want := []string{"title", "body", "comments:IC_1", "comments:IC_2", "reviews:PRR_1", "comments:RC_1", "comments:RC_2"}
-	if !slices.Equal(ids, want) {
-		t.Errorf("items %v, want %v", ids, want)
+	if want := []string{"title", "body", "comments:C_1", "comments:C_2", "reviews:R_1", "comments:RC_1", "comments:RC_2"}; !slices.Equal(ids, want) {
+		t.Errorf("items %v", ids)
 	}
-	if refs := []string{"github:github.com/me/app#7", "github:github.com/other/lib#4"}; !slices.Equal(s.References, refs) {
-		t.Errorf("references %v, want %v", s.References, refs)
+	if want := []string{"github:github.com/me/app#7", "github:github.com/corp/lib#3"}; !slices.Equal(s.References, want) {
+		t.Errorf("references %v", s.References)
 	}
 }
 
-func TestReadAgainWhenTheSourceChangesMeanwhile(t *testing.T) {
+func TestAReadIsKeptOnlyWhenNothingMovedWhileReading(t *testing.T) {
 	t.Parallel()
-	at := func(t string) string {
-		return `{"data":{"node":{"__typename":"Issue","id":"I_1","url":"u","updatedAt":"` + t + `","title":"x","body":"y","createdAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"me/app"}}}}`
-	}
 	comments := `{"data":{"node":{"comments":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`
-	f := (&fakeGH{}).on("title body", at("2026-12-01T00:00:00Z"), at("2026-12-02T00:00:00Z"), at("2026-12-02T00:00:00Z")).on("comments(", comments)
-	if _, err := adapter(f).Read(context.Background(), "github:github.com:I_1"); err != nil {
-		t.Fatalf("read again: %v", err)
+	issue := func(n int) string {
+		return fmt.Sprintf(`{"data":{"node":{%s,"title":"t","body":"b","author":null,"nComments":{"totalCount":%d}}}}`, metaJSON("Issue", "I_1", t1), n)
 	}
-	moving := (&fakeGH{}).on("title body", at("2026-12-01T00:00:00Z"), at("2026-12-02T00:00:00Z"), at("2026-12-03T00:00:00Z"),
-		at("2026-12-04T00:00:00Z"), at("2026-12-05T00:00:00Z"), at("2026-12-06T00:00:00Z")).on("comments(", comments)
-	if _, err := adapter(moving).Read(context.Background(), "github:github.com:I_1"); err == nil || !strings.Contains(err.Error(), "kept changing") {
-		t.Fatalf("a source that keeps changing: %v", err)
+	// A comment is deleted while it is read: the count moves, nothing else.
+	f := (&fakeGH{}).on("nComments", issue(1), issue(0), issue(0), issue(0)).on("comments(first", comments)
+	if _, err := adapter(f).Read(ctx, "github:github.com:I_1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.queries); n != 6 {
+		t.Errorf("%d queries: read once more", n)
+	}
+	// It keeps moving: no snapshot.
+	f = (&fakeGH{}).on("nComments", issue(1), issue(2), issue(3), issue(4), issue(5), issue(6)).on("comments(first", comments)
+	if _, err := adapter(f).Read(ctx, "github:github.com:I_1"); err == nil {
+		t.Fatal("a source that kept changing was read")
+	}
+}
+
+func TestAListThatGaveFewerPostsThanItCountsFails(t *testing.T) {
+	t.Parallel()
+	f := (&fakeGH{}).
+		on("nComments", fmt.Sprintf(`{"data":{"node":{%s,"title":"t","body":"b","author":null,"nComments":{"totalCount":2}}}}`, metaJSON("Issue", "I_1", t1))).
+		on("comments(first", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+postJSON("C_1", "one")+`]}}}}`)
+	if _, err := adapter(f).Read(ctx, "github:github.com:I_1"); err == nil || !strings.Contains(err.Error(), "1 of 2") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestLaterRepliesAreAskedOfTheirOwnType(t *testing.T) {
+	t.Parallel()
+	f := (&fakeGH{}).
+		on("nComments", `{"data":{"node":{`+discussion+`,"title":"t","body":"b","author":null,"nComments":{"totalCount":1}}}}`).
+		on("... on DiscussionComment{replies(", `{"data":{"node":{"replies":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+postJSON("DR_2", "x")+`]}}}}`).
+		on("... on Discussion{comments(", `{"data":{"node":{"comments":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"id":"DC_1","url":"u","body":"x","author":null,"createdAt":`+t1+`,"lastEditedAt":null,"replies":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"r"},"nodes":[`+postJSON("DR_1", "x")+`]}}]}}}}`)
+	if _, err := adapter(f).Read(ctx, "github:github.com:D_1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEveryQueryAsksFieldsItsTypesHave(t *testing.T) {
+	t.Parallel()
+	queries := []string{
+		`query{node(id:$id){` + onEach(metaOf) + `}}`,
+		`... on DiscussionComment{` + listOf("replies", "") + `}`,
+		`... on PullRequestReview{` + listOf("comments", "") + `}`,
+	}
+	for _, q := range queries {
+		if err := checkFragments(q); err != nil {
+			t.Error(err)
+		}
+	}
+	// The check finds what it is for.
+	if err := checkFragments(`... on PullRequestReview{replies(first:1){nodes{id}}}`); err == nil {
+		t.Error("the check let a field of another type through")
+	}
+}
+
+func TestAReadWithErrorsBesideItsDataFails(t *testing.T) {
+	t.Parallel()
+	f := (&fakeGH{}).
+		on("nComments", fmt.Sprintf(`{"data":{"node":{%s,"title":"t","body":"b","author":null,"nComments":{"totalCount":2}}}}`, metaJSON("Issue", "I_1", t1))).
+		on("comments(", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[null]}}},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible"}]}`)
+	if _, err := adapter(f).Read(ctx, "github:github.com:I_1"); err == nil {
+		t.Fatal("a read GitHub answered only in part was taken whole")
+	}
+}
+
+func TestListListsTheOriginOnlyWhenAScopeAdmitsIt(t *testing.T) {
+	t.Parallel()
+	f := &fakeGH{}
+	l, err := adapter(f).List(ctx, []string{"github:github.com/corp/*"}, "")
+	if err != nil || len(l.Observations) != 0 || !l.Complete || len(f.queries) != 0 {
+		t.Fatalf("%+v %v %d", l, err, len(f.queries))
+	}
+	f = (&fakeGH{}).
+		on("issues(", `{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[{`+metaJSON("Issue", "I_2", t3)+`},{`+metaJSON("Issue", "I_1", t1)+`}]}}}}`).
+		on("pullRequests(", `{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`).
+		on("discussions(", `{"data":{"repository":{"hasDiscussionsEnabled":false,"discussions":null}}}`)
+	l, err = adapter(f).List(ctx, []string{"github:github.com/ME/*"}, `{"since":"2026-12-02T00:00:00Z"}`)
+	if err != nil || len(l.Observations) != 1 || l.Observations[0].Source != "github:github.com:I_2" || !strings.Contains(l.Next, "2026-12-03") {
+		t.Fatalf("%+v %v", l, err)
+	}
+}
+
+func TestAListingThatRepeatsAPageStops(t *testing.T) {
+	t.Parallel()
+	page := `{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"same"},"nodes":[{` + metaJSON("Issue", "I_1", t3) + `}]}}}}`
+	f := (&fakeGH{}).on("issues(", page)
+	if _, err := adapter(f).List(ctx, []string{"github:github.com/me/app"}, ""); err == nil {
+		t.Fatal("a listing repeating its cursor went on")
 	}
 }
 
@@ -137,63 +346,9 @@ func TestPatternsFindGitHubLocators(t *testing.T) {
 	}
 }
 
-func TestListStopsAtTheCursorAndDatesDiscussionsByReplies(t *testing.T) {
-	t.Parallel()
-	meta := func(id, at string) string {
-		return `{"__typename":"Issue","id":"` + id + `","url":"u","updatedAt":"` + at + `","repository":{"nameWithOwner":"me/app"}}`
-	}
-	f := (&fakeGH{}).
-		on("issues(first", `{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"x"},"nodes":[`+meta("I_2", "2026-12-05T00:00:00Z")+`,`+meta("I_1", "2026-11-01T00:00:00Z")+`]}}}}`).
-		on("pullRequests(first", `{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`).
-		on("discussions(first", `{"data":{"repository":{"hasDiscussionsEnabled":true,"discussions":{"pageInfo":{"hasNextPage":false},"nodes":[`+
-			`{"__typename":"Discussion","id":"D_1","url":"u","updatedAt":"2026-11-01T00:00:00Z","repository":{"nameWithOwner":"me/app"},`+
-			`"comments":{"nodes":[{"createdAt":"2026-11-02T00:00:00Z","replies":{"nodes":[{"createdAt":"2026-12-07T00:00:00Z"}]}}]}}]}}}}`)
-	l, err := adapter(f).List(context.Background(), `{"since":"2026-12-01T00:00:00Z"}`)
-	if err != nil || !l.Complete || len(l.Observations) != 2 {
-		t.Fatalf("%+v %v", l, err)
-	}
-	if d := l.Observations[1]; d.Source != "github:github.com:D_1" || d.ChangedAt.Format("2006-01-02") != "2026-12-07" {
-		t.Errorf("discussion %+v", d)
-	}
-	if l.Next != `{"since":"2026-12-05T00:00:00Z"}` {
-		t.Errorf("next %s", l.Next)
-	}
-}
-
 func TestWithoutGhNothingCanBeObserved(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	if _, err := runGH(context.Background(), "github.com", []byte("{}")); !errors.Is(err, source.ErrUnavailable) {
 		t.Fatalf("err %v", err)
-	}
-}
-
-func TestLaterRepliesAreAskedOfTheirOwnType(t *testing.T) {
-	t.Parallel()
-	head := `{"data":{"node":{"__typename":"Discussion","id":"D_1","url":"u","updatedAt":"2026-12-02T00:00:00Z","title":"t","body":"b","createdAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"me/app"}}}}`
-	post := func(id string) string {
-		return `{"id":"` + id + `","url":"u","body":"x","createdAt":"2026-12-01T00:00:00Z"}`
-	}
-	f := (&fakeGH{}).
-		on("title body", head).
-		on("... on DiscussionComment{replies(", `{"data":{"node":{"replies":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[`+post("DR_2")+`]}}}}`).
-		on("... on Discussion{comments(", `{"data":{"node":{"comments":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{`+post("DC_1")[1:len(post("DC_1"))-1]+
-			`,"replies":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"r"},"nodes":[`+post("DR_1")+`]}}]}}}}`)
-	if _, err := adapter(f).Read(context.Background(), "github:github.com:D_1"); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range f.queries {
-		if strings.Contains(q, "PullRequestReview{replies") || strings.Contains(q, "DiscussionComment{comments") {
-			t.Errorf("a field asked of a type that has none: %s", q)
-		}
-	}
-}
-
-func TestAReadWithErrorsBesideItsDataFails(t *testing.T) {
-	t.Parallel()
-	head := `{"data":{"node":{"__typename":"Issue","id":"I_1","url":"u","updatedAt":"2026-12-02T00:00:00Z","title":"t","body":"b","createdAt":"2026-12-01T00:00:00Z","repository":{"nameWithOwner":"me/app"}}}}`
-	f := (&fakeGH{}).on("title body", head).
-		on("comments(", `{"data":{"node":{"comments":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[null]}}},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible"}]}`)
-	if _, err := adapter(f).Read(context.Background(), "github:github.com:I_1"); err == nil {
-		t.Fatal("a read GitHub answered only in part was taken whole")
 	}
 }

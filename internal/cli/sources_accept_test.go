@@ -31,7 +31,10 @@ func fakeAdapter(args []string) int {
 	}
 	var st adapterState
 	json.Unmarshal(data, &st)
-	var req map[string]string
+	var req struct {
+		Source string   `json:"source"`
+		Refs   []string `json:"refs"`
+	}
 	in, _ := io.ReadAll(os.Stdin)
 	json.Unmarshal(in, &req)
 	var out any
@@ -42,25 +45,32 @@ func fakeAdapter(args []string) int {
 	case "list":
 		var l source.Listing
 		for _, s := range st.Sources {
-			l.Observations = append(l.Observations, source.Observation{Source: s.Source, Scope: s.Scope, Locator: s.Locator, ChangedAt: s.ChangedAt})
+			l.Observations = append(l.Observations, s.Observation)
 		}
 		l.Next, l.Complete = "all", true
 		out = l
-	case "revision", "read":
-		id := req["source"]
-		if l, ok := st.Locators[id]; ok {
-			id = l
+	case "revision":
+		var rs []source.Resolution
+		for _, ref := range req.Refs {
+			id := ref
+			if l, ok := st.Locators[id]; ok {
+				id = l
+			}
+			r := source.Resolution{Ref: ref, Missing: true}
+			if s, ok := st.Sources[id]; ok {
+				o := s.Observation
+				r.Observation, r.Missing = &o, false
+			}
+			rs = append(rs, r)
 		}
-		s, ok := st.Sources[id]
+		out = map[string]any{"results": rs}
+	case "read":
+		s, ok := st.Sources[req.Source]
 		if !ok {
-			os.Stderr.WriteString("no source " + id)
+			os.Stderr.WriteString("no source " + req.Source)
 			return 1
 		}
-		if args[0] == "revision" {
-			out = s.Observation
-		} else {
-			out = s
-		}
+		out = s
 	}
 	json.NewEncoder(os.Stdout).Encode(out)
 	return 0
@@ -100,9 +110,9 @@ func TestASourceIsFoundReadExaminedAndFoundChanged(t *testing.T) {
 	t.Setenv("CHRONICLR_TEST_SOURCES", stateFile)
 	put := func(text string, changed time.Time) {
 		st := adapterState{Sources: map[string]source.Snapshot{
-			"demo:S1": {Observation: source.Observation{Source: "demo:S1", Scope: scope, Locator: "#1", ChangedAt: changed},
+			"demo:S1": {Observation: source.Observation{Source: "demo:S1", Scope: scope, Locator: "#1", UpdatedAt: changed, CreatedAt: changed},
 				Items: []source.Item{{ID: "body", Author: "alice", Text: text, ChangedAt: changed}}},
-			"demo:S2": {Observation: source.Observation{Source: "demo:S2", Scope: scope, Locator: "#2", ChangedAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
+			"demo:S2": {Observation: source.Observation{Source: "demo:S2", Scope: scope, Locator: "#2", UpdatedAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC), CreatedAt: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
 				Items: []source.Item{{ID: "body", Text: "still going"}}},
 		}, Locators: map[string]string{"demo:example.com/me/accept#1": "demo:S1"}}
 		b, _ := json.Marshal(st)

@@ -39,7 +39,7 @@ func keep(t *testing.T, id, scope, revision string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap := source.Snapshot{Observation: source.Observation{Source: id, Scope: scope, Revision: revision, Locator: "#1"},
+	snap := source.Snapshot{Observation: source.Observation{Source: id, Scope: scope, Locator: "#1"}, Revision: revision,
 		Items: []source.Item{{ID: "body", Text: "We chose A."}}, References: []string{"demo:x#2"}}
 	if err := s.PutSnapshot(snap); err != nil {
 		t.Fatal(err)

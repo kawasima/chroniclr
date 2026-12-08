@@ -1,8 +1,11 @@
 package claudecode
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,23 +42,29 @@ func survey(c *corpus.Corpus) *intake.Report {
 		return nil
 	}
 	var problems []string
-	switch err := w.Scan(scanLimit); {
+	cached := cachedDescriptions(w)
+	switch err := w.Scan(scanLimit, cached); {
 	case errors.Is(err, intake.ErrTooMuchHistory):
 		problems = append(problems, fmt.Sprintf("more than %d commits of the canonical branch wait to be searched for references", scanLimit))
 	case err != nil:
 		problems = append(problems, fmt.Sprintf("the commit history could not be read: %v", err))
 	}
-	var descriptions map[string]source.Description
-	if cc, err := w.Store.Corpus(w.Identity); err == nil {
-		descriptions = cc.Descriptions
-	}
-	current, err := w.CurrentWork(descriptions)
+	current, err := w.CurrentWork(cached)
 	if err != nil {
 		problems = append(problems, fmt.Sprintf("current work could not be read: %v", err))
 	}
 	r := w.Survey(current)
 	r.Problems = append(problems, r.Problems...)
 	return &r
+}
+
+// cachedDescriptions returns the descriptions of the corpus's kinds the
+// cache holds: hooks describe nothing.
+func cachedDescriptions(w *intake.Work) map[string]source.Description {
+	if cc, err := w.Store.Corpus(w.Identity); err == nil {
+		return cc.Descriptions
+	}
+	return nil
 }
 
 // appendSources tells, at the start of a session, how many outside
@@ -65,12 +74,11 @@ func appendSources(n *notice, c *corpus.Corpus, inv render.Invocation) {
 	if r == nil {
 		return
 	}
-	waiting := r.Count(intake.Due) + r.Count(intake.Unresolved) + r.Count(intake.Unknown)
-	if waiting == 0 && r.Count(intake.Deferred) == 0 && len(r.Problems) == 0 {
+	if len(r.Entries) == 0 && len(r.Problems) == 0 {
 		return
 	}
-	head := fmt.Sprintf("Chroniclr: outside sources%s: %d pending, %d unresolved, %d unknown, %d deferred.",
-		inCorpus(c.Root, inv, false), r.Count(intake.Due), r.Count(intake.Unresolved), r.Count(intake.Unknown), r.Count(intake.Deferred))
+	head := fmt.Sprintf("Chroniclr: outside sources%s%s: %d pending, %d unresolved, %d unknown, %d deferred, %d not authorized.",
+		inCorpus(c.Root, inv, false), observedAs(r), r.Count(intake.Due), r.Count(intake.Unresolved), r.Count(intake.Unknown), r.Count(intake.Deferred), r.Count(intake.NotAuthorized))
 	trailer := fmt.Sprintf("Run `%s` to bring them up to date and list them, and examine what is pending (see the chroniclr skill).", inv.Cmd("sources", "pending"))
 	if len(r.Problems) == 0 {
 		n.add(head + " " + trailer)
@@ -83,6 +91,19 @@ func appendSources(n *notice, c *corpus.Corpus, inv render.Invocation) {
 	n.list(head+" The survey is incomplete:", ls, nil, "", trailer)
 }
 
+// observedAs says as which account each kind was last observed, so that
+// a switch of account since shows.
+func observedAs(r *intake.Report) string {
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(r.Accounts)) {
+		parts = append(parts, plain.Line(k)+" as "+plain.Line(cmp.Or(r.Accounts[k], "an unnamed account")))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (observed " + strings.Join(parts, ", ") + ")"
+}
+
 // appendCurrentSources tells, at the end of a turn, the outside sources
 // current work refers to that need examining and that the agent was not
 // told of as they are now.
@@ -91,26 +112,37 @@ func appendCurrentSources(n *notice, ctx *session.Context, c *corpus.Corpus, inv
 	if r == nil {
 		return
 	}
-	var entries []intake.Entry
-	var ls []string
+	var entries, refused []intake.Entry
+	var ls, rs []string
 	for _, e := range r.Entries {
-		if !e.Current || e.Status == intake.NotAuthorized || e.Status == intake.Deferred {
+		if !e.Current || e.Status == intake.Deferred || ctx.ToldSource(c.Root, e.Name(), toldOf(e)) {
 			continue
 		}
-		if ctx.ToldSource(c.Root, e.Name(), toldOf(e)) {
+		line := "- " + plain.Line(e.Name()) + ": " + string(e.Status) + ", " + plain.Line(e.Reason)
+		if e.Status == intake.NotAuthorized {
+			refused, rs = append(refused, e), append(rs, line)
 			continue
 		}
 		entries = append(entries, e)
-		ls = append(ls, "- "+plain.Line(e.Name())+": "+string(e.Status)+", "+plain.Line(e.Reason))
+		ls = append(ls, line)
 	}
-	if len(ls) == 0 {
-		return
+	if len(ls) > 0 {
+		shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources that need examining%s:", inCorpus(c.Root, inv, false)), ls, nil,
+			inv.Cmd("sources", "pending"),
+			fmt.Sprintf("Read each with `%s <source>` and record what came of it with `%s` before the work is merged.", inv.Cmd("sources", "read"), inv.Cmd("examine")))
+		for _, e := range entries[:shown] {
+			ctx.TellSource(c.Root, e.Name(), toldOf(e))
+		}
 	}
-	shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources that need examining%s:", inCorpus(c.Root, inv, false)), ls, nil,
-		inv.Cmd("sources", "pending"),
-		fmt.Sprintf("Read each with `%s <source>` and record what came of it with `%s` before the work is merged.", inv.Cmd("sources", "read"), inv.Cmd("examine")))
-	for _, e := range entries[:shown] {
-		ctx.TellSource(c.Root, e.Name(), toldOf(e))
+	if len(rs) > 0 {
+		// A source the corpus may not import is never to be read; the
+		// person decides whether to grant it.
+		shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources this corpus may not import%s:", inCorpus(c.Root, inv, false)), rs, nil,
+			inv.Cmd("sources", "pending"),
+			"Do not read them. Tell the person: they can be examined only after the person grants their scope in imports.yaml.")
+		for _, e := range refused[:shown] {
+			ctx.TellSource(c.Root, e.Name(), toldOf(e))
+		}
 	}
 }
 

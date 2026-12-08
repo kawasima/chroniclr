@@ -49,7 +49,7 @@ type Schedule struct {
 	// SettleAfter is how long its content must stay unchanged.
 	SettleAfter time.Duration
 	// MaxDeferral is how long it may wait however active it stays,
-	// counted from when it was first seen needing examination.
+	// counted from when it started needing examination.
 	MaxDeferral time.Duration
 }
 
@@ -59,22 +59,22 @@ var DefaultSchedule = Schedule{SettleAfter: 7 * 24 * time.Hour, MaxDeferral: 30 
 // Due says whether a source in state st is due for examination at now,
 // and from when. A source the current work refers to (urgent) and a
 // diverged one are due at once; one examined or unknown is never due.
-// Otherwise it is due SettleAfter after its content last changed, or
-// MaxDeferral after it was first seen needing examination, whichever is
-// earlier. Scheduling only orders the work: a deferred source still needs
-// examining.
-func Due(st State, changedAt, firstSeen time.Time, s Schedule, urgent bool, now time.Time) (bool, time.Time) {
+// Otherwise it is due SettleAfter after its content last changed
+// (changedAt), or MaxDeferral after it started needing examination
+// (since), whichever is earlier. Scheduling only orders the work: a
+// deferred source still needs examining.
+func Due(st State, changedAt, since time.Time, s Schedule, urgent bool, now time.Time) (bool, time.Time) {
 	switch {
 	case st == Examined || st == Unknown:
 		return false, time.Time{}
 	case urgent || st == Diverged:
 		return true, now
 	}
-	if firstSeen.IsZero() {
-		firstSeen = now
+	if since.IsZero() {
+		since = now
 	}
 	at := changedAt.Add(s.SettleAfter)
-	if cap := firstSeen.Add(s.MaxDeferral); cap.Before(at) {
+	if cap := since.Add(s.MaxDeferral); cap.Before(at) {
 		at = cap
 	}
 	return !now.Before(at), at

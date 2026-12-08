@@ -6,6 +6,7 @@ package sourcetest
 import (
 	"context"
 	"fmt"
+	"path"
 	"sort"
 	"sync"
 	"time"
@@ -27,26 +28,54 @@ type Fake struct {
 	Unavailable bool
 	// Calls counts each operation called.
 	Calls map[string]int
+	// Scopes are the scopes the last listing was asked for.
+	Scopes []string
+	// Asked holds every ref Revision was asked about, in turn.
+	Asked []string
+	// Unlisted holds sources no listing returns, though they can be
+	// resolved and read, as GitHub lists only the origin.
+	Unlisted map[string]bool
 }
 
 // New returns a fake with no sources.
 func New() *Fake {
-	return &Fake{sources: map[string]source.Snapshot{}, locators: map[string]string{}, FailAt: -1, Calls: map[string]int{}}
+	return &Fake{sources: map[string]source.Snapshot{}, locators: map[string]string{}, FailAt: -1, Calls: map[string]int{}, Unlisted: map[string]bool{}}
 }
 
 // Put makes the fake hold a source in scope with items, findable by each
-// locator, changed at changed.
-func (f *Fake) Put(id, scope string, changed time.Time, items []source.Item, locators ...string) {
+// locator, with updated as its change hint. A source put again keeps when
+// it was created.
+func (f *Fake) Put(id, scope string, updated time.Time, items []source.Item, locators ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	loc := ""
 	if len(locators) > 0 {
 		loc = locators[0]
 	}
-	f.sources[id] = source.Snapshot{Observation: source.Observation{Source: id, Scope: scope, Locator: loc, ChangedAt: changed}, Items: items}
+	created := updated
+	if old, ok := f.sources[id]; ok {
+		created = old.CreatedAt
+	}
+	f.sources[id] = source.Snapshot{Observation: source.Observation{Source: id, Scope: scope, Locator: loc, UpdatedAt: updated, CreatedAt: created}, Items: items}
 	for _, l := range locators {
 		f.locators[l] = id
 	}
+}
+
+// Remove makes a source one the account can no longer see.
+func (f *Fake) Remove(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.sources, id)
+}
+
+func matches(scopes []string, scope string) bool {
+	for _, p := range scopes {
+		if ok, _ := path.Match(p, scope); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Fake) call(op string) error {
@@ -66,15 +95,20 @@ func (f *Fake) Describe(context.Context) (source.Description, error) {
 	return source.Description{Protocol: source.Protocol, Account: f.Account, Patterns: f.Patterns}, nil
 }
 
-func (f *Fake) List(_ context.Context, cursor string) (source.Listing, error) {
+func (f *Fake) List(_ context.Context, scopes []string, cursor string) (source.Listing, error) {
+	f.mu.Lock()
+	f.Scopes = scopes
+	f.mu.Unlock()
 	if err := f.call("list"); err != nil {
 		return source.Listing{}, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	ids := make([]string, 0, len(f.sources))
-	for id := range f.sources {
-		ids = append(ids, id)
+	for id, s := range f.sources {
+		if !f.Unlisted[id] && matches(scopes, s.Scope) {
+			ids = append(ids, id)
+		}
 	}
 	sort.Strings(ids)
 	at := 0
@@ -97,20 +131,29 @@ func (f *Fake) List(_ context.Context, cursor string) (source.Listing, error) {
 	return l, nil
 }
 
-func (f *Fake) Revision(_ context.Context, ref string) (source.Observation, error) {
+func (f *Fake) Revision(_ context.Context, refs []string) ([]source.Resolution, error) {
 	if err := f.call("revision"); err != nil {
-		return source.Observation{}, err
+		return nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if id, ok := f.locators[ref]; ok {
-		ref = id
+	var out []source.Resolution
+	f.Asked = append(f.Asked, refs...)
+	for _, ref := range refs {
+		r := source.Resolution{Ref: ref}
+		id := ref
+		if to, ok := f.locators[ref]; ok {
+			id = to
+		}
+		if s, ok := f.sources[id]; ok {
+			o := s.Observation
+			r.Observation = &o
+		} else {
+			r.Missing = true
+		}
+		out = append(out, r)
 	}
-	s, ok := f.sources[ref]
-	if !ok {
-		return source.Observation{}, fmt.Errorf("no source %s", ref)
-	}
-	return s.Observation, nil
+	return out, nil
 }
 
 func (f *Fake) Read(_ context.Context, id string) (source.Snapshot, error) {

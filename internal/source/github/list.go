@@ -4,15 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/source"
 )
 
 // cursor is where a listing of the origin goes on from: issues and pull
-// requests updated since Since. Discussions are listed whole each time,
-// with the time their content last changed found from their comments and
-// replies: GitHub does not update a discussion for a new reply.
+// requests updated since Since. Discussions are listed whole each time:
+// their hint moves for replies, which GitHub orders them by nothing.
 type cursor struct {
 	Since time.Time `json:"since"`
 }
@@ -21,7 +22,12 @@ type cursor struct {
 // last comments and replies, within GitHub's limit on nodes per query.
 const discussionsPage = 50
 
-func (a *Adapter) List(ctx context.Context, from string) (source.Listing, error) {
+// List lists the origin's issues, pull requests and discussions, if one of
+// scopes admits the origin; it lists nothing else.
+func (a *Adapter) List(ctx context.Context, scopes []string, from string) (source.Listing, error) {
+	if !a.admitted(scopes) {
+		return source.Listing{Next: from, Complete: true}, nil
+	}
 	var c cursor
 	if from != "" {
 		if err := json.Unmarshal([]byte(from), &c); err != nil {
@@ -36,8 +42,8 @@ func (a *Adapter) List(ctx context.Context, from string) (source.Listing, error)
 			return source.Listing{}, err
 		}
 		for _, o := range obs {
-			if o.ChangedAt.After(next) {
-				next = o.ChangedAt
+			if o.UpdatedAt.After(next) {
+				next = o.UpdatedAt
 			}
 		}
 		out = append(out, obs...)
@@ -51,13 +57,27 @@ func (a *Adapter) List(ctx context.Context, from string) (source.Listing, error)
 	return source.Listing{Observations: out, Next: string(raw), Complete: true}, nil
 }
 
+// admitted reports whether one of scopes admits the origin, comparing
+// without case as GitHub does.
+func (a *Adapter) admitted(scopes []string) bool {
+	origin := strings.ToLower("github:" + a.Host + "/" + a.Owner + "/" + a.Repo)
+	for _, s := range scopes {
+		if ok, _ := path.Match(strings.ToLower(s), origin); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // listUpdated lists the issues or pull requests updated at or after since,
 // newest first, stopping at the first older one.
 func (a *Adapter) listUpdated(ctx context.Context, field string, since time.Time) ([]source.Observation, error) {
+	typ := map[string]string{"issues": "Issue", "pullRequests": "PullRequest"}[field]
 	q := `query($o:String!,$r:String!,$after:String){repository(owner:$o,name:$r){` + field +
-		`(first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{` + metaFields + `}}}}`
+		`(first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{` + metaOf(typ) + `}}}}`
 	var out []source.Observation
 	var after any
+	var pager source.Pager
 	for {
 		var v struct {
 			Repository map[string]*struct {
@@ -78,8 +98,9 @@ func (a *Adapter) listUpdated(ctx context.Context, field string, since time.Time
 			}
 			out = append(out, a.observation(a.Host, m))
 		}
-		if !l.PageInfo.HasNextPage {
-			return out, nil
+		more, err := pager.More(l.PageInfo.HasNextPage, l.PageInfo.EndCursor)
+		if err != nil || !more {
+			return out, err
 		}
 		after = l.PageInfo.EndCursor
 	}
@@ -87,42 +108,17 @@ func (a *Adapter) listUpdated(ctx context.Context, field string, since time.Time
 
 func (a *Adapter) listDiscussions(ctx context.Context) ([]source.Observation, error) {
 	q := `query($o:String!,$r:String!,$after:String){repository(owner:$o,name:$r){hasDiscussionsEnabled discussions(first:` +
-		fmt.Sprint(discussionsPage) + `,after:$after){pageInfo{hasNextPage endCursor} nodes{` + metaFields +
-		` lastEditedAt comments(last:50){nodes{createdAt lastEditedAt replies(last:20){nodes{createdAt lastEditedAt}}}}}}}}`
-	type stamp struct {
-		CreatedAt    time.Time  `json:"createdAt"`
-		LastEditedAt *time.Time `json:"lastEditedAt"`
-	}
-	latest := func(t time.Time, s stamp) time.Time {
-		u := s.CreatedAt
-		if s.LastEditedAt != nil && s.LastEditedAt.After(u) {
-			u = *s.LastEditedAt
-		}
-		if u.After(t) {
-			return u
-		}
-		return t
-	}
+		fmt.Sprint(discussionsPage) + `,after:$after){pageInfo{hasNextPage endCursor} nodes{` + metaOf("Discussion") + `}}}}`
 	var out []source.Observation
 	var after any
+	var pager source.Pager
 	for {
 		var v struct {
 			Repository *struct {
 				Enabled     bool `json:"hasDiscussionsEnabled"`
 				Discussions *struct {
 					PageInfo pageInfo `json:"pageInfo"`
-					Nodes    []struct {
-						meta
-						LastEditedAt *time.Time `json:"lastEditedAt"`
-						Comments     struct {
-							Nodes []struct {
-								stamp
-								Replies struct {
-									Nodes []stamp `json:"nodes"`
-								} `json:"replies"`
-							} `json:"nodes"`
-						} `json:"comments"`
-					} `json:"nodes"`
+					Nodes    []meta   `json:"nodes"`
 				} `json:"discussions"`
 			} `json:"repository"`
 		}
@@ -136,24 +132,11 @@ func (a *Adapter) listDiscussions(ctx context.Context) ([]source.Observation, er
 			return out, nil
 		}
 		for _, d := range v.Repository.Discussions.Nodes {
-			o := a.observation(a.Host, d.meta)
-			t := time.Time{}
-			if d.LastEditedAt != nil {
-				t = *d.LastEditedAt
-			}
-			for _, c := range d.Comments.Nodes {
-				t = latest(t, c.stamp)
-				for _, r := range c.Replies.Nodes {
-					t = latest(t, r)
-				}
-			}
-			if t.After(o.ChangedAt) {
-				o.ChangedAt = t
-			}
-			out = append(out, o)
+			out = append(out, a.observation(a.Host, d))
 		}
-		if !v.Repository.Discussions.PageInfo.HasNextPage {
-			return out, nil
+		more, err := pager.More(v.Repository.Discussions.PageInfo.HasNextPage, v.Repository.Discussions.PageInfo.EndCursor)
+		if err != nil || !more {
+			return out, err
 		}
 		after = v.Repository.Discussions.PageInfo.EndCursor
 	}

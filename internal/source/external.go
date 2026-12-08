@@ -9,28 +9,14 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strings"
-	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 )
 
-const (
-	// externalTimeout bounds one call of an external adapter.
-	externalTimeout = 60 * time.Second
-	// externalLimit bounds what one call may print.
-	externalLimit = 8 << 20
-)
-
-// waitDelay bounds how long a call waits for the output of an adapter
-// that was killed or has exited.
-var waitDelay = 2 * time.Second
-
 // External is an adapter run as the executable chroniclr-source-<kind>:
-// each call runs it with the operation as its one argument, a JSON request
-// on stdin and a JSON response on stdout, with no shell, a timeout and a
-// limit on its output.
+// each call runs it through Exec with the operation as its one argument, a
+// JSON request on stdin and a JSON response on stdout. What it answers is
+// checked by Access, as every adapter's answer is.
 type External struct {
 	Kind string
 	Path string
@@ -56,30 +42,15 @@ func FindExternal(kind string) (*External, error) {
 // call runs one operation of the adapter and decodes its response into
 // out, refusing fields the contract does not have.
 func (e *External) call(ctx context.Context, op string, req, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, externalTimeout)
-	defer cancel()
 	in, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, e.Path, op)
-	// A process the adapter left behind may hold its output open after it
-	// is killed; the call does not wait for it.
-	cmd.WaitDelay = waitDelay
-	cmd.Stdin = bytes.NewReader(in)
-	stdout := &limited{max: externalLimit}
-	var stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = stdout, &limitedWriter{w: &stderr, n: 4096}
-	err = cmd.Run()
-	switch {
-	case stdout.over:
-		return fmt.Errorf("the adapter for %s printed more than %d bytes for %s", e.Kind, externalLimit, op)
-	case ctx.Err() != nil:
-		return fmt.Errorf("the adapter for %s did not answer %s in %s", e.Kind, op, externalTimeout)
-	case err != nil:
-		return fmt.Errorf("the adapter for %s failed on %s: %v: %s", e.Kind, op, err, strings.TrimSpace(stderr.String()))
+	stdout, err := Exec(ctx, e.Path, []string{op}, in)
+	if err != nil {
+		return fmt.Errorf("the adapter for %s failed on %s: %w", e.Kind, op, err)
 	}
-	if err := strictJSON(stdout.buf.Bytes(), out); err != nil {
+	if err := strictJSON(stdout, out); err != nil {
 		return fmt.Errorf("the adapter for %s answered %s with %v", e.Kind, op, err)
 	}
 	return nil
@@ -101,101 +72,28 @@ func strictJSON(data []byte, out any) error {
 
 func (e *External) Describe(ctx context.Context) (Description, error) {
 	var d Description
-	if err := e.call(ctx, "describe", struct{}{}, &d); err != nil {
-		return d, err
-	}
-	return d, e.checked(d.check())
+	err := e.call(ctx, "describe", struct{}{}, &d)
+	return d, err
 }
 
-func (e *External) List(ctx context.Context, cursor string) (Listing, error) {
+func (e *External) List(ctx context.Context, scopes []string, cursor string) (Listing, error) {
 	var l Listing
-	if err := e.call(ctx, "list", map[string]string{"cursor": cursor}, &l); err != nil {
-		return l, err
-	}
-	for _, o := range l.Observations {
-		if err := o.check(false); err != nil {
-			return l, e.checked(err)
-		}
-	}
-	return l, nil
+	err := e.call(ctx, "list", map[string]any{"cursor": cursor, "scopes": scopes}, &l)
+	return l, err
 }
 
-func (e *External) Revision(ctx context.Context, ref string) (Observation, error) {
-	var o Observation
-	if err := e.call(ctx, "revision", map[string]string{"source": ref}, &o); err != nil {
-		return o, err
+func (e *External) Revision(ctx context.Context, refs []string) ([]Resolution, error) {
+	var r struct {
+		Results []Resolution `json:"results"`
 	}
-	return o, e.checked(o.check(false))
+	err := e.call(ctx, "revision", map[string]any{"refs": refs}, &r)
+	return r.Results, err
 }
 
 func (e *External) Read(ctx context.Context, source string) (Snapshot, error) {
 	var s Snapshot
-	if err := e.call(ctx, "read", map[string]string{"source": source}, &s); err != nil {
-		return s, err
-	}
-	return s, e.checked(s.check())
-}
-
-func (e *External) checked(err error) error {
-	if err != nil {
-		return fmt.Errorf("the adapter for %s answered outside the contract: %w", e.Kind, err)
-	}
-	return nil
-}
-
-// token reports whether s is one word with no white space.
-func token(s string) bool { return s != "" && !strings.ContainsFunc(s, isSpace) }
-
-func isSpace(r rune) bool { return strings.ContainsRune(" \t\n\r\v\f\u0085 ", r) }
-
-func (d Description) check() error {
-	if d.Protocol != Protocol {
-		return fmt.Errorf("it speaks protocol %d, not %d", d.Protocol, Protocol)
-	}
-	for _, p := range d.Patterns {
-		if _, err := regexp.Compile(p.Regexp); err != nil {
-			return fmt.Errorf("pattern %q: %v", p.Regexp, err)
-		}
-		if p.Locator == "" || p.Scope == "" {
-			return fmt.Errorf("pattern %q writes no locator or no scope", p.Regexp)
-		}
-	}
-	return nil
-}
-
-func (o Observation) check(revision bool) error {
-	// A revision is required only where the contract requires one; the
-	// revision of a snapshot is computed from its items by Revise.
-	switch {
-	case !token(o.Source):
-		return fmt.Errorf("source %q is not one word", o.Source)
-	case !token(o.Scope):
-		return fmt.Errorf("scope %q of %s is not one word", o.Scope, o.Source)
-	case o.Locator != "" && !token(o.Locator):
-		return fmt.Errorf("locator %q of %s is not one word", o.Locator, o.Source)
-	case revision && !token(o.Revision), !revision && o.Revision != "" && !token(o.Revision):
-		return fmt.Errorf("revision %q of %s is not one word", o.Revision, o.Source)
-	}
-	return nil
-}
-
-func (s Snapshot) check() error {
-	if err := s.Observation.check(false); err != nil {
-		return err
-	}
-	seen := map[string]bool{}
-	for _, it := range s.Items {
-		if it.ID == "" || seen[it.ID] {
-			return fmt.Errorf("an item of %s has an empty or repeated ID %q", s.Source, it.ID)
-		}
-		seen[it.ID] = true
-	}
-	for _, r := range s.References {
-		if !token(r) {
-			return fmt.Errorf("reference %q of %s is not one word", r, s.Source)
-		}
-	}
-	return nil
+	err := e.call(ctx, "read", map[string]string{"source": source}, &s)
+	return s, err
 }
 
 // limited keeps what is written up to max bytes and notes going over.

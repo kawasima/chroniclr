@@ -22,6 +22,7 @@ import (
 const (
 	origin  = "github.com/me/app"
 	home    = "demo:github.com/me/app"
+	lib     = "demo:github.com/corp/lib"
 	foreign = "demo:github.com/corp/secret"
 )
 
@@ -50,10 +51,13 @@ type fixture struct {
 	f    *sourcetest.Fake
 	w    *intake.Work
 	a    *source.Access
+	g    git
 }
 
-// setup makes a corpus that uses the demo kind, with examinations xs, and
-// a fake adapter holding nothing yet.
+// setup makes a corpus that uses the demo kind, may import its origin's
+// and lib's demo sources, holds examinations xs, and has a fake adapter
+// holding nothing yet. Its branch holds no commit the canonical one does
+// not, with the commit message msg.
 func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 	t.Helper()
 	root := t.TempDir()
@@ -67,17 +71,41 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 	f.Account = "me"
 	f.Patterns = []source.Pattern{{Regexp: `(?:^|[^\w/])#([0-9]+)`, Locator: "demo:${origin}#$1", Scope: "demo:${origin}"},
 		{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}
+	g := git{
+		"rev-parse --path-format=absolute --git-common-dir": "/repo/.git",
+		"rev-parse --verify --quiet " + intake.Canonical:    "c1",
+		"log --format=%B c1":                                "",
+		"merge-base " + intake.Canonical + " HEAD":          "c1",
+		"log --format=%B c1..HEAD":                          "",
+		"diff -U0 --no-color --no-ext-diff c1":              "",
+	}
 	w := &intake.Work{
 		Corpus:   corpus.Load(root),
 		Identity: origin,
 		Config:   corpus.Config{SchemaVersion: 1, Sources: map[string]corpus.SourceConfig{"demo": {}}},
-		Policy:   source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home}}}},
+		Policy:   source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home, lib}}}},
 		Store:    sourcecache.At(t.TempDir()),
-		Git:      git{"rev-parse --verify --quiet " + intake.Canonical: "c1", "log --format=%B c1": ""}.run,
+		Git:      g.run,
 		Now:      now,
 	}
 	a := &source.Access{Corpus: origin, Policy: w.Policy, Adapters: map[string]source.Adapter{"demo": f}, Snapshots: w.Store}
-	return &fixture{root, f, w, a}
+	return &fixture{root, f, w, a, g}
+}
+
+// refresh refreshes and fails the test on any problem.
+func (x *fixture) refresh(t *testing.T) []source.Reference {
+	t.Helper()
+	cur, p := x.w.Refresh(ctx, x.a)
+	if len(p) != 0 {
+		t.Fatal(p)
+	}
+	return cur
+}
+
+// grant sets the grants of the corpus.
+func (x *fixture) grant(from ...string) {
+	x.w.Policy = source.Policy{Imports: []source.Grant{{Into: origin, From: from}}}
+	x.a.Policy = x.w.Policy
 }
 
 func examination(id, src, rev string, previous ...string) *decision.Examination {
@@ -98,10 +126,7 @@ func TestASourceIsDeferredWhileUnderDiscussion(t *testing.T) {
 	x := setup(t, day(10))
 	x.f.Put("demo:S1", home, day(1), items("settled"), "#1")
 	x.f.Put("demo:S2", home, day(8), items("still going"), "#2", "demo:github.com/me/app#2")
-	if p := x.w.Refresh(ctx, x.a, nil); len(p) != 0 {
-		t.Fatal(p)
-	}
-	r := x.w.Survey(nil)
+	r := x.w.Survey(x.refresh(t))
 	if got := statuses(r); !slices.Equal(got, []string{"#1 pending", "#2 deferred"}) {
 		t.Fatalf("%v", got)
 	}
@@ -109,81 +134,188 @@ func TestASourceIsDeferredWhileUnderDiscussion(t *testing.T) {
 		t.Errorf("due at %s", r.Entries[1].DueAt)
 	}
 	// Current work referring to it makes it due at once.
-	cur := []source.Reference{{Kind: "demo", Locator: "demo:github.com/me/app#2", Scope: home}}
-	x.w.Refresh(ctx, x.a, cur)
-	r = x.w.Survey(cur)
-	if got := statuses(r); !slices.Contains(got, "#2 pending") {
+	x.g["log --format=%B c1..HEAD"] = "Fix #2"
+	cur := x.refresh(t)
+	if got := statuses(x.w.Survey(cur)); !slices.Contains(got, "#2 pending") {
 		t.Errorf("current work: %v", got)
 	}
 }
 
-func TestAnExaminedSourceIsReadAgainWhenItMayHaveChanged(t *testing.T) {
+func TestOnlyAChangeOfContentPutsOffAnExaminedSource(t *testing.T) {
 	t.Parallel()
-	rev := source.Revise(items("v1"))
-	x := setup(t, day(20), examination("X-0000000000R1", "demo:S1", rev))
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
 	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
-	x.w.Corpus = corpus.Load(x.root)
-	if p := x.w.Refresh(ctx, x.a, nil); len(p) != 0 {
-		t.Fatal(p)
-	}
-	if r := x.w.Survey(nil); len(r.Entries) != 0 {
-		t.Fatalf("an examined source was reported: %v", statuses(r))
-	}
-	// Touched without a change of content: listed as changed, read, found
-	// the same.
-	// The fake lists from an index, so a source it holds is not listed
-	// again; what a listing would say of it is observed here.
-	touch := func(at time.Time) {
-		x.w.Store.UpdateCatalog(sourcecache.Key{Kind: "demo", Account: "me", Corpus: origin}, func(c *sourcecache.Catalog) error {
-			c.Observe(source.Observation{Source: "demo:S1", Scope: home, Locator: "#1", ChangedAt: at})
-			return nil
-		})
-	}
-	x.f.Put("demo:S1", home, day(2), items("v1"), "#1")
-	x.f.Put("demo:S9", home, day(2), items("x"), "#9")
-	sourcecache.Refresh(ctx, x.a, x.w.Store, "demo", day(20))
-	touch(day(2))
-	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"#9 pending", "#1 unknown"}) {
+	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
 		t.Fatalf("%v", got)
 	}
+	// A reaction moves the hint and nothing else: the source is read again
+	// and stays examined.
+	x.f.Put("demo:S1", home, day(11), items("v1"), "#1")
+	x.w.Now = day(12)
 	reads := x.f.Calls["read"]
-	x.w.Refresh(ctx, x.a, nil)
-	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"#9 pending"}) {
-		t.Fatalf("read and found the same: %v", got)
+	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 || x.f.Calls["read"] == reads {
+		t.Fatalf("%v, %d reads", got, x.f.Calls["read"]-reads)
 	}
-	// Its content changed.
-	x.f.Put("demo:S1", home, day(3), items("v2"), "#1")
-	touch(day(3))
-	if got := statuses(x.w.Survey(nil)); !slices.Contains(got, "#1 unknown") {
-		t.Fatalf("touched since read: %v", got)
-	}
-	x.w.Refresh(ctx, x.a, nil)
-	if got := statuses(x.w.Survey(nil)); !slices.Contains(got, "#1 pending") {
-		t.Fatalf("changed: %v", got)
-	}
-	if x.f.Calls["read"] <= reads {
-		t.Error("the changed source was not read")
+	// A new comment changes the content: the quiet period runs from it.
+	x.f.Put("demo:S1", home, day(13), append(items("v1"), source.Item{ID: "c1", Text: "but", ChangedAt: day(13)}), "#1")
+	x.w.Now = day(14)
+	r := x.w.Survey(x.refresh(t))
+	if got := statuses(r); !slices.Equal(got, []string{"#1 deferred"}) || r.Entries[0].Need != source.Changed || !r.Entries[0].DueAt.Equal(day(20)) {
+		t.Fatalf("%v %+v", got, r.Entries)
 	}
 }
 
-func TestReferencesAreResolvedOnlyWherePermitted(t *testing.T) {
+func TestASourceThatCannotBeObservedIsUnknown(t *testing.T) {
 	t.Parallel()
-	x := setup(t, day(20))
-	x.f.Put("demo:S1", home, day(1), items("ours"), "demo:github.com/me/app#1")
-	x.f.Put("demo:S7", foreign, day(1), items("theirs"), "demo:github.com/corp/secret#7")
-	x.w.Git = git{
-		"rev-parse --verify --quiet " + intake.Canonical: "c1",
-		"log --format=%B c1":                             "Fixes #1, see corp/secret#7 and #4\n",
-	}.run
-	// #1 is listed too, so resolving it only names the listed source.
-	x.w.Refresh(ctx, x.a, nil)
-	got := statuses(x.w.Survey(nil))
-	want := []string{"demo:github.com/me/app#1 pending", "demo:github.com/me/app#4 unresolved", "demo:github.com/corp/secret#7 not authorized"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v\nwant %v", got, want)
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.refresh(t)
+	// The account loses sight of it.
+	x.f.Remove("demo:S1")
+	x.w.Now = day(3)
+	x.refresh(t)
+	r := x.w.Survey(nil)
+	if got := statuses(r); !slices.Equal(got, []string{"#1 unknown"}) || !strings.Contains(r.Entries[0].Reason, "can no longer see") {
+		t.Fatalf("%v %+v", got, r.Entries)
 	}
-	if x.f.Calls["read"] != 0 {
-		t.Error("a source was read")
+}
+
+func TestAnExaminedSourceIsObservedFromTheCorpusAlone(t *testing.T) {
+	t.Parallel()
+	// A source no listing returns, examined: losing the cache loses no
+	// knowledge, since the examination says to observe it.
+	x := setup(t, day(2), examination("X-0000000000R7", "demo:S7", source.Revise(items("v1"))))
+	x.f.Put("demo:S7", lib, day(1), items("v1"), "corp/lib#7")
+	x.f.Unlisted["demo:S7"] = true
+	for range 2 {
+		x.w.Store = sourcecache.At(t.TempDir())
+		x.a.Snapshots = x.w.Store
+		if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
+			t.Fatalf("%v", got)
+		}
+	}
+	x.f.Put("demo:S7", lib, day(3), items("v2"), "corp/lib#7")
+	x.w.Now = day(4)
+	if got := statuses(x.w.Survey(x.refresh(t))); !slices.Equal(got, []string{"corp/lib#7 deferred"}) {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAnotherAccountSeesNothingTheFirstObserved(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.refresh(t)
+	// The user switches to an account that cannot see the source.
+	x.f.Account = "work"
+	x.f.Remove("demo:S1")
+	x.refresh(t)
+	r := x.w.Survey(nil)
+	if got := statuses(r); !slices.Equal(got, []string{"demo:S1 unknown"}) || r.Accounts["demo"] != "work" {
+		t.Fatalf("%v %v", got, r.Accounts)
+	}
+}
+
+func TestWhenASourceStartedNeedingExaminationIsDerived(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(0))
+	x.f.Put("demo:S1", home, day(0), items("v1"), "#1")
+	x.refresh(t)
+	// Busy every day since: the quiet period never ends, but it has needed
+	// examining since it was created.
+	x.f.Put("demo:S1", home, day(29), items("v1"), "#1")
+	x.w.Now = day(30)
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"#1 pending"}) {
+		t.Fatalf("%v", got)
+	}
+	// Another working tree of the repository examines it; this one has not
+	// seen that examination and still finds it due, with the same cache.
+	other := t.TempDir()
+	os.MkdirAll(filepath.Join(other, corpus.DirName), 0o755)
+	corpustest.Write(t, other, "X-0000000000R1", examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	w2 := *x.w
+	w2.Corpus = corpus.Load(other)
+	w2.Refresh(ctx, x.a)
+	if got := statuses(w2.Survey(nil)); len(got) != 0 {
+		t.Fatalf("other tree: %v", got)
+	}
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"#1 pending"}) {
+		t.Fatalf("this tree after the other: %v", got)
+	}
+}
+
+func TestAGrantFindsWhatWasNotPermittedBefore(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	x.grant(home)
+	x.f.Put("demo:S9", "demo:github.com/corp/tools", day(1), items("x"), "corp/tools#9")
+	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+	x.grant(home, "demo:github.com/corp/*")
+	if got := statuses(x.w.Survey(x.refresh(t))); !slices.Equal(got, []string{"corp/tools#9 pending"}) {
+		t.Fatalf("%v", got)
+	}
+	if !slices.Contains(x.f.Scopes, "demo:github.com/corp/*") {
+		t.Errorf("listed for %v", x.f.Scopes)
+	}
+}
+
+func TestAMovedSourceIsNotTakenAsExamined(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.refresh(t)
+	reads := x.f.Calls["read"]
+	x.f.Put("demo:S1", foreign, day(1), items("v1"), "#1")
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"#1 not authorized"}) {
+		t.Fatalf("%v", got)
+	}
+	if x.f.Calls["read"] != reads {
+		t.Error("a source moved out of the permitted scopes was read")
+	}
+}
+
+func TestAKindNothingIsGrantedOfIsNotRun(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	x.grant()
+	_, p := x.w.Refresh(ctx, x.a)
+	if len(x.f.Calls) != 0 {
+		t.Fatalf("the adapter was run: %v", x.f.Calls)
+	}
+	if r := x.w.Survey(nil); len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "grants this corpus nothing of demo") {
+		t.Fatalf("%v %v", r.Problems, p)
+	}
+}
+
+func TestAReferenceToWhatMayNotBeImportedIsNotAskedForAgain(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(20), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.w.Corpus.Examinations["X-0000000000R1"].References = []string{"demo:github.com/corp/secret#7"}
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.f.Put("demo:S7", foreign, day(1), items("theirs"), "demo:github.com/corp/secret#7")
+	x.f.Unlisted["demo:S7"] = true
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"demo:github.com/corp/secret#7 not authorized"}) {
+		t.Fatalf("%v", got)
+	}
+	asked, reads := len(x.f.Asked), x.f.Calls["read"]
+	x.refresh(t)
+	for _, ref := range x.f.Asked[asked:] {
+		if ref != "demo:S1" {
+			t.Errorf("%s was asked for again under the same policy", ref)
+		}
+	}
+	if x.f.Calls["read"] != reads {
+		t.Errorf("read again: %v", x.f.Calls)
+	}
+	x.grant(home, lib, foreign)
+	x.refresh(t)
+	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"demo:github.com/corp/secret#7 pending"}) {
+		t.Fatalf("after a grant: %v", got)
 	}
 }
 
@@ -192,18 +324,15 @@ func TestADeletionIsFoundWhenTheSourceIsReadAgain(t *testing.T) {
 	two := append(items("decided"), source.Item{ID: "c1", Text: "a later thought", ChangedAt: day(1)})
 	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(two)))
 	x.f.Put("demo:S1", home, day(1), two, "#1")
-	x.w.Corpus = corpus.Load(x.root)
-	x.w.Refresh(ctx, x.a, nil)
+	x.refresh(t)
 	// The comment is deleted; nothing the listing says changes.
 	x.f.Put("demo:S1", home, day(1), items("decided"), "#1")
 	x.w.Now = day(3)
-	x.w.Refresh(ctx, x.a, nil)
-	if r := x.w.Survey(nil); len(r.Entries) != 0 {
-		t.Fatalf("read again before its time: %v", statuses(r))
+	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
+		t.Fatalf("read again before its time: %v", got)
 	}
 	x.w.Now = day(2).Add(intake.Recheck)
-	x.w.Refresh(ctx, x.a, nil)
-	r := x.w.Survey(nil)
+	r := x.w.Survey(x.refresh(t))
 	if got := statuses(r); !slices.Equal(got, []string{"#1 deferred"}) || r.Entries[0].Need != source.Changed {
 		t.Fatalf("%v %+v", got, r.Entries)
 	}
@@ -213,110 +342,41 @@ func TestADeletionIsFoundWhenTheSourceIsReadAgain(t *testing.T) {
 	}
 }
 
-func TestAReferenceRefusedOnceIsNotAskedForAgain(t *testing.T) {
-	t.Parallel()
-	// An examination lists a locator whose scope nothing told in advance.
-	x := setup(t, day(20), examination("X-0000000000R1", "demo:S1", "r1"))
-	x.w.Corpus.Examinations["X-0000000000R1"].References = []string{"demo:github.com/corp/secret#7"}
-	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
-	x.f.Put("demo:S7", foreign, day(1), items("theirs"), "demo:github.com/corp/secret#7")
-	x.w.Refresh(ctx, x.a, nil)
-	got := statuses(x.w.Survey(nil))
-	if !slices.Contains(got, "demo:github.com/corp/secret#7 not authorized") {
-		t.Fatalf("%v", got)
-	}
-	asked := x.f.Calls["revision"]
-	x.w.Refresh(ctx, x.a, nil)
-	if x.f.Calls["revision"] != asked {
-		t.Error("a refused reference was asked for again under the same policy")
-	}
-	// A grant changes the policy, and the reference is resolved again.
-	x.w.Policy.Imports = append(x.w.Policy.Imports, source.Grant{Into: origin, From: []string{foreign}})
-	x.a.Policy = x.w.Policy
-	x.w.Refresh(ctx, x.a, nil)
-	if got := statuses(x.w.Survey(nil)); slices.Contains(got, "demo:github.com/corp/secret#7 not authorized") {
-		t.Fatalf("still refused after a grant: %v", got)
-	}
-}
-
-func TestAListingOfSourcesElsewhereSaysSo(t *testing.T) {
-	t.Parallel()
-	// The repository was renamed, and the listing reports its new name.
-	x := setup(t, day(20))
-	x.f.Put("demo:S1", "demo:github.com/me/renamed", day(1), items("a"), "#1")
-	x.w.Refresh(ctx, x.a, nil)
-	r := x.w.Survey(nil)
-	if len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "demo:github.com/me/renamed") {
-		t.Fatalf("%v", r.Problems)
-	}
-}
-
-func TestWhenASourceWasFirstSeenOutlastsItsChanges(t *testing.T) {
-	t.Parallel()
-	x := setup(t, day(10))
-	x.f.Put("demo:S1", home, day(9), items("a"), "#1")
-	x.w.Refresh(ctx, x.a, nil)
-	x.w.Survey(nil)
-	// Changed every few days: due when the deferral runs out, 30 days
-	// after it was first seen.
-	x.w.Store.UpdateCatalog(sourcecache.Key{Kind: "demo", Account: "me", Corpus: origin}, func(c *sourcecache.Catalog) error {
-		c.Observe(source.Observation{Source: "demo:S1", Scope: home, Locator: "#1", ChangedAt: day(38)})
-		return nil
-	})
-	x.w.Now = day(39)
-	r := x.w.Survey(nil)
-	if got := statuses(r); !slices.Equal(got, []string{"#1 deferred"}) || !r.Entries[0].DueAt.Equal(day(40)) {
-		t.Fatalf("%v %v", got, r.Entries)
-	}
-}
-
-func TestASurveyThatSeesLessForgetsNothing(t *testing.T) {
-	t.Parallel()
-	x := setup(t, day(10))
-	x.f.Put("demo:S1", home, day(9), items("a"), "#1")
-	x.w.Refresh(ctx, x.a, nil)
-	x.w.Survey(nil)
-	// The catalog is out of reach for a while, as when the account changed
-	// and the new one's listing failed.
-	var key sourcecache.Key
-	x.w.Store.UpdateCorpus(origin, func(c *sourcecache.Corpus) error { key = c.Catalogs["demo"]; delete(c.Catalogs, "demo"); return nil })
-	x.w.Now = day(11)
-	x.w.Survey(nil)
-	x.w.Store.UpdateCorpus(origin, func(c *sourcecache.Corpus) error { c.Catalogs["demo"] = key; return nil })
-	cc, _ := x.w.Store.Corpus(origin)
-	if !cc.FirstSeen["demo:S1"].Equal(day(10)) {
-		t.Fatalf("first seen %v", cc.FirstSeen)
-	}
-}
-
 func TestASurveySaysWhatItCouldNotSee(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
 	if r := x.w.Survey(nil); !slices.Equal(r.Problems, []string{"demo has never been listed"}) {
 		t.Fatalf("%v", r.Problems)
 	}
-	x.w.Refresh(ctx, x.a, nil)
+	x.refresh(t)
 	x.w.Now = day(12)
 	if r := x.w.Survey(nil); len(r.Problems) != 1 || !strings.Contains(r.Problems[0], "last listed completely on 2026-12-11") {
 		t.Fatalf("%v", r.Problems)
 	}
 	x.f.Unavailable = true
-	if p := x.w.Refresh(ctx, x.a, nil); len(p) == 0 {
+	if _, p := x.w.Refresh(ctx, x.a); len(p) == 0 {
 		t.Fatal("an adapter that cannot observe made the answer complete")
 	}
 	if r := x.w.Survey(nil); len(r.Problems) != 1 {
 		t.Fatalf("a failed attempt silenced the reminder: %v", r.Problems)
 	}
+	x.f.Unavailable = false
+	x.grant(home)
+	if r := x.w.Survey(nil); !slices.ContainsFunc(r.Problems, func(p string) bool { return strings.Contains(p, "imports.yaml changed") }) {
+		t.Fatalf("a changed policy went unsaid: %v", r.Problems)
+	}
 }
 
-func TestCodeIsSearchedOnlyForWholeReferences(t *testing.T) {
+func TestCurrentWorkIsSearchedForWholeReferences(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
-	x.w.Git = git{
-		"merge-base " + intake.Canonical + " HEAD": "b",
-		"log --format=%B b..HEAD":                  "Fix the colours, see #7",
-		"diff -U0 --no-color --no-ext-diff b":      "+++ b/a.css\n+  color: #333;\n+/* see corp/lib#8 */\n",
-	}.run
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "new.md"), []byte("Follows corp/lib#9, colour #444\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.css"), []byte("tracked\n"), 0o644)
+	x.g["log --format=%B c1..HEAD"] = "Fix the colours, see #7"
+	x.g["diff -U0 --no-color --no-ext-diff c1"] = "+++ b/a.css\n+  color: #333;\n+/* see corp/lib#8 */\n"
+	x.g["-c core.quotePath=false diff --name-only -z --no-renames c1"] = "a.css\x00"
+	x.w.Dirty = func() (string, []string, []string, error) { return dir, []string{"a.css", "new.md"}, nil, nil }
 	refs, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}})
 	if err != nil {
 		t.Fatal(err)
@@ -325,36 +385,48 @@ func TestCodeIsSearchedOnlyForWholeReferences(t *testing.T) {
 	for _, r := range refs {
 		got = append(got, r.Locator)
 	}
-	if want := []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8"}; !slices.Equal(got, want) {
+	if want := []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8", "demo:github.com/corp/lib#9"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+	x.w.Dirty = func() (string, []string, []string, error) { return dir, nil, []string{"vendor/"}, nil }
+	if _, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}}); err == nil {
+		t.Error("a working tree read in part made the answer complete")
 	}
 }
 
-func TestScanSearchesOnlyNewCommits(t *testing.T) {
+func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
-	x.w.Store.UpdateCorpus(origin, func(c *sourcecache.Corpus) error {
-		c.Descriptions["demo"] = source.Description{Patterns: x.f.Patterns}
-		return nil
-	})
-	g := git{"rev-parse --verify --quiet " + intake.Canonical: "c1", "log --format=%B c1": "#1"}
-	x.w.Git = g.run
-	if err := x.w.Scan(0); err != nil {
+	d := map[string]source.Description{"demo": {Patterns: x.f.Patterns[:1]}}
+	x.g["log --format=%B c1"] = "#1 and corp/lib#5"
+	if err := x.w.Scan(0, d); err != nil {
 		t.Fatal(err)
 	}
-	g["rev-parse --verify --quiet "+intake.Canonical] = "c3"
-	g["merge-base --is-ancestor c1 c3"] = ""
-	g["rev-list --count c1..c3"] = "5"
-	if err := x.w.Scan(2); !errors.Is(err, intake.ErrTooMuchHistory) {
+	x.g["rev-parse --verify --quiet "+intake.Canonical] = "c3"
+	x.g["merge-base --is-ancestor c1 c3"] = ""
+	x.g["rev-list --count c1..c3"] = "5"
+	if err := x.w.Scan(2, d); !errors.Is(err, intake.ErrTooMuchHistory) {
 		t.Fatalf("err %v", err)
 	}
-	g["log --format=%B c1..c3"] = "#2"
-	if err := x.w.Scan(10); err != nil {
+	x.g["log --format=%B c1..c3"] = "#2"
+	if err := x.w.Scan(10, d); err != nil {
 		t.Fatal(err)
 	}
-	cc, _ := x.w.Store.Corpus(origin)
-	if len(cc.Found) != 2 || cc.Scanned != "c3" {
-		t.Fatalf("%+v", cc)
+	sc, _ := x.w.Store.Scan(origin, "/repo/.git")
+	if len(sc.Found) != 2 || sc.Tip != "c3" {
+		t.Fatalf("%+v", sc)
+	}
+	// Another pattern, as an adapter added or updated: the whole branch is
+	// searched again, so corp/lib#5, in a commit already searched, is found.
+	d["demo"] = source.Description{Patterns: x.f.Patterns}
+	x.g["log --format=%B c3"] = "#1 and corp/lib#5\n#2"
+	x.g["rev-list --count c3"] = "3"
+	if err := x.w.Scan(10, d); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ = x.w.Store.Scan(origin, "/repo/.git")
+	if _, ok := sc.Found["demo:github.com/corp/lib#5"]; !ok {
+		t.Fatalf("%+v", sc.Found)
 	}
 }
 

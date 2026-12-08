@@ -22,7 +22,7 @@ func TestHooksTellOfSourcesWithoutRunningAnAdapter(t *testing.T) {
 	git(t, root, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
 	write(t, root, filepath.Join(corpus.DirName, corpus.ConfigFile), "schemaVersion: 1\nsources:\n  demo: {}\n")
 	write(t, root, "src/ast/Node.java", "class Y {}\n")
-	git(t, root, "commit", "-qam", "Fixes #3")
+	git(t, root, "commit", "-qam", "Fixes #3, after corp/secret#4")
 
 	bin := t.TempDir()
 	mark := filepath.Join(bin, "ran")
@@ -40,7 +40,8 @@ func TestHooksTellOfSourcesWithoutRunningAnAdapter(t *testing.T) {
 	}
 	store.UpdateCorpus("example.com/me/hooked", func(c *sourcecache.Corpus) error {
 		c.Descriptions["demo"] = source.Description{Patterns: []source.Pattern{
-			{Regexp: `(?:^|[^\w/])#([0-9]+)`, Locator: "demo:${origin}#$1", Scope: "demo:${origin}"}}}
+			{Regexp: `(?:^|[^\w/])#([0-9]+)`, Locator: "demo:${origin}#$1", Scope: "demo:${origin}"},
+			{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}}
 		return nil
 	})
 
@@ -48,7 +49,7 @@ func TestHooksTellOfSourcesWithoutRunningAnAdapter(t *testing.T) {
 	inv := render.NewInvocation(root, root, false)
 	n := newNotice()
 	appendSources(n, c, inv)
-	for _, want := range []string{"1 unresolved", "demo has never been listed", "sources pending"} {
+	for _, want := range []string{"1 unresolved", "1 not authorized", "demo has never been listed", "sources pending"} {
 		if !strings.Contains(n.String(), want) {
 			t.Errorf("no %q at the start of a session:\n%s", want, n)
 		}
@@ -56,8 +57,11 @@ func TestHooksTellOfSourcesWithoutRunningAnAdapter(t *testing.T) {
 	var ctx session.Context
 	n = newNotice()
 	appendCurrentSources(n, &ctx, c, inv)
-	if !strings.Contains(n.String(), "demo:example.com/me/hooked#3: unresolved") {
-		t.Errorf("the end of a turn:\n%s", n)
+	for _, want := range []string{"need examining", "demo:example.com/me/hooked#3: unresolved",
+		"may not import", "demo:example.com/corp/secret#4: not authorized", "Do not read them"} {
+		if !strings.Contains(n.String(), want) {
+			t.Errorf("no %q at the end of a turn:\n%s", want, n)
+		}
 	}
 	n = newNotice()
 	if appendCurrentSources(n, &ctx, c, inv); n.String() != "" {

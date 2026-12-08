@@ -12,8 +12,8 @@ import (
 // page is the size of every list asked for.
 const page = 100
 
-// readAttempts bounds how often a source that changed while it was read is
-// read again.
+// readAttempts bounds how often a source whose fingerprint moved while it
+// was read is read again.
 const readAttempts = 3
 
 type author struct {
@@ -71,34 +71,44 @@ var nested = map[string][][2]string{
 	"Discussion":  {{"comments", "replies"}},
 }
 
-// head is what a source holds apart from its lists. Its fields are
-// spelled out: meta and post both have id and url, which embedding both
-// would leave ambiguous, and encoding/json would drop.
+// head is what a source holds apart from its lists, with how many posts
+// each of its lists holds. Its fields are spelled out where meta and post
+// share a name, which embedding both would leave ambiguous.
 type head struct {
-	Typename     string     `json:"__typename"`
-	ID           string     `json:"id"`
-	URL          string     `json:"url"`
-	UpdatedAt    time.Time  `json:"updatedAt"`
-	Title        string     `json:"title"`
-	Body         string     `json:"body"`
-	Author       *author    `json:"author"`
-	CreatedAt    time.Time  `json:"createdAt"`
-	LastEditedAt *time.Time `json:"lastEditedAt"`
-	Repository   struct {
-		NameWithOwner string `json:"nameWithOwner"`
-	} `json:"repository"`
-}
-
-func (h head) meta() meta {
-	m := meta{Typename: h.Typename, ID: h.ID, URL: h.URL, UpdatedAt: h.UpdatedAt}
-	m.Repository.NameWithOwner = h.Repository.NameWithOwner
-	return m
+	meta
+	Title     string  `json:"title"`
+	Body      string  `json:"body"`
+	Author    *author `json:"author"`
+	NComments *struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"nComments"`
+	NReviews *struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"nReviews"`
 }
 
 func (h head) post() post {
 	return post{ID: h.ID, URL: h.URL, Body: h.Body, Author: h.Author, CreatedAt: h.CreatedAt, LastEditedAt: h.LastEditedAt}
 }
 
+// fingerprint is what a read compares before and after: the change hint
+// and how many posts each list holds. GitHub reads no source at one
+// moment, so a read is kept only when nothing it can see moved while it
+// read.
+func (h head) fingerprint() string {
+	f := h.hint().UTC().Format(time.RFC3339Nano)
+	if h.NComments != nil {
+		f += fmt.Sprintf(" comments:%d", h.NComments.TotalCount)
+	}
+	if h.NReviews != nil {
+		f += fmt.Sprintf(" reviews:%d", h.NReviews.TotalCount)
+	}
+	return f
+}
+
+// Read reads a source whole: its title, body and every list, checking
+// that each list gave as many posts as GitHub counts, and keeps the read
+// only when its fingerprint is the same before and after.
 func (a *Adapter) Read(ctx context.Context, src string) (source.Snapshot, error) {
 	host, node, err := parseID(src)
 	if err != nil {
@@ -109,13 +119,11 @@ func (a *Adapter) Read(ctx context.Context, src string) (source.Snapshot, error)
 		if err != nil {
 			return source.Snapshot{}, err
 		}
-		items := []source.Item{
-			{ID: "title", Text: before.Title, ChangedAt: before.CreatedAt},
-			before.post().item("body"),
-		}
+		title := source.Item{ID: "title", Text: before.Title, ChangedAt: before.CreatedAt}
 		if before.LastEditedAt != nil {
-			items[0].ChangedAt = *before.LastEditedAt
+			title.ChangedAt = *before.LastEditedAt
 		}
+		items := []source.Item{title, before.post().item("body")}
 		for _, l := range nested[before.Typename] {
 			posts, err := a.all(ctx, host, node, before.Typename, l[0], l[1])
 			if err != nil {
@@ -127,10 +135,10 @@ func (a *Adapter) Read(ctx context.Context, src string) (source.Snapshot, error)
 		if err != nil {
 			return source.Snapshot{}, err
 		}
-		if !after.UpdatedAt.Equal(before.UpdatedAt) {
+		if after.fingerprint() != before.fingerprint() {
 			continue
 		}
-		s := source.Snapshot{Observation: a.observation(host, after.meta()), Items: items}
+		s := source.Snapshot{Observation: a.observation(host, after.meta), Items: items}
 		origin := host + "/" + strings.ToLower(after.Repository.NameWithOwner)
 		for _, it := range items {
 			for _, r := range source.Find(it.Text, origin, map[string]source.Description{Kind: {Patterns: Patterns}}) {
@@ -155,8 +163,14 @@ func (a *Adapter) head(ctx context.Context, host, node string) (head, error) {
 	var v struct {
 		Node *head `json:"node"`
 	}
-	fields := metaFields + ` title body author{login} createdAt lastEditedAt`
-	q := `query($id:ID!){node(id:$id){... on Issue{` + fields + `} ... on PullRequest{` + fields + `} ... on Discussion{` + fields + `}}}`
+	fields := func(typ string) string {
+		f := metaOf(typ) + ` title body author{login} nComments:comments{totalCount}`
+		if typ == "PullRequest" {
+			f += ` nReviews:reviews{totalCount}`
+		}
+		return f
+	}
+	q := `query($id:ID!){node(id:$id){` + onEach(fields) + `}}`
 	if err := a.query(ctx, host, q, map[string]any{"id": node}, &v); err != nil {
 		return head{}, err
 	}
@@ -167,7 +181,8 @@ func (a *Adapter) head(ctx context.Context, host, node string) (head, error) {
 }
 
 // all reads every post of the list field of the node of type typ, and of
-// the list inner of each of them, page by page.
+// the list inner of each of them, page by page, and fails when a list
+// gave another number of posts than GitHub counts in it.
 func (a *Adapter) all(ctx context.Context, host, node, typ, field, inner string) ([]source.Item, error) {
 	innerQ := ""
 	if inner != "" {
@@ -176,16 +191,14 @@ func (a *Adapter) all(ctx context.Context, host, node, typ, field, inner string)
 	}
 	q := `query($id:ID!,$after:String){node(id:$id){... on ` + typ + `{` + listOf(field, innerQ) + `}}}`
 	var out []source.Item
-	after := ""
+	var after any
+	var pager source.Pager
+	got := 0
 	for {
 		var v struct {
 			Node map[string]*list `json:"node"`
 		}
-		vars := map[string]any{"id": node, "after": nil}
-		if after != "" {
-			vars["after"] = after
-		}
-		if err := a.query(ctx, host, q, vars, &v); err != nil {
+		if err := a.query(ctx, host, q, map[string]any{"id": node, "after": after}, &v); err != nil {
 			return nil, err
 		}
 		l := v.Node[field]
@@ -193,6 +206,7 @@ func (a *Adapter) all(ctx context.Context, host, node, typ, field, inner string)
 			return nil, fmt.Errorf("github:%s:%s has no %s", host, node, field)
 		}
 		for _, n := range l.Nodes {
+			got++
 			out = append(out, n.post.item(field+":"+n.ID))
 			child := n.Comments
 			if inner == "replies" {
@@ -201,7 +215,9 @@ func (a *Adapter) all(ctx context.Context, host, node, typ, field, inner string)
 			if inner == "" || child == nil {
 				continue
 			}
+			children := 0
 			for _, c := range child.Nodes {
+				children++
 				out = append(out, c.post.item(inner+":"+c.ID))
 			}
 			if child.PageInfo.HasNextPage {
@@ -209,10 +225,21 @@ func (a *Adapter) all(ctx context.Context, host, node, typ, field, inner string)
 				if err != nil {
 					return nil, err
 				}
+				children += len(rest)
 				out = append(out, rest...)
 			}
+			if children != child.TotalCount {
+				return nil, fmt.Errorf("%s:%s of github:%s:%s gave %d of %d %s while it was read", field, n.ID, host, node, children, child.TotalCount, inner)
+			}
 		}
-		if !l.PageInfo.HasNextPage {
+		more, err := pager.More(l.PageInfo.HasNextPage, l.PageInfo.EndCursor)
+		if err != nil {
+			return nil, err
+		}
+		if !more {
+			if got != l.TotalCount {
+				return nil, fmt.Errorf("github:%s:%s gave %d of %d %s while it was read", host, node, got, l.TotalCount, field)
+			}
 			return out, nil
 		}
 		after = l.PageInfo.EndCursor
@@ -228,6 +255,8 @@ var owners = map[string]string{"comments": "PullRequestReview", "replies": "Disc
 func (a *Adapter) rest(ctx context.Context, host, parent, field, after string) ([]source.Item, error) {
 	q := `query($id:ID!,$after:String){node(id:$id){... on ` + owners[field] + `{` + listOf(field, "") + `}}}`
 	var out []source.Item
+	var pager source.Pager
+	pager.More(true, after)
 	for {
 		var v struct {
 			Node map[string]*list `json:"node"`
@@ -242,8 +271,9 @@ func (a *Adapter) rest(ctx context.Context, host, parent, field, after string) (
 		for _, n := range l.Nodes {
 			out = append(out, n.post.item(field+":"+n.ID))
 		}
-		if !l.PageInfo.HasNextPage {
-			return out, nil
+		more, err := pager.More(l.PageInfo.HasNextPage, l.PageInfo.EndCursor)
+		if err != nil || !more {
+			return out, err
 		}
 		after = l.PageInfo.EndCursor
 	}
