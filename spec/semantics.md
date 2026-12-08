@@ -81,7 +81,7 @@ A decision answers at most one question. A decision without a question is allowe
 
 What is built on a decision grows after it is made, while the decision stays what it was. So a decision costlier to undo than when it was made is not superseded: an annotation with `force` raises it (see Annotations), and the decision keeps its ID, its relations, its annotations and the verdicts on its claims. The force a decision binds with is derived, like its lifecycle: the strongest of the force it was recorded with and the forces its annotations raise it to. It does not depend on the order of the annotations, so raises recorded on parallel branches add up. Everything this document says a force asks of later work, what the hooks require, the order they tell in, and a successor's default, is of the force as derived; the record keeps the force it was written with. Only a new decision binds less: an annotation never lowers a force.
 
-A decision that supersedes others defaults to the strongest force among them, raises included, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's recorded force never depends on what happens to its predecessors later; a raise of a predecessor recorded where the successor was not written, as on another branch, is reported (`raise-lost`) rather than carried over. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
+A decision that supersedes others defaults to the strongest force among them, raises included, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's recorded force never depends on what happens to its predecessors later; a raise of a predecessor recorded later, as on another branch, stays with the predecessor like any annotation. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
 
 ### Scope
 
@@ -164,7 +164,6 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 | `conflict` | error | Two current decisions `conflicts_with` each other. |
 | `requirement-lapsed` | warning | A current decision `requires` one that is no longer current. |
 | `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current. |
-| `raise-lost` | warning | A current decision binds less than a decision it replaces, directly or through others, whose force annotations raised. |
 | `claim-refuted` | warning | A claim has been refuted. |
 | `claim-conflict` | warning | A claim has both confirming and refuting verdicts. |
 

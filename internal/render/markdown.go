@@ -397,14 +397,9 @@ func decisionEntry(typ string, d *decision.Decision, force decision.Force, lifec
 	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, force, lifecycle, plain.OneLine(d.Statement))}
 }
 
-// forceLine says the force a decision binds with and what it asks, and,
-// when annotations raised it, from what and by which.
-func forceLine(d *decision.Decision, st corpus.Status) string {
-	raised := ""
-	if len(st.RaisedBy) > 0 {
-		raised = fmt.Sprintf(", raised from %s by %s", d.RecordedForce, strings.Join(st.RaisedBy, ", "))
-	}
-	return fmt.Sprintf("Force: %s%s. %s", st.Force, raised, st.Force.Meaning())
+// forceLine says the force a decision binds with and what it asks.
+func forceLine(st corpus.Status) string {
+	return fmt.Sprintf("Force: %s. %s", st.Force, st.Force.Meaning())
 }
 
 // statusEntries are how the decision stands: force, scope, lifecycle,
@@ -418,7 +413,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 	}
 	// The force and the lifecycle are what an edit requires.
 	es := []entry{
-		{head: forceLine(d, e.Status) + "\n", core: true},
+		{head: forceLine(e.Status) + "\n", core: true},
 		{head: "Status: " + string(e.Status.Lifecycle) + "\n", core: true},
 	}
 	ls := []string{"Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By}
@@ -528,6 +523,9 @@ func annotationTarget(a *decision.Annotation) string {
 	}
 	if a.Status != "" {
 		t += ", marking it " + a.Status
+	}
+	if a.Force != "" {
+		t += ", raising its force to " + string(a.Force)
 	}
 	return t
 }

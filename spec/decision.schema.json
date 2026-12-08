@@ -414,27 +414,5 @@
       "pattern": "\\S",
       "description": "Text that is not blank."
     }
-  },
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "force": {
-            "enum": [
-              "required",
-              "preferred"
-            ]
-          }
-        },
-        "required": [
-          "force"
-        ]
-      },
-      "then": {
-        "required": [
-          "question"
-        ]
-      }
-    }
-  ]
+  }
 }

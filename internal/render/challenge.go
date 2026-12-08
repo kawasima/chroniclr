@@ -13,7 +13,7 @@ func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int
 	ch = readable(ch)
 	d := ch.Decision
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s Status: %s.\n", forceLine(d, ch.Status), ch.Status.Lifecycle)
+	fmt.Fprintf(&b, "%s Status: %s.\n", forceLine(ch.Status), ch.Status.Lifecycle)
 	diagnostics(&b, ch.Diagnostics)
 	incompleteNote(&b, len(ch.Unreadable), "this list", inv)
 	b.WriteString("\nThis lists everything the decision rests on and what was set aside, with what to weigh in each. It does not argue for or against the decision.\n")

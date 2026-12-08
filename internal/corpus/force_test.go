@@ -15,9 +15,8 @@ import (
 func TestTheRecordedForceIsReadOnlyWhereItIsMeant(t *testing.T) {
 	allowed := map[string]int{
 		"internal/decision/decision.go": 1, // the field
-		"internal/corpus/projection.go": 2, // Force and RaisedBy derive from it
+		"internal/corpus/projection.go": 1, // Force derives from it
 		"internal/cli/lifecycle.go":     2, // a successor's own force, against its predecessors' derived ones
-		"internal/render/markdown.go":   1, // "raised from" in the force line
 		"tests/bench/main.go":           1, // builds records
 	}
 	root := filepath.Join("..", "..")

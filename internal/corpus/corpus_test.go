@@ -116,12 +116,8 @@ func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
 	root := newRoot(t)
 	noReason := sampleDecision("D-0000000000A1", "src/**")
 	noReason.ReconsiderWhen = nil
-	binding := sampleDecision("D-0000000000B2", "src/**")
-	binding.RecordedForce = decision.ForceRequired // without a question
-	for _, d := range []*decision.Decision{noReason, binding} {
-		if _, err := Create(root, d.ID, d); err == nil {
-			t.Errorf("%s written", d.ID)
-		}
+	if _, err := Create(root, noReason.ID, noReason); err == nil {
+		t.Errorf("%s written", noReason.ID)
 	}
 	if c := Load(root); len(c.Decisions)+len(c.Diagnostics) != 0 {
 		t.Fatalf("files were left: %v %v", c.Decisions, c.Diagnostics)

@@ -284,11 +284,10 @@ func TestARaiseKeepsTheDecision(t *testing.T) {
 	for name, c := range map[string]struct {
 		raises []decision.Force
 		want   decision.Force
-		by     int
 	}{
-		"none":                 {nil, decision.ForcePrecedent, 0},
-		"to preferred":         {[]decision.Force{decision.ForcePreferred}, decision.ForcePreferred, 1},
-		"strongest, any order": {[]decision.Force{decision.ForceRequired, decision.ForcePreferred}, decision.ForceRequired, 2},
+		"none":                 {nil, decision.ForcePrecedent},
+		"to preferred":         {[]decision.Force{decision.ForcePreferred}, decision.ForcePreferred},
+		"strongest, any order": {[]decision.Force{decision.ForceRequired, decision.ForcePreferred}, decision.ForceRequired},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -305,8 +304,8 @@ func TestARaiseKeepsTheDecision(t *testing.T) {
 				mustCreate(t, root, raise(fmt.Sprintf("A-00000000000%d", i), id, f))
 			}
 			co := Load(root)
-			if st := co.Status(id); st.Force != c.want || len(st.RaisedBy) != c.by || st.Lifecycle != Current {
-				t.Errorf("status %+v, want force %s raised by %d", st, c.want, c.by)
+			if st := co.Status(id); st.Force != c.want || st.Lifecycle != Current {
+				t.Errorf("status %+v, want force %s", st, c.want)
 			}
 			if co.Decisions[id].RecordedForce != decision.ForcePrecedent {
 				t.Error("the record's own force changed")
@@ -318,52 +317,24 @@ func TestARaiseKeepsTheDecision(t *testing.T) {
 	}
 }
 
-// A decision binding by a raise names its question like any binding one.
-func TestARaisedDecisionNamesItsQuestion(t *testing.T) {
+// A binding decision names its question, whether it was recorded binding
+// or raised; the rule is one, on the force it binds with.
+func TestABindingDecisionNamesItsQuestion(t *testing.T) {
 	t.Parallel()
-	root := newRoot(t)
-	mustCreate(t, root, sampleDecision("D-0000000000A1", "src/**"))
-	mustCreate(t, root, raise("A-0000000000R1", "D-0000000000A1", decision.ForcePreferred))
-	if got := codes(Load(root).DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"binding-without-question"}) {
-		t.Errorf("got %v", got)
-	}
-}
-
-// A successor written without a raise of what it replaces, as on another
-// branch, binds less than that raise; that is told, not carried over.
-func TestALostRaiseIsReported(t *testing.T) {
-	t.Parallel()
-	succ := func(id string, f decision.Force, old string) *decision.Decision {
-		d := sampleDecision(id, "src/**")
-		d.Question, d.RecordedForce, d.Supersedes = "Q-0000000000Q1", f, []string{old}
-		return d
-	}
-	for name, c := range map[string]struct {
-		records []Record
-		lost    bool
-	}{
-		"weaker successor":         {[]Record{succ("D-0000000000S1", decision.ForcePrecedent, "D-0000000000A1")}, true},
-		"through a middle one":     {[]Record{succ("D-0000000000S1", decision.ForcePrecedent, "D-0000000000A1"), succ("D-0000000000S2", decision.ForcePrecedent, "D-0000000000S1")}, true},
-		"successor as strong":      {[]Record{succ("D-0000000000S1", decision.ForcePreferred, "D-0000000000A1")}, false},
-		"successor raised as well": {[]Record{succ("D-0000000000S1", decision.ForcePrecedent, "D-0000000000A1"), raise("A-0000000000R2", "D-0000000000S1", decision.ForcePreferred)}, false},
+	recorded := sampleDecision("D-0000000000A1", "src/**")
+	recorded.RecordedForce = decision.ForcePreferred
+	for name, records := range map[string][]Record{
+		"recorded": {recorded},
+		"raised":   {sampleDecision("D-0000000000A1", "src/**"), raise("A-0000000000R1", "D-0000000000A1", decision.ForcePreferred)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := newRoot(t)
-			mustCreate(t, root, question("Q-0000000000Q1"))
-			a := sampleDecision("D-0000000000A1", "src/**")
-			a.Question = "Q-0000000000Q1"
-			mustCreate(t, root, a)
-			mustCreate(t, root, raise("A-0000000000R1", "D-0000000000A1", decision.ForcePreferred))
-			var last string
-			for _, r := range c.records {
+			for _, r := range records {
 				mustCreate(t, root, r)
-				if d, ok := r.(*decision.Decision); ok {
-					last = d.ID
-				}
 			}
-			if got := slices.Contains(codes(Load(root).DiagnosticsOf(last)), "raise-lost"); got != c.lost {
-				t.Errorf("raise-lost reported: %v, want %v", got, c.lost)
+			if got := codes(Load(root).DiagnosticsOf("D-0000000000A1")); !slices.Equal(got, []string{"binding-without-question"}) {
+				t.Errorf("got %v", got)
 			}
 		})
 	}

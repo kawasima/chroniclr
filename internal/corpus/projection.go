@@ -85,11 +85,9 @@ func key(parts ...string) string { return strings.Join(parts, " ") }
 type Status struct {
 	Lifecycle string `json:"lifecycle"`
 	// Force is the force the decision binds with, raises included (Force).
-	Force decision.Force `json:"force"`
-	// RaisedBy names the annotations that raise it above its recorded force.
-	RaisedBy     []string `json:"raisedBy,omitempty"`
-	SupersededBy []string `json:"supersededBy,omitempty"`
-	WithdrawnBy  []string `json:"withdrawnBy,omitempty"`
+	Force        decision.Force `json:"force"`
+	SupersededBy []string       `json:"supersededBy,omitempty"`
+	WithdrawnBy  []string       `json:"withdrawnBy,omitempty"`
 }
 
 // ClaimAssessment is a later verdict on a claim, from an annotation.
@@ -103,7 +101,6 @@ type ClaimAssessment struct {
 func (c *Corpus) project() {
 	c.withdrawnBy = map[string][]string{}
 	c.annotationsOf = map[string][]string{}
-	c.raisedBy = map[string][]string{}
 	c.assessed = map[[2]string][]ClaimAssessment{}
 	c.supersededBy = map[string][]string{}
 	c.lifecycle = map[string]string{}
@@ -117,9 +114,6 @@ func (c *Corpus) project() {
 	for _, id := range sortedIDs(c.Annotations) {
 		a := c.Annotations[id]
 		c.annotationsOf[a.Target.Decision] = append(c.annotationsOf[a.Target.Decision], id)
-		if a.Force != "" {
-			c.raisedBy[a.Target.Decision] = append(c.raisedBy[a.Target.Decision], id)
-		}
 		if a.Target.Claim != "" && a.Status != "" {
 			k := [2]string{a.Target.Decision, a.Target.Claim}
 			c.assessed[k] = append(c.assessed[k], ClaimAssessment{Annotation: id, Status: a.Status})
@@ -289,30 +283,6 @@ func (c *Corpus) checkCurrent() {
 			c.report(SeverityError, "binding-without-question", c.RecordPath(id), []string{id}, []string{key("binding-without-question", id)},
 				"%s is %s but answers no question; a binding decision names the question it answers", id, c.Force(id))
 		}
-		c.checkRaisesKept(id)
-	}
-}
-
-// checkRaisesKept reports a current decision weaker than a decision it
-// replaces, directly or through others, whose force an annotation raised.
-// A successor takes its predecessors' force when it is written; a raise
-// recorded on another branch, or after the successor was written, would
-// otherwise be lost without a word.
-func (c *Corpus) checkRaisesKept(id string) {
-	seen := map[string]bool{}
-	stack := slices.Clone(c.Decisions[id].Supersedes)
-	for len(stack) > 0 {
-		old := stack[len(stack)-1]
-		stack = stack[:len(stack)-1]
-		if seen[old] || c.Decisions[old] == nil {
-			continue
-		}
-		seen[old] = true
-		if len(c.RaisedBy(old)) > 0 && c.Force(old).Stronger(c.Force(id)) {
-			c.report(SeverityWarning, "raise-lost", c.RecordPath(id), []string{id, old}, []string{key("raise-lost", id, old)},
-				"%s is %s, weaker than %s, which it replaces and which annotations raised to %s; raise %s with an annotation if what was built on %s still stands", id, c.Force(id), old, c.Force(old), id, old)
-		}
-		stack = append(stack, c.Decisions[old].Supersedes...)
 	}
 }
 
@@ -526,11 +496,7 @@ func (c *Corpus) checkClaims() {
 
 // Status returns the derived lifecycle of decision id.
 func (c *Corpus) Status(id string) Status {
-	var raised []string
-	for _, a := range c.RaisedBy(id) {
-		raised = append(raised, a.ID)
-	}
-	return Status{Lifecycle: c.lifecycle[id], Force: c.Force(id), RaisedBy: raised, SupersededBy: c.supersededBy[id], WithdrawnBy: c.withdrawnBy[id]}
+	return Status{Lifecycle: c.lifecycle[id], Force: c.Force(id), SupersededBy: c.supersededBy[id], WithdrawnBy: c.withdrawnBy[id]}
 }
 
 // DiagnosticsOf returns the diagnostics that concern record id.
@@ -636,26 +602,12 @@ func (c *Corpus) Force(id string) decision.Force {
 		return ""
 	}
 	f := d.RecordedForce
-	for _, aid := range c.raisedBy[id] {
+	for _, aid := range c.annotationsOf[id] {
 		if g := c.Annotations[aid].Force; g.Stronger(f) {
 			f = g
 		}
 	}
 	return f
-}
-
-// RaisedBy returns the annotations that raise a decision's force above the
-// force it was recorded with, in ID order.
-func (c *Corpus) RaisedBy(id string) []*decision.Annotation {
-	var out []*decision.Annotation
-	if d := c.Decisions[id]; d != nil {
-		for _, aid := range c.raisedBy[id] {
-			if a := c.Annotations[aid]; a.Force.Stronger(d.RecordedForce) {
-				out = append(out, a)
-			}
-		}
-	}
-	return out
 }
 
 // WithdrawalsOf returns the withdrawals of a decision, in ID order.

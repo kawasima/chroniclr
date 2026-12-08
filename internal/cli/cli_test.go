@@ -886,7 +886,7 @@ func TestARaiseIsWhatSupersedeKeeps(t *testing.T) {
 	if r := raise(d); r.code != 0 {
 		t.Fatal(r.stderr)
 	}
-	if out := run(t, dir, "", nil, "explain", d).stdout; !strings.Contains(out, "Force: preferred, raised from precedent by A-") {
+	if out := run(t, dir, "", nil, "explain", d).stdout; !strings.Contains(out, "Force: preferred.") || !strings.Contains(out, "on the decision, raising its force to preferred") {
 		t.Fatalf("explain does not say the force was raised:\n%s", out)
 	}
 	ev, _ := json.Marshal(map[string]any{"session_id": sessionID(t, "raise"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",

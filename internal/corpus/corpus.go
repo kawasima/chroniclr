@@ -53,8 +53,6 @@ type Corpus struct {
 	supersededBy  map[string][]string
 	withdrawnBy   map[string][]string
 	annotationsOf map[string][]string
-	// raisedBy lists, per decision, the annotations that set a force.
-	raisedBy map[string][]string
 	// assessed holds the verdicts on each claim, by decision and claim.
 	assessed map[[2]string][]ClaimAssessment
 	// answersOf and reframingsOf index decisions and reframings by
