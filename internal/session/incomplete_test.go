@@ -1,15 +1,14 @@
 package session
 
 import (
+	"github.com/kawasima/chroniclr/internal/testenv"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
-	"unicode"
 )
 
 // gitTree makes a repository at a new directory, with its links resolved
@@ -30,7 +29,8 @@ func gitTree(t *testing.T, files ...string) string {
 }
 
 // TestMain keeps the state of every session apart from the user's, in one
-// directory the tests share: each test is a session of its own (sid).
+// directory the tests share: each test is a session of its own
+// (testenv.SessionID).
 // A test that looks at the directory itself makes one of its own
 // (stateDir), and does not run in parallel.
 func TestMain(m *testing.M) {
@@ -39,19 +39,11 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("CHRONICLR_STATE_DIR", dir)
+	done := testenv.Git()
 	code := m.Run()
+	done()
 	os.RemoveAll(dir)
 	os.Exit(code)
-}
-
-// sid is the session of the test running.
-func sid(t *testing.T) string {
-	return strings.Map(func(r rune) rune {
-		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			return r
-		}
-		return '-'
-	}, t.Name())
 }
 
 // hook runs fn on the work as a hook does, in a process of its own: the
@@ -59,7 +51,7 @@ func sid(t *testing.T) string {
 func hook(t *testing.T, fn func(w *Work)) *Work {
 	t.Helper()
 	var got *Work
-	if err := Update(sid(t), true, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
+	if err := Update(testenv.SessionID(t, ""), true, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got

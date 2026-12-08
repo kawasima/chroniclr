@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,10 +15,13 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/corpustest"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/digest"
+	"github.com/kawasima/chroniclr/internal/gitcmd"
 	"github.com/kawasima/chroniclr/internal/intake"
 	"github.com/kawasima/chroniclr/internal/source"
 	"github.com/kawasima/chroniclr/internal/source/sourcetest"
 	"github.com/kawasima/chroniclr/internal/sourcecache"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 const (
@@ -35,6 +39,9 @@ var (
 func items(text string) []source.Item {
 	return []source.Item{{ID: "body", Text: text, ChangedAt: day(0)}}
 }
+
+// msgs is how intake asks for the messages of commits.
+const msgs = "rev-list --no-commit-header --encoding=UTF-8 --format=%B "
 
 // git answers the commands intake runs with fixed output.
 type git map[string]string
@@ -74,12 +81,12 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 		{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"},
 		{Regexp: `demo:(?i:${host})/([\w.-]+/[\w.-]+)#([0-9]+)\b`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}
 	g := git{
-		"rev-parse --path-format=absolute --git-common-dir":            "/repo/.git",
-		"rev-parse --verify --quiet " + intake.Canonical:               "c1",
-		"log --format=%B c1":                                           "",
-		"merge-base " + intake.Canonical + " HEAD":                     "c1",
-		"log --format=%B c1..HEAD":                                     "",
-		"-c core.quotePath=false diff -U0 --no-color --no-ext-diff c1": "",
+		"rev-parse --path-format=absolute --git-common-dir": "/repo/.git",
+		"rev-parse --verify --quiet " + intake.Canonical:    "c1",
+		msgs + "c1": "",
+		"merge-base " + intake.Canonical + " HEAD": "c1",
+		msgs + "c1..HEAD":                          "",
+		"diff-index -p -U0 -M c1":                  "",
 	}
 	w := &intake.Work{
 		Corpus:   corpus.Load(root),
@@ -143,7 +150,7 @@ func TestASourceIsDeferredWhileUnderDiscussion(t *testing.T) {
 		t.Errorf("due at %s", r.Entries[1].DueAt)
 	}
 	// Current work referring to it makes it due at once.
-	x.g["log --format=%B c1..HEAD"] = "Fix #2"
+	x.g[msgs+"c1..HEAD"] = "Fix #2"
 	cur := x.refresh(t)
 	if got := statuses(x.w.Survey(cur)); !slices.Contains(got, "#2 pending") {
 		t.Errorf("current work: %v", got)
@@ -468,7 +475,7 @@ func TestASourceReferredToByItsIDIsFollowed(t *testing.T) {
 func TestAResolutionThatFailedSinceIsNotFollowed(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(20))
-	x.g["log --format=%B c1"] = "see corp/lib#5"
+	x.g[msgs+"c1"] = "see corp/lib#5"
 	x.f.Put("demo:S5", lib, day(1), items("theirs"), "demo:github.com/corp/lib#5")
 	x.f.Unlisted["demo:S5"] = true
 	x.refresh(t)
@@ -532,7 +539,7 @@ func TestAnEarlierSurveyDoesNotEndANeedFoundSince(t *testing.T) {
 func TestAReferenceOutsideTheGrantsIsNotAskedAboutNorFollowed(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(1))
-	x.g["log --format=%B c1"] = "after corp/secret#4"
+	x.g[msgs+"c1"] = "after corp/secret#4"
 	x.grant(home, lib, foreign)
 	// What corp/secret#4 names was moved to the origin, outside any listing.
 	x.f.Put("demo:S4", home, day(0), items("moved"), "demo:github.com/corp/secret#4")
@@ -564,12 +571,12 @@ func TestASourceOfAKindGrantedNothingIsNotAuthorized(t *testing.T) {
 func TestARewrittenBranchDropsWhatOnlyItsOldCommitsNamed(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(1))
-	x.g["log --format=%B c1"] = "Fixes #3"
+	x.g[msgs+"c1"] = "Fixes #3"
 	if got := statuses(x.w.Survey(x.refresh(t))); !slices.Equal(got, []string{"demo:github.com/me/app#3 unresolved"}) {
 		t.Fatalf("%v", got)
 	}
 	x.g["rev-parse --verify --quiet "+intake.Canonical] = "c2"
-	x.g["log --format=%B c2"] = "Rewritten"
+	x.g[msgs+"c2"] = "Rewritten"
 	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
 		t.Fatalf("%v", got)
 	}
@@ -701,20 +708,15 @@ func TestCurrentWorkIsSearchedForWholeReferences(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
 	dir := t.TempDir()
-	// Files git diff knows hold text already on the canonical branch: only
-	// the lines it adds count. Every other dirty file is untracked and
-	// counts whole.
-	tracked := []string{"a.css", "moved.md", "my doc.md", "odd\tname.md"}
-	for i, f := range tracked {
-		os.WriteFile(filepath.Join(dir, f), []byte(fmt.Sprintf("old text names corp/lib#9%d\n", i)), 0o644)
-	}
+	// Files Git tracks hold text already on the canonical branch: only the
+	// lines the diff adds count, one that starts with ++ among them, and
+	// not the names in its headers. A file Git does not track counts whole.
 	os.WriteFile(filepath.Join(dir, "new.md"), []byte("Follows corp/lib#9, colour #444\n"), 0o644)
-	x.g["log --format=%B c1..HEAD"] = "Fix the colours, see #7"
-	x.g["-c core.quotePath=false diff -U0 --no-color --no-ext-diff c1"] = "diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1,2 @@\n+  color: #333;\n+/* see corp/lib#8 */\n" +
+	x.g[msgs+"c1..HEAD"] = "Fix the colours, see #7"
+	x.g["diff-index -p -U0 -M c1"] = "diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1,3 @@\n+  color: #333;\n+/* see corp/lib#8 */\n+++i; // corp/lib#6\n" +
 		"diff --git a/old.md b/moved.md\nsimilarity index 100%\nrename from old.md\nrename to moved.md\n" +
-		"diff --git a/my doc.md b/my doc.md\nold mode 100644\nnew mode 100755\n" +
-		"diff --git \"a/odd\\tname.md\" \"b/odd\\tname.md\"\nBinary files differ\n"
-	x.w.Dirty = func() (string, []string, []string, error) { return dir, append(tracked, "new.md"), nil, nil }
+		"diff --git a/docs/corp/lib#1.md b/docs/corp/lib#1.md\n--- a/docs/corp/lib#1.md\n+++ b/docs/corp/lib#1.md\n@@ -0,0 +1 @@\n+plain\n"
+	x.w.Dirty = func() (string, []string, []string, error) { return dir, []string{"new.md"}, nil, nil }
 	refs, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}})
 	if err != nil {
 		t.Fatal(err)
@@ -723,7 +725,7 @@ func TestCurrentWorkIsSearchedForWholeReferences(t *testing.T) {
 	for _, r := range refs {
 		got = append(got, r.Locator)
 	}
-	if want := []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8", "demo:github.com/corp/lib#9"}; !slices.Equal(got, want) {
+	if want := []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8", "demo:github.com/corp/lib#6", "demo:github.com/corp/lib#9"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	x.w.Dirty = func() (string, []string, []string, error) { return dir, nil, []string{"vendor/"}, nil }
@@ -736,7 +738,7 @@ func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
 	d := map[string]source.Description{"demo": {Patterns: x.f.Patterns[:1]}}
-	x.g["log --format=%B c1"] = "#1 and corp/lib#5"
+	x.g[msgs+"c1"] = "#1 and corp/lib#5"
 	if err := x.w.Scan(0, d); err != nil {
 		t.Fatal(err)
 	}
@@ -746,7 +748,7 @@ func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	if err := x.w.Scan(2, d); !errors.Is(err, intake.ErrTooMuchHistory) {
 		t.Fatalf("err %v", err)
 	}
-	x.g["log --format=%B c1..c3"] = "#2"
+	x.g[msgs+"c1..c3"] = "#2"
 	if err := x.w.Scan(10, d); err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +759,7 @@ func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	// Another pattern, as an adapter added or updated: the whole branch is
 	// searched again, so corp/lib#5, in a commit already searched, is found.
 	d["demo"] = source.Description{Patterns: x.f.Patterns}
-	x.g["log --format=%B c3"] = "#1 and corp/lib#5\n#2"
+	x.g[msgs+"c3"] = "#1 and corp/lib#5\n#2"
 	x.g["rev-list --count c3"] = "3"
 	if err := x.w.Scan(10, d); err != nil {
 		t.Fatal(err)
@@ -777,5 +779,89 @@ func TestACorpusWithoutSourcesIsNotTold(t *testing.T) {
 	}
 	if r := x.w.Survey([]source.Reference{{Kind: "demo", Locator: "demo:github.com/me/app#1"}}); len(r.Entries)+len(r.Problems) != 0 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Review of PR #26: a scan whose messages git log read, with what a user's
+// settings of the log added to them, is not taken for one of the messages
+// as Git stores them: the branch is searched again.
+func TestAScanOfMessagesReadAnotherWayIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	d := map[string]source.Description{"demo": {Patterns: x.f.Patterns[:1]}}
+	fields := []string{origin}
+	for _, p := range d["demo"].Patterns {
+		fields = append(fields, "demo", p.Regexp, p.Locator, p.Scope)
+	}
+	before := digest.Fields(fields...)
+	err := x.w.Store.UpdateScan(origin, "/repo/.git", func(sc *sourcecache.Scan) error {
+		sc.Tip, sc.Patterns = "c1", fmt.Sprintf("%x", before[:8])
+		sc.Found["demo:github.com/me/app#9"] = source.Reference{Locator: "demo:github.com/me/app#9"}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.g[msgs+"c1"] = "#1"
+	if err := x.w.Scan(0, d); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := x.w.Store.Scan(origin, "/repo/.git")
+	if _, ok := sc.Found["demo:github.com/me/app#1"]; !ok || len(sc.Found) != 1 {
+		t.Fatalf("%+v", sc.Found)
+	}
+}
+
+// TestMain runs Git with settings of the tests' own, which change how Git
+// shows a diff or a log but not what intake reads.
+func TestMain(m *testing.M) {
+	done := testenv.Git()
+	code := m.Run()
+	done()
+	os.Exit(code)
+}
+
+// Review of PR #26: current work is read from Git as it stores it, from a
+// corpus below the top too, whatever the user's settings of how a diff or
+// a log is shown (testenv): the whole tree's added lines, and messages in
+// UTF-8, which a pattern of other letters than ASCII reads.
+func TestCurrentWorkIsReadAsGitStoresIt(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	top := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	put := func(text string) { os.WriteFile(filepath.Join(top, "a"), []byte(text), 0o644) }
+	git("init", "-q", "--template=")
+	put("a\n")
+	git("add", "a")
+	git("commit", "-qm", "init")
+	git("update-ref", intake.Canonical, "HEAD")
+	put("a\nsee corp/lib#5\n")
+	git("commit", "-qam", "r\u00e9f4")
+	put("a\nsee corp/lib#5\nsee corp/lib#6\n")
+	corpusDir := filepath.Join(top, "corpus")
+	os.Mkdir(corpusDir, 0o755)
+	x.w.Git = func(args ...string) (string, error) {
+		out, err := gitcmd.Command(corpusDir, args...).Output()
+		return strings.TrimSuffix(string(out), "\n"), err
+	}
+	x.w.Dirty = nil
+	d := map[string]source.Description{"demo": {Patterns: append([]source.Pattern{{Regexp: `r\x{e9}f([0-9]+)`, Locator: "demo:${host}/corp/lib#$1", Scope: "demo:${host}/corp/lib"}}, x.f.Patterns[1])}}
+	refs, err := x.w.CurrentWork(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range refs {
+		got = append(got, r.Locator)
+	}
+	if want := []string{"demo:github.com/corp/lib#4", "demo:github.com/corp/lib#5", "demo:github.com/corp/lib#6"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

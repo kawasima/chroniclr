@@ -20,9 +20,9 @@ import (
 // case or by Unicode normalization, every change Git names in it is seen,
 // and none elsewhere. Where the file system tells two of the names apart,
 // the combination is not one directory and is left out. Git names a file
-// its core.ignorecase does not match to its index entry, which folds ASCII
-// only, as untracked too, which can hide a tracked file left out; a file
-// the index holds that Git ignores is named only as the index has it.
+// whose index entry is spelled otherwise as untracked too, under the name
+// the directory stores, which can hide a tracked file left out; a file the
+// index holds that Git ignores is named only as the index has it.
 func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
 	t.Parallel()
 	nfc, nfd := "café", "café"
@@ -392,9 +392,9 @@ func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
 // else in the tree Git could not read and in whichever form the index
 // names it: Git takes it for one that differs and says nothing, and its
 // metadata tells whether it changed, as for a file the status asked about
-// the directory leaves out, where the index names it in a form Git does
-// not match with the directory's path, as on macOS, where Git turns the
-// path to NFC and an index name in NFD is left out.
+// the directory leaves out, where the index names it in another form than
+// the directory stores, as on macOS, where git add may write an index name
+// in NFC for a name stored in NFD.
 func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -654,6 +654,7 @@ func TestADirectoryGitDoesNotTakeForARepositoryIsNotObservedAsOne(t *testing.T) 
 func TestLineEndingsGitWouldChangeAreNoPlaceNotRead(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
+	run(t, top, "config", "core.safecrlf", "warn")
 	put(t, filepath.Join(top, ".gitattributes"), "* text=auto eol=lf\n")
 	put(t, filepath.Join(top, "a"), "1\n")
 	run(t, top, "add", ".")
@@ -669,8 +670,9 @@ func TestLineEndingsGitWouldChangeAreNoPlaceNotRead(t *testing.T) {
 	put(t, filepath.Join(top, "a"), "3\r\n")
 	run(t, top, "add", "a")
 	put(t, filepath.Join(top, "a"), "1\r\n")
-	if _, now, err := Since(top, before); err != nil || len(now.Unknown) > 0 {
-		t.Errorf("got %v, unknown %v", err, now.Unknown)
+	// What a holds is what the earlier commit did, as Git compares it.
+	if changed, now, err := Since(top, before); err != nil || len(now.Unknown) > 0 || len(changed) > 0 {
+		t.Errorf("got %v %v, unknown %v", changed, err, now.Unknown)
 	}
 }
 
@@ -802,6 +804,53 @@ func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
 			}
 			if _, ok := now.Unknown[c.observed]; ok != c.unknown || len(now.Unknown) > 1 {
 				t.Errorf("unknown %v, want the whole directory %v", now.Unknown, c.unknown)
+			}
+		})
+	}
+}
+
+// Review of PR #26: a file Git does not track is one the index holds under
+// none of its names, as the file system says, whatever name Git gives it.
+func TestUntrackedIsWhatTheIndexHoldsUnderNoName(t *testing.T) {
+	t.Parallel()
+	nfc, nfd := "sub/é", "sub/é"
+	// respell removes the file at from and writes it again at to, and
+	// skips the case where the file system takes the two names apart.
+	respell := func(from, to string) func(*testing.T, string) {
+		return func(t *testing.T, top string) {
+			os.Remove(filepath.Join(top, from))
+			put(t, filepath.Join(top, to), "x\n")
+			x, err1 := os.Stat(filepath.Join(top, from))
+			y, err2 := os.Stat(filepath.Join(top, to))
+			if err1 != nil || err2 != nil || !os.SameFile(x, y) {
+				t.Skipf("the file system takes %q and %q apart", from, to)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		do   func(*testing.T, string)
+		want []string
+	}{
+		{"a new file", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, []string{"sub/n"}},
+		{"an edit", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "a"), "x\n") }, nil},
+		{"removed from the index", func(t *testing.T, top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, []string{"sub/a"}},
+		{"written again in another case", respell("sub/a", "sub/A"), nil},
+		{"written again in another normalization", respell(nfc, nfd), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			put(t, filepath.Join(top, filepath.FromSlash(nfc)), "e\n")
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "e")
+			c.do(t, top)
+			s, err := Take(top, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Untracked(); !slices.Equal(got, c.want) {
+				t.Fatalf("got %q, want %q", got, c.want)
 			}
 		})
 	}

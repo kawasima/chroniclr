@@ -11,6 +11,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/source"
 	"github.com/kawasima/chroniclr/internal/sourcecache"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // sourcesRepo makes a repository whose origin is example.com/me/<name>,
@@ -54,7 +55,7 @@ func examine(t *testing.T, dir, in string) result {
 func TestExamineTakesOnlyWhatWasReadAndTheHeads(t *testing.T) {
 	t.Parallel()
 	dir, scope := sourcesRepo(t, "examine")
-	src := "demo:" + t.Name()
+	src := "demo:" + testenv.SessionID(t, "source")
 	keep(t, src, scope, "r1")
 	keep(t, src, scope, "r2")
 
@@ -85,7 +86,7 @@ func TestExamineTakesOnlyWhatWasReadAndTheHeads(t *testing.T) {
 func TestExamineRefusesASnapshotTheCorpusMayNotImport(t *testing.T) {
 	t.Parallel()
 	dir, _ := sourcesRepo(t, "refuse")
-	src := "demo:" + t.Name()
+	src := "demo:" + testenv.SessionID(t, "source")
 	keep(t, src, "demo:example.com/corp/secret", "r1")
 	if r := examine(t, dir, `{"source":"`+src+`","revision":"r1","reason":"x"}`); r.code == 0 || !strings.Contains(r.stderr, "not authorized") {
 		t.Fatalf("%+v", r)

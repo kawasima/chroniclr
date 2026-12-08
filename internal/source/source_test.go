@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/kawasima/chroniclr/internal/testenv"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,7 +20,10 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv("CHRONICLR_TEST_ADAPTER"); mode != "" {
 		os.Exit(adapterMain(mode, os.Args[len(os.Args)-1]))
 	}
-	os.Exit(m.Run())
+	done := testenv.Git()
+	code := m.Run()
+	done()
+	os.Exit(code)
 }
 
 func adapterMain(mode, op string) int {

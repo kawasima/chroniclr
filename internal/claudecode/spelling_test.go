@@ -14,6 +14,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // An edit of a file spelled in another case than it is stored in is the
@@ -42,7 +43,7 @@ func TestAnEditWhoseSpellingCannotBeFoundIsToldUnchecked(t *testing.T) {
 	root := fixture(t)
 	unspellable(t, root)
 	dir := filepath.Join(root, "src", "ast")
-	raw, _ := json.Marshal(map[string]any{"session_id": sessionID(t), "cwd": root, "hook_event_name": "PreToolUse",
+	raw, _ := json.Marshal(map[string]any{"session_id": testenv.SessionID(t, ""), "cwd": root, "hook_event_name": "PreToolUse",
 		"tool_name": "Edit", "tool_input": map[string]any{"file_path": filepath.Join(dir, "Node.java")}})
 	var out bytes.Buffer
 	if err := Handle(bytes.NewReader(raw), &out); err == nil {
@@ -61,7 +62,7 @@ func TestAnEditWhoseSpellingCannotBeFoundIsToldUnchecked(t *testing.T) {
 // its error.
 func fireFailing(t *testing.T, root string, fields map[string]any) (hookOut, string, error) {
 	t.Helper()
-	in := map[string]any{"session_id": sessionID(t), "cwd": root}
+	in := map[string]any{"session_id": testenv.SessionID(t, ""), "cwd": root}
 	for k, v := range fields {
 		in[k] = v
 	}
@@ -132,7 +133,7 @@ func TestALostStateDoesNotHideAFailure(t *testing.T) {
 	unspellable(t, root)
 	fire(t, root, map[string]any{"hook_event_name": "SessionStart", "source": "startup"})
 	dir, _ := session.Dir()
-	os.WriteFile(filepath.Join(dir, sessionID(t)+".json"), []byte("{"), 0o644)
+	os.WriteFile(filepath.Join(dir, testenv.SessionID(t, "")+".json"), []byte("{"), 0o644)
 	o, raw, err := fireFailing(t, root, map[string]any{"hook_event_name": "PreToolUse", "tool_name": "Edit",
 		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "ast", "Node.java")}})
 	if err == nil {

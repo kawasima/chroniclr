@@ -128,7 +128,7 @@ sources:
 
 The `github` kind runs [`gh`](https://cli.github.com/) with its login, on the host of the repository's `origin` remote, and lists the issues, pull requests and discussions of that repository. It observes only on that host, as `<host>/<login>`: a reference to another host's issue is reported as names nothing the adapter can see, and a grant of a repository on another host lets nothing of it be imported. Another kind `<kind>` runs `chroniclr-source-<kind>` on `PATH`; [`spec/source-protocol.md`](spec/source-protocol.md) defines what it answers. Hooks never run an adapter: `chroniclr sources pending` lists and reads, and the hooks tell from what it kept, with the account each kind was observed as, at the start of a session and at the end of a turn whose work refers to a source that needs examining or that the corpus may not import.
 
-A corpus may import the GitHub issues, pull requests and discussions of its own origin repository without asking. Anything else, another repository, another host or another kind of source, needs a grant in your own `imports.yaml`, under `$CHRONICLR_CONFIG_DIR` or `chroniclr/` in your configuration directory; nothing in a repository can grant it:
+A corpus may import the GitHub issues, pull requests and discussions of its own origin repository without asking. The origin is the URL the repository's own configuration gives its `origin` remote; a URL your own Git settings give it, or rewrite it to with `insteadOf`, does not change it. Anything else, another repository, another host or another kind of source, needs a grant in your own `imports.yaml`, under `$CHRONICLR_CONFIG_DIR` or `chroniclr/` in your configuration directory; nothing in a repository can grant it:
 
 ```yaml
 imports:
@@ -138,7 +138,7 @@ imports:
 
 `from` holds scopes, each starting with its kind and a colon, where `*` matches within one path segment. A kind that no grant names, `github` apart, is never run for the corpus, and `sources pending` says so. A reference to a source the corpus may not import is reported as not authorized and never read. When a reference does not show its scope, as those an examination lists, Chroniclr asks the adapter where it is, without reading it; a source refused is not asked about again until `imports.yaml` permits its scope.
 
-In the lines current work adds, and in files not yet added to Git, only references written whole count, such as `owner/repo#12` or a URL: in code, `#12` is as often a colour or an anchor. Commit messages count in full.
+In the lines current work adds, and in files not yet added to Git, only references written whole count, such as `owner/repo#12` or a URL: in code, `#12` is as often a colour or an anchor. Commit messages count in full. The lines are read as Git stores the files, with no textconv: a file your attributes mark as binary adds none.
 
 Migrating ADR files is a one-time job and needs none of this: have the agent record each ADR as a question and a decision, then delete the files.
 

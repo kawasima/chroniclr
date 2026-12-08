@@ -3,6 +3,7 @@ package worktree
 import (
 	"errors"
 	"fmt"
+	"github.com/kawasima/chroniclr/internal/testenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -85,7 +86,9 @@ func module(t *testing.T) (top, mod string) {
 }
 
 func TestMain(m *testing.M) {
+	done := testenv.Git()
 	code := m.Run()
+	done()
 	if template.dir != "" {
 		os.RemoveAll(template.dir)
 	}
@@ -334,7 +337,7 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 	// Each setting of how Git spares itself the work of looking is set
 	// first, so that the case's own Git commands, standing for the
 	// person's, keep the index and the caches by it; observing them takes
-	// none of it (observation). The stat data Git records for sub/a is set
+	// none of it (gitcmd). The stat data Git records for sub/a is set
 	// by old, a time long past, so that Git takes none of what it records
 	// as written in the moment it was recorded, which it would compare.
 	old := func(t *testing.T, top string) {
@@ -370,10 +373,21 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 	aSecondLater := func(*testing.T, string) {
 		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	}
-	// monitor is a file system monitor that says nothing changed.
+	// apart skips a case where the file system takes a and b for one name.
+	apart := func(a, b string) step {
+		return func(t *testing.T, top string) {
+			x, err1 := os.Stat(at(top, a))
+			y, err2 := os.Stat(at(top, b))
+			if err1 == nil && err2 == nil && os.SameFile(x, y) {
+				t.Skipf("the file system takes %s for %s", b, a)
+			}
+		}
+	}
+	// monitor is a file system monitor that says nothing changed, and
+	// that it ran, in the Git directory.
 	monitor := func(t *testing.T, top string) {
 		hook := filepath.Join(t.TempDir(), "monitor")
-		put(t, hook, "#!/bin/sh\nprintf 'token\\0'\n")
+		put(t, hook, "#!/bin/sh\necho monitor >> .git/hooks-ran\nprintf 'token\\0'\n")
 		must(os.Chmod(hook, 0o755))(t, top)
 		run(t, top, "config", "core.fsmonitor", filepath.ToSlash(hook))
 	}
@@ -426,6 +440,12 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 			before: steps(unix("Git for Windows records no inode"), old), during: rewrite(false), want: []string{"sub/a"}},
 		{name: "rm --cached, then changed, where Git splits the index", config: []string{"core.splitIndex", "true"},
 			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		// Review of PR #26: settings by which Git takes two names for one
+		// file. Which names are one is the file system's to say.
+		{name: "a new file named as one the index holds but in another case, where Git takes the two for one", config: []string{"core.ignoreCase", "true"},
+			during: steps(apart("sub/a", "sub/A"), edit("sub/A", "n\n")), want: []string{"sub/A"}},
+		{name: "a new file named in decomposed form, where Git composes the names it reads", config: []string{"core.precomposeUnicode", "true"},
+			during: edit("sub/e\u0301", "n\n"), want: []string{"sub/e\u0301"}},
 	}
 	// Review of PR #19: Git takes a file the index marks as assumed
 	// unchanged or to be skipped to hold what the index does, so the status
@@ -492,18 +512,29 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 			if tc.before != nil {
 				tc.before(t, top)
 			}
-			before, err := Take(top, nil)
-			if err != nil {
-				t.Fatal(err)
+			// Observing changes nothing in the Git directory: a hook or a
+			// monitor run by the observation would add to it (testenv).
+			unchanged := func(observe func()) {
+				t.Helper()
+				gitDir := gitState(t, top)
+				observe()
+				if after := gitState(t, top); after != gitDir {
+					t.Fatalf("observing changed the Git directory: %s", lineDiff(gitDir, after))
+				}
 			}
+			var before *Snapshot
+			unchanged(func() {
+				var err error
+				if before, err = Take(top, nil); err != nil {
+					t.Fatal(err)
+				}
+			})
 			tc.during(t, top)
-			gitDir := gitState(t, top)
-			if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
-				t.Fatalf("got %v, want %v", changed, tc.want)
-			}
-			if after := gitState(t, top); after != gitDir {
-				t.Fatalf("observing changed the Git directory: %s", lineDiff(gitDir, after))
-			}
+			unchanged(func() {
+				if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
+					t.Fatalf("got %v, want %v", changed, tc.want)
+				}
+			})
 		})
 	}
 }
@@ -640,6 +671,25 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	broken := &Snapshot{Top: t.TempDir()}
 	if _, _, err := broken.held(s.Head); err == nil {
 		t.Fatal("a repository Git cannot read was taken to hold no commit")
+	}
+	// Review of PR #26: a commit the repository lacks is gone even where a
+	// remote it may fetch from has it; asking does not fetch it.
+	first := s.Head
+	put(t, filepath.Join(top, "other"), "o2\n")
+	run(t, top, "commit", "-qam", "2")
+	run(t, top, "config", "uploadpack.allowFilter", "true")
+	url := filepath.ToSlash(top)
+	if !strings.HasPrefix(url, "/") {
+		url = "/" + url
+	}
+	clone := filepath.Join(t.TempDir(), "clone")
+	run(t, top, "clone", "-q", "--depth=1", "--filter=blob:none", "file://"+url, clone)
+	gitDir := gitState(t, clone)
+	if _, ok, err := (&Snapshot{Top: clone}).held(first); ok || err != nil {
+		t.Fatalf("a commit only the remote holds: %v %v", ok, err)
+	}
+	if after := gitState(t, clone); after != gitDir {
+		t.Fatalf("asking changed the Git directory: %s", lineDiff(gitDir, after))
 	}
 }
 
