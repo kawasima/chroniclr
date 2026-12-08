@@ -1,0 +1,49 @@
+id: D-G43CW5XBJK4Q
+question: Q-R64ZBC7B2T0C
+statement: 'Current work is what HEAD and the working tree hold that refs/remotes/origin/HEAD does not: the messages of the commits after their merge base, searched with every pattern, and the text added since the merge base, the lines git diff adds and the content of files Git does not track yet, searched only with the patterns that find a reference written whole, such as owner/repo#12 or a URL. It is computed with the reference patterns of the same refresh, after every kind is described.'
+rationale: 'The canonical branch is what the corpus publishes to, so what is not yet on it is the work a reviewer will merge. A new file is as much part of that work as a changed one, and git diff does not list it, so the files of the working tree''s observation that git diff leaves out are read whole, as text and within a bound; places the observation could not read make the answer incomplete rather than empty. In code #333 is as often a CSS colour as an issue, so only references that cannot be mistaken count there.'
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+context: 'D-XMPHFGN2YAQ6, on the same branch, searched only the lines git diff adds, and computed current work before the refresh described the kinds whose patterns it uses. A second review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that a reference in a file not yet added was missed.'
+options:
+- id: O1
+  text: Commits not on origin/HEAD by message; added lines and untracked files by whole references only
+  chosen: true
+- id: O2
+  text: Added lines from git diff only
+  chosen: false
+  rejectedBecause: git diff does not list untracked files, so a reference in a new file does not count until it is added.
+- id: O3
+  text: Search added text with every pattern
+  chosen: false
+  rejectedBecause: CSS colours, anchors and line markers read as issues of the origin and make them due at once.
+claims:
+- id: C1
+  text: 'TestCurrentWorkIsSearchedForWholeReferences passes: #7 in a commit message, corp/lib#8 in an added line and corp/lib#9 in an untracked file count, color: #333 and colour #444 do not, and a working tree read in part makes the answer incomplete.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+consequences:
+  expected:
+  - A source named in a new file is reported at the end of the turn that names it.
+  acceptedTradeoffs:
+  - An untracked file over 1 MiB or holding a NUL byte is not searched.
+  - A repository without refs/remotes/origin/HEAD cannot tell current work and says so.
+  reversal: Little is built on it beyond the survey and its tests; changing it changes which sources are due at once.
+reconsiderWhen:
+- text: Repositories commonly lack origin/HEAD, or publish from a branch other than the remote's default.
+- text: People write short references in code that should make sources due.
+supersedes:
+- D-XMPHFGN2YAQ6
+recorded:
+  at: '2026-12-08T05:24:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 64f40e166a60bc2b5097bac5ba49d10e4cec208e

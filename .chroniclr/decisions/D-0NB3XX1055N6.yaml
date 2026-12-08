@@ -1,0 +1,74 @@
+id: D-0NB3XX1055N6
+question: Q-WFFTD8HH2A7J
+statement: 'The built-in GitHub adapter runs gh api graphql through source.Exec with the X-Github-Next-Global-ID header and identifies every source by its next-format node ID as github:<host>:<node ID>. One function gives a source''s update hint wherever it is reported: the node''s updatedAt and lastEditedAt and, for a discussion, its last 50 comments and their last 20 replies. Revision resolves owner/repo#N by one lookup each and IDs in batches with nodes(ids:), a null being missing. A read compares the hint and the count of every connection before and after, reads again if they differ, at most three times, and fails when a connection gives other than its totalCount. Every paged loop goes through source.Pager. Scopes compare without case. Any GraphQL error beside data fails the call, except NOT_FOUND in a lookup.'
+rationale: gh carries the user's login and host settings, so Chroniclr holds no token, and a node ID survives renames and transfers. A listing, a revision and a read that computed the hint differently made the same unchanged discussion look updated, so the hint is one function. GitHub does not move a discussion's updatedAt for a reply, so comparing it before and after a read could not tell that the read was taken while the source changed; counts of each connection can, and comparing them with what was fetched finds a list answered in part. A cursor GitHub repeats would loop forever without a check. GitHub repository names are case-insensitive, so the adapter says its scopes fold.
+force: precedent
+scope:
+  include:
+  - internal/source/github/**
+  exclude:
+  - '**/*_test.go'
+context: 'D-EWC0NYTW2S7M, on the same branch, judged a read consistent by the parent''s updatedAt alone, paged without a progress check and resolved one reference per call. A second review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found all three. A live run against github.com/cli/cli at 64f40e1 found that GraphQL error paths hold numbers, which the error type could not decode.'
+options:
+- id: O1
+  text: gh api graphql by next-format node ID, one hint function, counts compared before and after, batched nodes(ids:), a pager guard
+  chosen: true
+- id: O2
+  text: Judge consistency by the parent's updatedAt before and after
+  chosen: false
+  rejectedBecause: GitHub does not move a discussion's updatedAt for a reply or for a deleted comment.
+- id: O3
+  text: gh api REST, by owner/repo/number
+  chosen: false
+  rejectedBecause: Numbers change with transfers and renames, and each kind of comment is a separate paged endpoint.
+claims:
+- id: C1
+  text: 'With the next-format header, cli/cli#14621 and #14975 resolved to I_ and D_ node IDs, both resolved again by nodes(ids:), a made-up ID came back missing, both were read with every page, and the issues, pull requests and discussions of cli/cli were listed.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: live run of the adapter against github.com/cli/cli
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+- id: C2
+  text: TestTheHintIsTheSameWhereverItIsGiven, TestAReadIsKeptOnlyWhenNothingMovedWhileReading, TestAListThatGaveFewerPostsThanItCountsFails, TestAListingThatRepeatsAPageStops and TestEveryQueryAsksFieldsItsTypesHave pass; the fake GitHub refuses a fragment naming a field its type lacks.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/source/github/github_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+- id: C3
+  text: The user accepted that the GitHub adapter may require gh.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: conversation of session 444836e4-2e60-4bad-8724-1b44f95d3b58
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: GitHUbのアダプタはghコマンド前提でいいかな。
+consequences:
+  expected:
+  - A renamed repository or transferred issue keeps its source ID.
+  - A read taken while comments were added or deleted is read again or fails, never kept.
+  acceptedTradeoffs:
+  - An edit to an older comment made and undone during a read is not seen.
+  - A reply further back than the last 50 comments and their last 20 replies is seen only when the discussion is read again.
+  - Discussions are listed whole each time.
+  reversal: Source IDs are stored in examinations published in corpora; changing the ID form would leave those examinations naming sources that no longer resolve.
+reconsiderWhen:
+- text: GitHub retires the next-format node IDs or the header.
+- text: gh stops offering api graphql or the user's hosts cannot use it.
+- text: GitHub offers a change time for a discussion that moves with its replies.
+supersedes:
+- D-EWC0NYTW2S7M
+recorded:
+  at: '2026-12-08T05:24:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 64f40e166a60bc2b5097bac5ba49d10e4cec208e

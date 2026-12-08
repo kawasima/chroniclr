@@ -1,0 +1,51 @@
+id: D-T636AMMKEXEX
+question: Q-HR9XG21AXSKH
+statement: 'The cache keeps what was observed, never what was concluded from it: per kind and account, each source''s latest metadata, read and failure, each replaced whole and only by one with a higher sequence number, and what each locator resolved to; per kind, account, corpus and digest of the permitted scopes, a catalog of the listing''s cursor and what it listed; per corpus and Git common directory, the scan''s tip, the digest of the patterns it searched with and what it found. Revision, permission, schedule and the start of maxDeferral are derived from these and the corpus at each survey, in one place, and nothing derived is stored.'
+rationale: 'Every bug the second review of PR #25 found in the cache came from storing a conclusion, or keying a stored fact by less than it depends on: a merged observation no one made, a refusal kept past the policy that made it, the first time a source was seen shared by working trees that saw it differently, a cursor reused for another account or grant, a scan checkpoint reused with new patterns, the last revision read taken for the current one. Storing observations keyed by what they depend on, and deriving the rest, leaves nothing to invalidate: a new grant, account, pattern or examination changes the answer at the next survey. maxDeferral counts from when the source was created or from its first item change after its head was recorded, both read from the service, so no stored first-seen time is needed.'
+force: precedent
+scope:
+  include:
+  - internal/sourcecache/**
+  - internal/intake/intake.go
+  exclude:
+  - '**/*_test.go'
+context: 'A second review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, listed findings 2.2, 2.3, 3.3, 4.1, 4.2, 4.3 and 5.1. Their common cause was found before the fix and the design was reviewed by a subagent that had not seen it.'
+options:
+- id: O1
+  text: Keep ordered observations keyed by what they depend on; derive every status
+  chosen: true
+- id: O2
+  text: Keep conclusions and invalidate them when what they depend on changes
+  chosen: false
+  rejectedBecause: Each conclusion needs its own list of what invalidates it, and each finding of the review was one such list left short.
+- id: O3
+  text: Keep nothing and observe everything at each survey
+  chosen: false
+  rejectedBecause: Hooks may not run adapters, so they could tell nothing, and every run would cost a call per source.
+claims:
+- id: C1
+  text: TestAnotherAccountSeesNothingTheFirstObserved, TestWhenASourceStartedNeedingExaminationIsDerived, TestCatalogsAreKeptByAccountAndScopes, TestScanSearchesOnlyWhatItHasNotWithThesePatterns, TestALateAnswerDoesNotReplaceANewerOne and TestOnlyAChangeOfContentPutsOffAnExaminedSource pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go and internal/sourcecache/cache_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+consequences:
+  expected:
+  - Switching account, grants or adapter version lists and scans again instead of reusing what no longer holds.
+  - Two working trees of one repository report the same schedule for a source.
+  acceptedTradeoffs:
+  - A changed grant or account starts a full listing.
+  - A change in the reference patterns searches the whole canonical branch again.
+  reversal: The cache is on each user's machine and can be dropped; undoing it means writing the invalidations it avoids.
+reconsiderWhen:
+- text: Deriving a survey from the records becomes too slow for hooks.
+- text: A source kind needs a stored conclusion that cannot be derived from what it reports.
+recorded:
+  at: '2026-12-08T05:24:22Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 64f40e166a60bc2b5097bac5ba49d10e4cec208e
