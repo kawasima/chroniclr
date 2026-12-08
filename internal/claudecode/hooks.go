@@ -548,7 +548,7 @@ func markEdited(s *session.State, root string) {
 const StopChecklist = `Before you finish, check whether this turn produced design knowledge that later sessions will need. Chroniclr keeps it; the code alone will not.
 - Did you settle a question the code will not explain by itself? Record it with ` + "`chroniclr record`" + ` (and ` + "`chroniclr question record`" + ` for a new question).
 - Did you replace or drop a recorded decision, merged or not? Use ` + "`chroniclr supersede <ID>`" + ` or ` + "`chroniclr withdraw <ID>`" + `. Only a record that was itself written wrong, whose corrected form records the same decision and which is not on the default branch, is recorded again instead (see the chroniclr skill).
-- Did you learn something about an existing decision, such as a claim that turned out true or false? Use ` + "`chroniclr annotate`" + `.
+- Did you learn something about an existing decision, such as a claim that turned out true or false? Use ` + "`chroniclr annotate`" + `. Did this work build on a decision, so that undoing it would now invalidate more than its reversal says? Supersede it with the same statement, the reversal as it now stands and the force that follows (see the chroniclr skill).
 - Did you reject an option worth remembering? Put it in the decision's options with rejectedBecause.
 - Did you go ahead on an assumption you have not verified? Record it as a claim with "assumed": true and verifyBy.
 If none applies, say so in one line and stop. Do not invent a decision to satisfy this check.`

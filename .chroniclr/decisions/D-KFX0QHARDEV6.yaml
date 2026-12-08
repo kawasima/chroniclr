@@ -1,0 +1,94 @@
+id: D-KFX0QHARDEV6
+question: Q-RVWV587RQY71
+statement: 'A decision states in consequences.reversal what undoing it later would invalidate of what was built on it: code, tests and decisions written against it, data stored in its form, and formats, outputs or interfaces others rely on, not redoing its own implementation. When that is much, its force has preferred as a floor, which an inherited stronger force keeps. The recorder judges it, and supersedes a decision when later work makes it costlier to undo; whether effects cross the scope, who asked for it and how many decisions name it are not the measure.'
+rationale: 'An architecturally significant requirement is one whose reversal later means large rework, and the agent can name what was built on a decision, since it built it or reads the code, where it cannot answer whether a decision is important. Scope is the set of files a decision is told for, not a measure of rework: large rework inside a wide scope and a one-line change outside a narrow one inverted under the earlier rule, and narrowing a scope raised a decision''s weight. The decision''s own implementation is redone by every reversal, so it tells nothing. A floor rather than a value keeps a successor of a required decision required; the agent sets preferred only where leaving force out would give precedent, which it can see without comparing forces. Cost grows as work builds on a decision without any new decision being made, so the end-of-turn question asks about it within the item on existing decisions. preferred makes a decision binding as the table of forces says, within the bound of eight per edit, not read before every edit. The field stays: it is where the judgment can be read and disputed, and putting it in rationale would hide it among reasons; the price is that older commands cannot read records with it.'
+force: preferred
+scope:
+  include:
+  - spec/decision.schema.json
+  - spec/semantics.md
+  - plugin/skills/chroniclr/SKILL.md
+  - internal/decision/deliberation.go
+  - README.md
+context: 'D-C1CP22AWTC33, on the same branch, raised a decision whose reversal reached beyond its scope, told agents to set force preferred, and said such a decision is read before every edit in its scope. A review of PR #23, pasted into the session without an author, showed that scope is not a measure of rework, that supersede then weakens a required predecessor, that the bound of eight leaves binding decisions unread, that nothing prompts re-evaluation as work builds on a decision, that the current corpus was not judged by the rule, and that older commands cannot read the new field. A second review, by a subagent of the session, proposed dropping the field, limiting the floor to commitments outside the repository, and applying the bound of eight only to unread decisions.'
+criteria:
+- id: K1
+  text: The agent can judge it from what it knows, when recording and later
+  priority: must
+- id: K2
+  text: The measure is what undoing would invalidate, not a proxy for it
+  priority: must
+- id: K3
+  text: 'It composes with the existing force rules: default, inheritance and the bound of eight'
+  priority: must
+- id: K4
+  text: 'Simple: no new kind of record, no new delivery'
+  priority: high
+options:
+- id: O1
+  text: reversal names what was built on the decision; much of it gives preferred as a floor; supersede when it grows
+  chosen: true
+- id: O2
+  text: preferred when the reversal reaches beyond the decision's scope
+  chosen: false
+  rejectedBecause: Scope is where a decision is told, not how much its reversal invalidates; the rule inverts cases and depends on how wide a scope was written. Chosen first, in D-C1CP22AWTC33.
+- id: O3
+  text: preferred only for commitments that leave the repository and data stored in the decision's form
+  chosen: false
+  rejectedBecause: Large rework inside the repository, such as passes written against a compiler's representation, is the rework an architecturally significant requirement is about.
+- id: O4
+  text: Keep reversal in rationale instead of a schema field
+  chosen: false
+  rejectedBecause: The judgment that sets the force would be hidden among the reasons for the choice, where a reader cannot find or dispute it.
+- id: O5
+  text: Apply the bound of eight to the decisions the agent has not read, so successive edits reach every binding one
+  chosen: false
+  rejectedBecause: A retried edit would then require the next eight, so every binding decision covering a file must be read before it is edited, which is what the bound of D-XQ5RFGRCW410 exists to prevent.
+claims:
+- id: C1
+  text: requiredReading keeps the first eight binding decisions, required first and then by ID, whether or not the agent has read them; the rest are named once per context.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/hooks.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: An architecturally significant requirement is one whose reversal later means large rework, and the agent should judge it.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: message in the session that added consequences.reversal
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: go test ./... passes with the revised rule, checklist and README.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/hooks_test.go and spec/skill_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Decisions that much was built on are binding, whoever asked for them, and stay so through supersession.
+  acceptedTradeoffs:
+  - On a file covered by more binding decisions than eight, which ones an edit requires is decided by force and then ID, not by how costly each is to undo.
+  - The judgment is the recorder's and may be wrong; reversal is where a later reader can dispute it.
+  - Everyone working on a corpus must use 0.3.0 or later once a record has reversal.
+  reversal: reversal is a field of decision records, published into every corpus that uses it, so taking it out of the schema would leave them unreadable; it could only be left unused. Every decision raised to preferred under this rule would need superseding back, and the skill, the spec and the end-of-turn question would change back.
+reconsiderWhen:
+- text: Agents' reversal judgments are often disputed, or decisions costly to undo are left precedent.
+- text: Binding decisions covering a file often exceed eight, so which costly decisions an edit requires is decided by ID.
+  claims:
+  - C1
+supersedes:
+- D-C1CP22AWTC33
+recorded:
+  at: '2026-12-08T00:23:34Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: f2dde26ad7f932d33cbfc592ce9a1e59d90a1488

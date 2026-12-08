@@ -1,0 +1,60 @@
+id: D-F1N0VXJP24ST
+question: Q-XGEM34GVVJ8T
+statement: 'A file is in a scope when one of its spellings (corpus.RelPaths) matches an include pattern and none matches an exclude pattern: its spellings are one file. In a pattern a backslash only escapes a character of the doublestar syntax, so a file named with one, such as app/[id]/page.tsx, is written app/\[id\]/page.tsx; any other backslash is refused.'
+rationale: 'The spellings of a path, as written, with symbolic links resolved and as the file system stores it, name one file, so what a scope says about one says it about all: matching each spelling on its own let a file excluded by one spelling be included by another, which is the opposite of what an exclusion is for. Frameworks name directories with brackets, as Next.js does for routes, and doublestar reads brackets as a character class, so such a file could not be named at all while every backslash was refused. Refusing a backslash only where it escapes nothing still refuses a path written with Windows separators, which is what refusing them was for. Undoing it would invalidate much that was built on it, so its force is preferred (D-KFX0QHARDEV6).'
+force: preferred
+scope:
+  include:
+  - internal/corpus/scope.go
+  - internal/query/resolve.go
+  - internal/decision/decision.go
+context: 'Restates D-628VH5PKKY5X with its reversal and the force that follows under D-KFX0QHARDEV6; nothing else changed. An audit after the review of PR #19 found that query.Resolve called MatchScope once per spelling and took the first that matched, so on a case-insensitive file system a file excluded in its stored case was included as written in another; and that checkPattern refused every backslash, so a scope could not name a file whose name holds a bracket, a star or a brace.'
+options:
+- id: O1
+  text: Match the spellings together, exclusions first; let a backslash escape a character of the syntax
+  chosen: true
+- id: O2
+  text: Match only the spelling the file system stores
+  chosen: false
+  rejectedBecause: A scope written with the path as a symbolic link spells it would no longer match.
+- id: O3
+  text: Use another syntax for literal brackets, such as [[]
+  chosen: false
+  rejectedBecause: It is the class syntax read differently, and doublestar already has escaping with a backslash.
+claims:
+- id: C1
+  text: 'TestMatchScope passes: a file whose stored spelling is excluded is out of scope whatever the other spelling, and app/\[id\]/page.tsx matches app/[id]/page.tsx.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/corpus_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+- id: C2
+  text: TestScopePatternsMustBeAbleToMatch accepts app/\[id\]/page.tsx and a\*b\\c and refuses src\ast\Node.java.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/yaml_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:69f44ba
+consequences:
+  expected:
+  - An exclusion holds for a file however it was reached.
+  acceptedTradeoffs:
+  - A scope cannot hold a backslash before a character that needs no escape, such as \a.
+  reversal: Every scope pattern in every corpus was written to this matching, published records included, and the hooks and resolve match by it; undoing it changes which files those scopes cover, so their decisions would reach other files than their authors meant.
+reconsiderWhen:
+- text: The doublestar library changes how it reads a backslash.
+- text: A scope is wanted that matches one spelling of a file and not another.
+supersedes:
+- D-628VH5PKKY5X
+recorded:
+  at: '2026-12-08T00:25:19Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: f2dde26ad7f932d33cbfc592ce9a1e59d90a1488

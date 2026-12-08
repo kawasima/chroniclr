@@ -268,3 +268,43 @@ func TestAStatementTooLongForASummaryIsAnError(t *testing.T) {
 		t.Error("a statement over the bound as shown is not reported")
 	}
 }
+
+// A successor that keeps the statement word for word, as when only the
+// reversal or the force is restated, leaves what rests on the decision
+// standing; other words, a fork or a withdrawal is a change, reported.
+func TestARestatedFoundationStillHolds(t *testing.T) {
+	t.Parallel()
+	const base, dep = "D-0000000000B1", "D-0000000000C1"
+	successor := func(id, statement string) *decision.Decision {
+		d := sampleDecision(id, "src/**")
+		d.Statement = statement
+		d.Supersedes = []string{base}
+		return d
+	}
+	same := "statement of " + base
+	for name, c := range map[string]struct {
+		records []Record
+		want    []string
+	}{
+		"same words":       {[]Record{successor("D-0000000000S1", same)}, nil},
+		"other words":      {[]Record{successor("D-0000000000S1", "something else")}, []string{"foundation-changed", "requirement-lapsed"}},
+		"fork of the same": {[]Record{successor("D-0000000000S1", same), successor("D-0000000000S2", same)}, []string{"foundation-changed", "requirement-lapsed"}},
+		"successor withdrawn": {[]Record{successor("D-0000000000S1", same),
+			&decision.Withdrawal{ID: "W-0000000000W1", Decision: "D-0000000000S1", Reason: "r", Recorded: rec}}, []string{"foundation-changed", "requirement-lapsed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := newRoot(t)
+			mustCreate(t, root, sampleDecision(base, "src/**"))
+			d := sampleDecision(dep, "src/**")
+			d.Relations = []decision.Relation{{Type: "based_on", Target: base}, {Type: "requires", Target: base}}
+			mustCreate(t, root, d)
+			for _, r := range c.records {
+				mustCreate(t, root, r)
+			}
+			if got := codes(Load(root).DiagnosticsOf(dep)); !slices.Equal(got, c.want) {
+				t.Errorf("got %v, want %v", got, c.want)
+			}
+		})
+	}
+}

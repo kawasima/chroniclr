@@ -29,7 +29,7 @@ Records are YAML restricted to the JSON data model. The same rules apply to JSON
 
 Comments are allowed and carry no meaning. Values are interpreted by YAML 1.2 core rules; quote strings that would otherwise read as numbers or booleans. Keys match field names exactly, including case, and `null` is not a value: leave the field out instead.
 
-Writers produce the same bytes for the same record: fields in schema order, two-space indentation, no line folding, block scalars for text with line breaks.
+A record that uses a field added in a later release cannot be read by an earlier command, so everyone working on a corpus uses a release at least as new as its newest field. Writers produce the same bytes for the same record: fields in schema order, two-space indentation, no line folding, block scalars for text with line breaks.
 
 ## Invariants
 
@@ -61,9 +61,9 @@ The CLI upholds immutability and atomic creation, for drafts as for published re
 - `options` are the answers considered. Every option states `chosen`, and exactly one is `true`. A rejected option may say why in `rejectedBecause`.
 - `arguments` are reasons for (`pro`) or against (`con`) an option, optionally with respect to a criterion, resting on claims.
 - `claims` are the statements the arguments rest on. See below.
-- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly, and in `reversal` what undoing the decision later would mean redoing.
+- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly, and in `reversal` what undoing the decision later would invalidate of what was built on it.
 - `reconsiderWhen` states what would justify revisiting the decision, with at least one condition. It is what keeps a recorded decision revisable rather than fixed.
-- `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual.
+- `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual. A relation to a decision superseded by one decision that keeps its statement word for word, as when a successor only restates its reversal or raises its force, holds as if it were current: what rests on it still stands on what it stated.
 
 A decision answers at most one question. A decision without a question is allowed; it answers a question that was never written down.
 
@@ -77,7 +77,7 @@ A decision answers at most one question. A decision without a question is allowe
 | `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
 | `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
 
-`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision whose reversal reaches beyond its scope, into what has left the repository, data that would need migrating or work built on it, is recorded as at least `preferred`, so that it is read before every edit in its scope: what is costly to undo is what an agent must not miss. The recorder judges this from what undoing the decision would mean redoing, and states it in `reversal`; who asked for the decision and how many decisions rest on it are not the measure. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
+`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision whose reversal would invalidate much of what was built on it, such as code, tests and decisions written against it, data stored in its form, or formats, outputs and interfaces others rely on, has at least `preferred` as its force, so the hooks treat it as binding: what is costly to undo is what an agent must not miss. That is a floor, not a value: a successor still keeps a stronger force it inherits. The recorder judges it and states it in `reversal`. Redoing the decision's own implementation does not count, since every reversal does that, and neither whether its effects cross its scope, who asked for it nor how many decisions name it is the measure. When later work makes a decision costlier to undo, a successor with the same statement records the new reversal and force. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
 
 ### Scope
 
@@ -156,8 +156,8 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 | `fork` | error | A decision has more than one current successor. |
 | `competing-answers` | error | More than one current decision answers the same question. |
 | `conflict` | error | Two current decisions `conflicts_with` each other. |
-| `requirement-lapsed` | warning | A current decision `requires` one that is no longer current. |
-| `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current. |
+| `requirement-lapsed` | warning | A current decision `requires` one that is no longer current, and not only restated. |
+| `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current, and not only restated. |
 | `claim-refuted` | warning | A claim has been refuted. |
 | `claim-conflict` | warning | A claim has both confirming and refuting verdicts. |
 

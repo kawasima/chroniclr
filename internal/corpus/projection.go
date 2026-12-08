@@ -406,6 +406,7 @@ func (c *Corpus) checkRelations() {
 				continue
 			}
 			tl := c.lifecycle[t.ID]
+			holds := tl == Current || c.restated(t.ID)
 			switch {
 			case r.Type == "conflicts_with" && tl == Current:
 				pair := []string{id, t.ID}
@@ -414,15 +415,33 @@ func (c *Corpus) checkRelations() {
 					reported[k] = true
 					c.report(SeverityError, "conflict", c.RecordPath(id), pair, []string{key("conflict", pair[0], pair[1])}, "%s and %s are both current but conflict with each other", pair[0], pair[1])
 				}
-			case r.Type == "requires" && tl != Current:
+			case r.Type == "requires" && !holds:
 				c.report(SeverityWarning, "requirement-lapsed", c.RecordPath(id), []string{id}, []string{key("requirement-lapsed", id, t.ID)},
 					"%s requires %s, which is %s; %s may no longer hold", id, t.ID, c.describe(t.ID), id)
-			case (r.Type == "based_on" || r.Type == "refines") && tl != Current:
+			case (r.Type == "based_on" || r.Type == "refines") && !holds:
 				c.report(SeverityWarning, "foundation-changed", c.RecordPath(id), []string{id}, []string{key("foundation-changed", id, t.ID)},
 					"%s is %s %s, which is %s", id, strings.ReplaceAll(r.Type, "_", " "), t.ID, c.describe(t.ID))
 			}
 		}
 	}
+}
+
+// restated reports whether id is superseded only by decisions that say what
+// it said, word for word, as when a successor restates its reversal or
+// raises its force: what rests on it still stands on what it stated, so a
+// relation to it holds as if it were current. A successor with other
+// words, a fork or a withdrawal is a change, which the relation reports.
+func (c *Corpus) restated(id string) bool {
+	if c.lifecycle[id] != Superseded {
+		return false
+	}
+	succ := c.CurrentSuccessors(id)
+	for _, s := range succ {
+		if c.Decisions[s].Statement != c.Decisions[id].Statement {
+			return false
+		}
+	}
+	return len(succ) == 1
 }
 
 func (c *Corpus) describe(id string) string {
