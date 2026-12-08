@@ -112,6 +112,34 @@ Decision IDs can be abbreviated to any unique prefix. Most commands accept `--js
 
 A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
 
+## Outside sources
+
+Decisions also live in GitHub issues, pull requests and discussions, and in other places people keep deciding. Chroniclr finds the ones the corpus has not yet examined, and the agent reads them and records what came of each as an examination (`X-` records): the questions, decisions or annotations it drew, or why there was nothing to draw. People do not have to label, close or hand over a thread for it to be found.
+
+Name the kinds of source a corpus uses in `.chroniclr/config.yaml`:
+
+```yaml
+schemaVersion: 1
+sources:
+  github:
+    settleAfter: 7d   # a thread is examined once it has been quiet this long
+    maxDeferral: 30d  # however active, it waits at most this long
+```
+
+The `github` kind runs [`gh`](https://cli.github.com/) with its login, on the host of the repository's `origin` remote, and lists the issues, pull requests and discussions of that repository. Another kind `<kind>` runs `chroniclr-source-<kind>` on `PATH`; [`spec/source-protocol.md`](spec/source-protocol.md) defines what it answers. Hooks never run an adapter: `chroniclr sources pending` lists and reads, and the hooks tell from what it kept, at the start of a session and at the end of a turn whose work refers to a source that needs examining.
+
+A corpus may import from its own origin repository without asking. Anything else, another repository, another host or another kind, needs a grant in your own `imports.yaml`, under `$CHRONICLR_CONFIG_DIR` or `chroniclr/` in your configuration directory; nothing in a repository can grant it:
+
+```yaml
+imports:
+  - into: github.com/acme/app
+    from: [github:github.com/acme/*, notion:workspace/engineering]
+```
+
+`from` holds scopes, where `*` matches within one path segment. A reference to a source the corpus may not import is reported as not authorized and never read.
+
+Migrating ADR files is a one-time job and needs none of this: have the agent record each ADR as a question and a decision, then delete the files.
+
 ## Limits
 
 - Only the edit tools are refused before a change. A shell command's changes are found after it runs, and the end of a turn asks once; an agent that goes on without reading is not stopped again.
@@ -119,6 +147,10 @@ A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `
 - At the end of a turn, a decision read by any agent working in it counts as read, since a shell command's change cannot be traced to the agent that made it.
 - The hooks guide an agent working in good faith. They are not a security boundary: an agent that can write any file in the repository can also edit `.chroniclr/`. Use review, protected branches and CI for enforcement.
 - Scopes are file globs. Symbols, endpoints and database objects cannot be targeted yet.
+- An adapter shows what a service shows now. A comment added and deleted between two observations is not seen, and what can be observed depends on the service's API and the account's access. What is guaranteed is that a source observed correctly is never treated as examined without an examination, and that a source that could not be observed is never treated as up to date.
+- What was observed is a cache on your machine. Losing it costs calls to the services, not knowledge, except when each source was first seen needing examination, which `maxDeferral` counts from.
+- GitHub does not count a new reply as a change of its discussion, so `sources pending` lists every discussion each time, and dates it from its last 50 comments and their last 20 replies; a reply further back is seen only when the discussion is read.
+- The permission to import keeps Chroniclr from carrying content across sources you did not approve. It does not control where a corpus is pushed or copied afterwards, and it is no boundary against an agent with its own access to the services.
 
 ## Specification
 

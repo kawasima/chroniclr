@@ -86,6 +86,12 @@ var exampleFields = map[string]map[string]field{
 		"/provenance/assertedBy": {rule: placeholder},
 		"/provenance/extraction": {choice, "quote|summary|inference|observation", "decision.schema.json#/$defs/provenance/properties/extraction"},
 	},
+	"examine": {
+		"/source":     {rule: placeholder},
+		"/revision":   {rule: placeholder},
+		"/previous/*": {rule: placeholder},
+		"/records/*":  {rule: placeholder},
+	},
 	"reframe": {
 		"/from":     {rule: placeholder},
 		"/to":       {rule: placeholder},

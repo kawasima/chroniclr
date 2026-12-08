@@ -24,6 +24,11 @@ import (
 // TestMain keeps hook state in one directory for the package; each test
 // names sessions of its own (sessionID), so tests run in parallel.
 func TestMain(m *testing.M) {
+	// Copied as chroniclr-source-demo, the test binary is the adapter the
+	// acceptance test runs (fakeAdapter).
+	if strings.HasPrefix(filepath.Base(os.Args[0]), "chroniclr-source-") {
+		os.Exit(fakeAdapter(os.Args[1:]))
+	}
 	state, err := os.MkdirTemp("", "chroniclr-state-")
 	if err != nil {
 		panic(err)
