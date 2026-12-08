@@ -79,17 +79,21 @@ type Catalog struct {
 
 // Corpus is what the cache keeps for one corpus: the catalogs that serve
 // it, the descriptions of its kinds, for finding references offline, the
-// sources locators were resolved to, and when each source was first seen
+// sources locators were resolved to, observations of sources found by
+// reference rather than listed, and when each source was first seen
 // needing examination.
 type Corpus struct {
 	Identity     string                        `json:"identity"`
 	Catalogs     map[string]Key                `json:"catalogs"`
 	Descriptions map[string]source.Description `json:"descriptions"`
 	Resolved     map[string]string             `json:"resolved"`
+	Referenced   map[string]source.Observation `json:"referenced"`
 	FirstSeen    map[string]time.Time          `json:"firstSeen"`
-	// Scanned is the last commit of the canonical branch whose messages
-	// were searched for references.
-	Scanned string `json:"scanned,omitempty"`
+	// Found holds the references found in the messages of the canonical
+	// branch's commits, by locator, up to Scanned, the last commit
+	// searched.
+	Found   map[string]source.Reference `json:"found"`
+	Scanned string                      `json:"scanned,omitempty"`
 }
 
 func (s *Store) catalogPath(k Key) string { return filepath.Join(s.dir, "catalogs", k.file()) }
@@ -135,12 +139,32 @@ func (s *Store) Corpus(identity string) (*Corpus, error) {
 	if c.Identity != identity {
 		return nil, fmt.Errorf("the cache at %s is for another corpus", s.corpusPath(identity))
 	}
+	fresh := emptyCorpus(identity)
+	if c.Catalogs == nil {
+		c.Catalogs = fresh.Catalogs
+	}
+	if c.Descriptions == nil {
+		c.Descriptions = fresh.Descriptions
+	}
+	if c.Resolved == nil {
+		c.Resolved = fresh.Resolved
+	}
+	if c.Referenced == nil {
+		c.Referenced = fresh.Referenced
+	}
+	if c.FirstSeen == nil {
+		c.FirstSeen = fresh.FirstSeen
+	}
+	if c.Found == nil {
+		c.Found = fresh.Found
+	}
 	return c, nil
 }
 
 func emptyCorpus(identity string) *Corpus {
 	return &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{},
-		Resolved: map[string]string{}, FirstSeen: map[string]time.Time{}}
+		Resolved: map[string]string{}, Referenced: map[string]source.Observation{}, FirstSeen: map[string]time.Time{},
+		Found: map[string]source.Reference{}}
 }
 
 // UpdateCorpus applies fn to what the cache keeps for a corpus under a
