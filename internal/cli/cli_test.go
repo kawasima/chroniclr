@@ -495,7 +495,7 @@ func TestResolveSaysWhenItCouldNotCheckEverything(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, ".chroniclr", "decisions"), 0o755)
 	os.WriteFile(filepath.Join(dir, ".chroniclr", "decisions", "D-0000000000B9.yaml"), []byte("id: [\n"), 0o644)
 	r := run(t, dir, "", nil, "resolve", "--path", "src/A.java")
-	if strings.Contains(r.stdout, "No decisions cover") || !strings.Contains(r.stdout, "Incomplete: 1 decision or withdrawal file(s) could not be read") {
+	if strings.Contains(r.stdout, "No decisions cover") || !strings.Contains(r.stdout, "Incomplete: 1 record file(s) could not be read") {
 		t.Fatalf("incomplete resolve:\n%s", r.stdout)
 	}
 	if r := run(t, dir, "", nil, "resolve", "--path", "src/A.java", "--json"); !strings.Contains(r.stdout, `"complete": false`) {

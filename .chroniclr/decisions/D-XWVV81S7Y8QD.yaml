@@ -1,0 +1,153 @@
+id: D-XWVV81S7Y8QD
+question: Q-RVWV587RQY71
+statement: 'A decision states in consequences.reversal what undoing it would invalidate of what was built on it, as foreseen when it was made; when that is much, preferred is a floor on its force. What is built on it afterwards is knowledge about the decision, not a new decision: an annotation with force raises it, keeping its ID, relations, annotations and claim verdicts. The force a decision binds with is derived in one place (Corpus.Force) as the strongest of its recorded force and its raises, every reader uses it, the one rule on it, that a binding decision names its question, is checked on it alone, and every answer about which decisions apply and how strongly is complete only while the kinds of record that derivation reads (corpus.statusKinds, held to it by a test) could all be read.'
+rationale: 'The cost of undoing a decision grows with the work done after it, while the decision stays what it was. Recording the current assessment in the decision forced every update through supersession, which says the decision changed: superseding with the same statement lost the annotations and verdicts on the old record, warned what rested on it, and a check that statements are equal, applied in one diagnostic, hid conflicts and disagreed with cycle checks, explain and challenge. An annotation is the corpus''s form for later knowledge, and a raise only adds, so raises commute and parallel branches compose. Deriving the force like the lifecycle keeps each record''s own content fixed, which is what D-AD285KSDDDYT''s K2 protects: the recorded force never changes, and a successor''s default is still resolved when it is written, from its predecessors'' force as it then applies. Fifteen places read the stored force; one function, with a test that lists where the stored field may be read, leaves no place to decide by a force without raises. A raise is treated as every other annotation is: shown in its own entry, and left with its decision when that is superseded. The question rule was in the schema for the recorded force and in Go for the derived one; Go alone can state it on the derived force, so it is kept there only. Raises made annotations part of which decisions bind, but four callers each listed the kinds of record whose loss made an answer incomplete, and none listed annotations, so a broken annotation silently lowered a force; one list beside the derivation, tested by removing each kind and comparing Status, makes the next kind that bears on Status fail a test rather than a review. A decision that names no question is raised by a successor that names it: what a decision answers is part of its record, so that supersession records a change, and the rule on binding decisions stays one.'
+force: preferred
+scope:
+  include:
+  - spec/decision.schema.json
+  - spec/annotation.schema.json
+  - spec/semantics.md
+  - plugin/skills/chroniclr/SKILL.md
+  - internal/decision/deliberation.go
+  - internal/decision/records.go
+  - internal/corpus/projection.go
+  - internal/cli/lifecycle.go
+  - README.md
+context: 'D-KFX0QHARDEV6, on the same branch, had later reassessments recorded by superseding a decision with the same statement, and eight precedents were restated so, with a check that a relation to a decision superseded by an identical statement still holds. A further review of PR #23, pasted into the session without an author, showed that conflicts_with was then lost, that statement equality ignored scope, question, claims and relations, that annotations and verdicts of the old records no longer reached explain, challenge or the hooks, that the relation graph differed between checks, and that the end-of-turn question invited a record for every small increase. The person chose to remove the eight restating successors, drafts that recorded the same decisions, and to record their reassessments as raises: D-XJDEZP3D2RVF allows recording a draft again when it records the same decision, and these held no decision of their own but later knowledge, which belongs in annotations. D-DE5681QWE47Z, on the same branch, also warned when a successor bound less than a raised predecessor, named the raises in the force line, and kept the question rule in the schema beside the diagnostic. The person then asked for a design without special cases that reduces code; those three were rules for raises alone and were dropped. A further review of PR #23 at 2bed947, pasted into the session without an author, found that an unreadable annotation left resolve and the checks after a change complete, that the force line listed every raise in a part of the summary that is never cut, and that a decision without a question could not be raised.'
+criteria:
+- id: K1
+  text: What is known about a decision stays with it when its cost is reassessed
+  priority: must
+- id: K2
+  text: Validation and every query agree on how decisions relate
+  priority: must
+- id: K3
+  text: Each record means what it meant when written
+  priority: must
+- id: K4
+  text: Every reader of a decision's force decides by the same force
+  priority: must
+- id: K5
+  text: No rule or form that holds for raises alone
+  priority: high
+- id: K6
+  text: An answer that could depend on a record that cannot be read says it may be incomplete
+  priority: must
+options:
+- id: O1
+  text: Raise by annotation; derive the force as the strongest of recorded and raises, in one function; treat a raise as any annotation
+  chosen: true
+- id: O2
+  text: Supersede with the same statement, and treat a relation to such a decision as still holding
+  chosen: false
+  rejectedBecause: 'It says the decision changed when only knowledge about it did: annotations and verdicts stay with the old record, and equal statements are a syntactic proxy that hid conflicts and made the relation graph differ between checks. Chosen first, in D-KFX0QHARDEV6.'
+- id: O3
+  text: Make supersession by an identical decision a restatement that carries relations, annotations and verdicts
+  chosen: false
+  rejectedBecause: Every check and query would have to resolve restatements, cycle detection and conflicts included, for what an annotation already records.
+- id: O4
+  text: Carry a predecessor's raises into its successors
+  chosen: false
+  rejectedBecause: A successor is another decision whose own reversal decides its force; no other annotation passes to a successor.
+- id: O5
+  text: Warn when a successor binds less than a raised predecessor (raise-lost)
+  chosen: false
+  rejectedBecause: It watched raises alone, though any annotation recorded on another branch stays with a decision superseded there, and it warned for good on a weakening that was meant. Chosen in D-DE5681QWE47Z.
+- id: O6
+  text: Name the raising annotations in the force line
+  chosen: false
+  rejectedBecause: The line is shown whole in every summary, so naming them needed a bound of its own; the annotation's entry already says what it does, as a verdict's says it marks a claim. Chosen in D-DE5681QWE47Z.
+- id: O7
+  text: Add annotations to each caller's list of kinds
+  chosen: false
+  rejectedBecause: Four lists would still each follow the derivation by hand, which is how annotations were missed.
+- id: O8
+  text: Let an annotation raise a decision that names no question
+  chosen: false
+  rejectedBecause: A binding decision without a question escapes the check for competing answers; the rule would hold for decisions recorded binding and not for raised ones.
+arguments:
+- option: O2
+  criterion: K1
+  stance: con
+  text: The annotations on D-JP586V5BNGJT and D-WNTJT52TCHBF no longer reached explain once they were restated.
+- option: O1
+  criterion: K4
+  stance: pro
+  text: A test fails when the stored force is read outside the places listed for it.
+  claims:
+  - C2
+- option: O5
+  criterion: K5
+  stance: con
+  text: No diagnostic watches other annotations left with a decision superseded on another branch.
+  claims:
+  - C4
+claims:
+- id: C1
+  text: Before this change, fifteen places outside the corpus read a decision's stored force.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: rg -n "\.Force\b" --type go on feature/reversal
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: TestARaiseKeepsTheDecision, TestABindingDecisionNamesItsQuestion, TestARaiseIsWhatSupersedeKeeps and TestTheRecordedForceIsReadOnlyWhereItIsMeant pass, and fail when raises are ignored, when the question rule uses the recorded force or is off, when the annotation entry hides a raise, when annotate accepts a raise of a decision not current, and when supersede uses the recorded force.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/projection_test.go, internal/corpus/force_test.go and internal/cli/cli_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: An architecturally significant requirement is one whose reversal later means large rework, and the agent should judge it.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: message in the session that added consequences.reversal
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C4
+  text: The person asked that this PR avoid ad hoc and case-by-case handling and aim for a simple design that reduces code.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: message in the session, 2026-12-08
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C5
+  text: TestStatusKindsAreWhatStatusIsDerivedFrom fails when decisions, withdrawals or annotations are left out of statusKinds; TestEditTellsWhenTheDecisionsCouldNotAllBeRead refuses an edit once for a broken decision, withdrawal or annotation and not for a broken question or reframing.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/force_test.go and internal/claudecode/hooks_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - A decision costlier to undo than when made is raised in place, and agents are told of it with everything recorded about it.
+  - A record that binds without naming its question is refused when written and reported by validate, by the same diagnostic whatever made it binding.
+  acceptedTradeoffs:
+  - A decision's force as it applies depends on its annotations, as its lifecycle depends on withdrawals and successors; the record keeps the force it was written with.
+  - A raise recorded on one branch on a decision another branch supersedes stays with the old decision, unreported, like any annotation.
+  - A decision with force preferred or required and no question is now readable and fails validation, where before it could not be read.
+  - On a file covered by more binding decisions than eight, which ones an edit requires is decided by force and then ID.
+  - Raising a decision that names no question replaces it, so its annotations stay with the old record.
+  reversal: Raises are annotations published into every corpus that uses them; without the derivation they would bind nothing, and the decisions raised would have to be superseded instead. The field force of annotations could not be removed from the schema without leaving those records unreadable.
+reconsiderWhen:
+- text: Raises are often disputed, or decisions costly to undo are left unraised.
+- text: Raises are often lost to supersessions on other branches, so successors bind less than what was built on them calls for.
+- text: Binding decisions covering a file often exceed eight, so which costly decisions an edit requires is decided by ID.
+supersedes:
+- D-1XRC2D35RK0F
+recorded:
+  at: '2026-12-08T01:01:49Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: d6f2431847913789015d40b308e9be296505de9e

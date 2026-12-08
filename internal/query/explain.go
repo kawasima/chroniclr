@@ -144,5 +144,5 @@ func (e *Explanation) ContentHash() string {
 // withdrawal, a successor, a related decision or an annotation. Explain and
 // challenge both read all of those, so they share this list.
 func aroundDecision(c *corpus.Corpus) []corpus.Diagnostic {
-	return c.Unreadable(decision.KindQuestion, decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation, decision.KindReframing)
+	return c.Unreadable()
 }

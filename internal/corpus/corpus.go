@@ -276,7 +276,7 @@ func (c *Corpus) Lookup(ref string) (*decision.Decision, error) {
 	// name: not found and could not be read are different answers, and a
 	// prefix is only unique if it is unique among both.
 	var unreadable []Diagnostic
-	for _, d := range c.Unreadable(decision.KindDecision) {
+	for _, d := range c.unreadable(decision.KindDecision) {
 		// A directory that could not be read may hold any ID.
 		if len(d.Subjects) == 0 || strings.HasPrefix(d.Subjects[0], ref) {
 			unreadable = append(unreadable, d)

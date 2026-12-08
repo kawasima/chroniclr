@@ -812,7 +812,7 @@ func tellUnreadable(n *notice, s *session.Context, root string, ds []corpus.Diag
 	for _, d := range ds {
 		ls = append(ls, "- "+plain.OneLine(d.Message))
 	}
-	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d decision or withdrawal file(s)%s, so the decisions listed for this code may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
+	shown, reached := n.list(fmt.Sprintf("Chroniclr could not read %d record file(s)%s, so the decisions listed for this code, or their force, may be incomplete or out of date:", len(ds), inCorpus(root, inv, several)), ls, nil, inv.Cmd("validate", "--page", "1"),
 		"Fix or report the file(s) if you can; otherwise keep in mind that a decision may cover this code without being listed.")
 	deliveredProblems(s, root, ds, shown, reached)
 	return reached

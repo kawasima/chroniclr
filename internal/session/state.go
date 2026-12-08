@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
-	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/digest"
 	"github.com/kawasima/chroniclr/internal/filelock"
 	"github.com/kawasima/chroniclr/internal/render"
@@ -727,7 +726,7 @@ func (s *Context) Reached(root string, d corpus.Diagnostic, r Reach) {
 // read, a problem missing may be one it holds, not one fixed, and none is
 // dropped.
 func (s *State) Loaded(c *corpus.Corpus) {
-	if len(c.Unreadable(decision.KindQuestion, decision.KindDecision, decision.KindReframing, decision.KindWithdrawal, decision.KindAnnotation)) > 0 {
+	if len(c.Unreadable()) > 0 {
 		return
 	}
 	s.Context.Forget(c.Root, c.Diagnostics)

@@ -174,7 +174,7 @@ func TestAFileWhereRecordsBelongIsAnUnreadableKind(t *testing.T) {
 	root := newRoot(t)
 	os.WriteFile(filepath.Join(root, DirName, "withdrawals"), []byte("x"), 0o644)
 	c := Load(root)
-	if u := c.Unreadable(decision.KindWithdrawal); len(u) != 1 || !strings.Contains(u[0].Message, ".chroniclr/withdrawals could not be read") {
+	if u := c.unreadable(decision.KindWithdrawal); len(u) != 1 || !strings.Contains(u[0].Message, ".chroniclr/withdrawals could not be read") {
 		t.Errorf("unreadable withdrawals: %+v", u)
 	}
 	// Any ID may be among decisions that could not be listed.

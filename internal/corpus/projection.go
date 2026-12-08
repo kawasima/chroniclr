@@ -281,7 +281,7 @@ func (c *Corpus) checkCurrent() {
 		}
 		if c.Force(id).MustExplain() && c.Decisions[id].Question == "" {
 			c.report(SeverityError, "binding-without-question", c.RecordPath(id), []string{id}, []string{key("binding-without-question", id)},
-				"%s is %s but answers no question; a binding decision names the question it answers", id, c.Force(id))
+				"%s is %s but answers no question; a binding decision names the question it answers, so supersede it with one that names it", id, c.Force(id))
 		}
 	}
 }
@@ -518,10 +518,22 @@ func (c *Corpus) DiagnosticsFor(ids ...string) []Diagnostic {
 	return out
 }
 
-// Unreadable returns the files of the given kinds that could not be read.
-// A query that depends on records of those kinds cannot be sure its answer
-// is complete while any exist.
-func (c *Corpus) Unreadable(kinds ...decision.Kind) []Diagnostic {
+// Unreadable returns every record file that could not be read. A query
+// that depends on all of the records cannot be sure its answer is complete
+// while any exist.
+func (c *Corpus) Unreadable() []Diagnostic { return slices.Clone(c.loadProblems) }
+
+// statusKinds are the kinds of record a decision's Status is derived from:
+// whether it is current and the force it binds with. The list is held to
+// the derivation by a test that removes each kind and compares.
+var statusKinds = []decision.Kind{decision.KindDecision, decision.KindWithdrawal, decision.KindAnnotation}
+
+// UnreadableForStatus returns the files that could not be read and could
+// change a decision's Status. An answer about which decisions apply, and
+// how strongly, is complete only when there are none.
+func (c *Corpus) UnreadableForStatus() []Diagnostic { return c.unreadable(statusKinds...) }
+
+func (c *Corpus) unreadable(kinds ...decision.Kind) []Diagnostic {
 	var out []Diagnostic
 	for _, d := range c.loadProblems {
 		if slices.Contains(kinds, d.kind) {

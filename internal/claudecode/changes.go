@@ -12,7 +12,6 @@ import (
 	"unicode"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
-	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
 )
@@ -102,7 +101,7 @@ func (h *handler) unreadChanges(s *session.State, root string, rels []string, re
 		if t.inCorpusDir() {
 			continue
 		}
-		g.unreadable = c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
+		g.unreadable = c.UnreadableForStatus()
 		ds, res := pending(t, hashes)
 		g.complete = g.complete && ok && res.Complete
 		required, beyond := requiredReading(ds, render.MaxRequired)

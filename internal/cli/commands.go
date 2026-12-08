@@ -164,7 +164,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Incomplete: not every spelling of %s could be found (%s). Listed are the decisions whose scopes hold %s; a spelling not found could put it in the scope of another, or in an exclusion of one listed.\n\n", shown, unspelled, words(rels))
 	}
 	if !res.Complete {
-		fmt.Fprintf(&b, "Incomplete: %d decision or withdrawal file(s) could not be read, so decisions covering %s may be missing or out of date:\n", len(res.Unreadable), shown)
+		fmt.Fprintf(&b, "Incomplete: %d record file(s) could not be read, so decisions covering %s, or their force, may be missing or out of date:\n", len(res.Unreadable), shown)
 		for _, d := range res.Unreadable {
 			fmt.Fprintf(&b, "- %s\n", plain.OneLine(d.Message))
 		}

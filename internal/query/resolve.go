@@ -22,9 +22,10 @@ type Match struct {
 // with whether the corpus could be searched completely.
 type Resolution struct {
 	Matches []Match
-	// Complete is false when decision or withdrawal files could not be
-	// read: one of them might cover the path, or withdraw a match. It says
-	// nothing about decisions that were never recorded.
+	// Complete is false when a file that could change which decisions apply
+	// or their force could not be read (corpus.UnreadableForStatus): it might
+	// cover the path, withdraw a match or raise one. It says nothing about
+	// decisions that were never recorded.
 	Complete bool
 	// Unreadable lists the files that make the resolution incomplete.
 	Unreadable []corpus.Diagnostic
@@ -35,7 +36,7 @@ type Resolution struct {
 // ID. Superseded and withdrawn decisions are history: explain still shows
 // them, but they no longer apply. Files under .chroniclr/ are never in scope.
 func Resolve(c *corpus.Corpus, rels ...string) Resolution {
-	unreadable := c.Unreadable(decision.KindDecision, decision.KindWithdrawal)
+	unreadable := c.UnreadableForStatus()
 	res := Resolution{Complete: len(unreadable) == 0, Unreadable: unreadable}
 	for _, rel := range rels {
 		if corpus.InCorpusDir(rel) {
