@@ -26,13 +26,23 @@ func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
 	t.Parallel()
 	nfc, nfd := "café", "café"
 	type names struct{ indexed, stored, asked []string }
+	one := func(i, s, a string) names { return names{[]string{i}, []string{s}, []string{a}} }
 	var cases []names
-	for _, family := range [][]string{{"module", "MODULE", "MoDuLe"}, {"ärea", "Ärea"}, {nfc, nfd}} {
-		for _, i := range family {
-			for _, s := range family {
-				for _, a := range family {
-					cases = append(cases, names{[]string{i}, []string{s}, []string{a}})
-				}
+	// Names that differ in case are compared by a key that folds them
+	// alike whichever is which, so what varies is which of the three are
+	// spelled alike: all, two of them in each way, or none.
+	for _, f := range [][]string{{"module", "MODULE", "MoDuLe"}, {"ärea", "Ärea"}} {
+		cases = append(cases, one(f[0], f[0], f[0]), one(f[0], f[0], f[1]), one(f[0], f[1], f[0]), one(f[1], f[0], f[0]))
+		if len(f) > 2 {
+			cases = append(cases, one(f[0], f[1], f[2]))
+		}
+	}
+	// Git on macOS writes a decomposed name composed, one way only, so
+	// which name is which matters: every combination.
+	for _, i := range []string{nfc, nfd} {
+		for _, s := range []string{nfc, nfd} {
+			for _, a := range []string{nfc, nfd} {
+				cases = append(cases, one(i, s, a))
 			}
 		}
 	}
@@ -43,6 +53,12 @@ func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
 	for _, c := range cases {
 		t.Run(fmt.Sprintf("%q/%q/%q", c.indexed, c.stored, c.asked), func(t *testing.T) {
 			t.Parallel()
+			if !oneDirectory(t, c.indexed, c.stored, c.asked) {
+				if os.Getenv("CHRONICLR_CASEFOLD") != "" && foldAlike(c.indexed, c.stored, c.asked) {
+					t.Fatal("a file system that folds case tells names apart that differ only in case")
+				}
+				t.Skip("the file system tells these names apart")
+			}
 			top, _ := filepath.EvalSymlinks(t.TempDir())
 			indexed := filepath.Join(append([]string{top}, c.indexed...)...)
 			put(t, filepath.Join(indexed, "a"), "a\n")
@@ -66,14 +82,6 @@ func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
 				at = filepath.Join(at, name)
 			}
 			asked := filepath.Join(append([]string{top}, c.asked...)...)
-			for _, p := range []string{indexed, asked} {
-				if fi, err := os.Stat(p); err != nil || !os.SameFile(fi, mustStat(t, at)) {
-					if os.Getenv("CHRONICLR_CASEFOLD") != "" && strings.EqualFold(p, at) {
-						t.Fatalf("%s is not %s", p, at)
-					}
-					t.Skip("the file system tells these names apart")
-				}
-			}
 			before, err := Take(asked, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -89,6 +97,41 @@ func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// oneDirectory reports whether the file system takes the names indexed and
+// asked for a directory stored under the names stored, level by level, as
+// the subtests above make it, without Git.
+func oneDirectory(t *testing.T, indexed, stored, asked []string) bool {
+	top := t.TempDir()
+	at := top
+	for i, name := range stored {
+		if err := os.Mkdir(filepath.Join(at, indexed[i]), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.Rename(filepath.Join(at, indexed[i]), filepath.Join(at, "tmp"))
+		os.Rename(filepath.Join(at, "tmp"), filepath.Join(at, name))
+		at = filepath.Join(at, name)
+	}
+	want := mustStat(t, at)
+	for _, names := range [][]string{indexed, asked} {
+		fi, err := os.Stat(filepath.Join(append([]string{top}, names...)...))
+		if err != nil || !os.SameFile(fi, want) {
+			return false
+		}
+	}
+	return true
+}
+
+// foldAlike reports whether the names differ, level by level, in case
+// only.
+func foldAlike(indexed, stored, asked []string) bool {
+	for i := range stored {
+		if !strings.EqualFold(indexed[i], stored[i]) || !strings.EqualFold(asked[i], stored[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // A directory Git names that only differs in case from the one watched is

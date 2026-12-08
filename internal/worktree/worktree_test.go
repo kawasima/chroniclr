@@ -335,9 +335,12 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		config         []string // git config key value, set first
 		before, during step
 		want           []string
-		// compared is whether Git compares a file with the earlier HEAD,
-		// through the throwaway index, rather than the status settling it.
-		compared bool
+		// settings runs the case again with the repository keeping its
+		// index otherwise, for a file Git compares with the earlier HEAD
+		// through the throwaway index after it changed: one of each kind of
+		// entry, a file, a symbolic link and a file marked in the index, is
+		// what a setting the throwaway index took would change.
+		settings bool
 	}{
 		{name: "an edit", during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
 		{name: "an edit committed in the same step", during: steps(edit("sub/a", "x\n"), commit), want: []string{"sub/a"}},
@@ -345,30 +348,30 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		{name: "an observed edit changed again as it is committed", before: edit("sub/a", "x\n"), during: steps(edit("sub/a", "y\n"), commit), want: []string{"sub/a"}},
 		{name: "an observed deletion committed", before: remove("sub/a"), during: commit},
 		{name: "an observed rename committed", before: func(t *testing.T, top string) { must(os.Rename(at(top, "sub", "a"), at(top, "sub", "c")))(t, top) }, during: commit},
-		{name: "reset --soft", compared: true, before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
-		{name: "reset --mixed", compared: true, before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
-		{name: "reset --mixed leaving an added file untracked", compared: true, before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --soft", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
+		{name: "reset --mixed", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --mixed leaving an added file untracked", before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
 		{name: "reset --hard", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--hard", "HEAD~1"), want: []string{"sub/a"}},
-		{name: "rm --cached", compared: true, during: git("rm", "-q", "--cached", "sub/a")},
-		{name: "rm --cached, then changed", compared: true, during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
-		{name: "staged, then restored in the working tree", compared: true, during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
+		{name: "rm --cached", during: git("rm", "-q", "--cached", "sub/a")},
+		{name: "rm --cached, then changed", settings: true, during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "staged, then restored in the working tree", during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
 		{name: "an edit staged", during: steps(edit("sub/a", "x\n"), git("add", "sub/a")), want: []string{"sub/a"}},
 		{name: "a new file staged, then deleted", during: steps(edit("sub/n", "n\n"), git("add", "sub/n"), remove("sub/n"))},
 		{name: "a new file", during: edit("sub/n", "n\n"), want: []string{"sub/n"}},
 		{name: "chmod +x", during: func(t *testing.T, top string) { must(os.Chmod(at(top, "sub", "a"), 0o755))(t, top) }, want: modeChange(t, "sub/a")},
 		// Git compares by the repository's filters: line endings a clean
 		// filter removes are no difference.
-		{name: "line endings a filter removes", compared: true, config: []string{"filter.lf.clean", "tr -d '\\r'"},
+		{name: "line endings a filter removes", config: []string{"filter.lf.clean", "tr -d '\\r'"},
 			before: steps(edit(".gitattributes", "sub/a filter=lf\n"), commit),
 			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "a\r\n"))},
 		{name: "a symbolic link changed", before: steps(symlink("a", "sub/l"), commit), during: symlink("b", "sub/l"), want: []string{"sub/l"}},
 		// Review of PR #18: links compared with the earlier HEAD.
-		{name: "rm --cached of a symbolic link", compared: true, before: steps(symlink("a", "sub/l"), commit), during: git("rm", "-q", "--cached", "sub/l")},
-		{name: "rm --cached of a symbolic link, then retargeted", compared: true, before: steps(symlink("a", "sub/l"), commit),
+		{name: "rm --cached of a symbolic link", before: steps(symlink("a", "sub/l"), commit), during: git("rm", "-q", "--cached", "sub/l")},
+		{name: "rm --cached of a symbolic link, then retargeted", settings: true, before: steps(symlink("a", "sub/l"), commit),
 			during: steps(git("rm", "-q", "--cached", "sub/l"), symlink("b", "sub/l")), want: []string{"sub/l"}},
 		// Review of PR #18: paths are files, not patterns; one that Git
 		// would read as a pattern must not hide another file's change.
-		{name: "files named like pathspecs", compared: true, before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
+		{name: "files named like pathspecs", before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
 			during: steps(git("--literal-pathspecs", "rm", "-q", "--cached", "--", "sub/a", ":(glob)g", ":x"), remove("sub/a")), want: []string{"sub/a"}},
 	}
 	// Review of PR #19: Git takes a file the index marks as assumed
@@ -423,18 +426,18 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 				config         []string
 				before, during step
 				want           []string
-				compared       bool
-			}{name: label + ", " + c.name, before: c.before, during: c.during, want: c.want, compared: true})
+				settings       bool
+			}{name: label + ", " + c.name, before: c.before, during: c.during, want: c.want, settings: mark != "" && c.name == "marked as it is changed"})
 		}
 	}
 	// Review of PR #18: what is reported and what is left behind do not
-	// depend on how the repository keeps its index. Cases that Git compares
-	// with the earlier HEAD run again with these settings, set for the
-	// observation only, after the case's own Git commands.
+	// depend on how the repository keeps its index. The cases marked run
+	// again with these settings, set for the observation only, after the
+	// case's own Git commands.
 	const indexSettings = "[core]\n\tignoreStat = true\n\tsplitIndex = true\n\tuntrackedCache = true\n[index]\n\tsparse = true\n"
 	for _, tc := range cases {
 		variants := []string{""}
-		if tc.compared {
+		if tc.settings {
 			variants = append(variants, indexSettings)
 		}
 		for _, settings := range variants {
