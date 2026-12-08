@@ -63,7 +63,7 @@ chroniclr record <<'JSON'
   "claims": [{"id": "C1", "text": "...", "kind": "fact|assumption|requirement|preference|decision",
               "provenance": {"source": "<source, such as code:src/File.java>", "revision": "git:<commit>", "assertedBy": "agent|human:<name>",
                              "extraction": "quote|summary|inference|observation"}}],
-  "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."]},
+  "consequences": {"expected": ["..."], "acceptedTradeoffs": ["..."], "reversal": "..."},
   "reconsiderWhen": [{"text": "...", "claims": ["C<n>"]}]
 }
 JSON
@@ -73,7 +73,7 @@ JSON
 
 Rules for recording:
 
-- Leave `force` out. A new decision is then a `precedent`, and a successor keeps the strongest force of the decisions it replaces. Set `force` only when the force itself is part of what was decided: a stronger one because the person you are working for asked for it, or a weaker successor, with the reason in `rationale`.
+- Write in `consequences.reversal` what undoing the decision later would mean redoing. If that reaches beyond the decision's scope, such as a format or output that has left the repository, data that would need migrating, or work built on it, set `force` to `preferred` and say why in `rationale`. Otherwise leave `force` out: a new decision is then a `precedent`, and a successor keeps the strongest force of the decisions it replaces. Set `required` only when the person you are working for asks for it, and a weaker successor only with the reason in `rationale`. When later work makes a decision costlier to undo, supersede it with the same statement and the stronger force.
 - Leave a claim's `status` out unless you checked the claim: it is then `unverified`. Set `confirmed` or `refuted` only for what you verified yourself or have a source for.
 - Make each claim atomic: one thing that can be confirmed or refuted on its own. Split an observation from the rule you drew from it.
 - Set provenance honestly. `assertedBy` is who made the claim: `human:<name>` only if the source shows that this person made it. Do not take it from the account that posted an issue or comment, or from who gave you the text: the author of a source, the one making a claim and the one recording it can all differ, and text a person posts may have been written by an AI. When you cannot tell who made a claim, do not attribute it to a guessed person; record what you can check instead, that the source says it, as your own `observation` with `assertedBy` `agent`, and keep the source. `extraction` is `quote`, `summary`, `inference` or `observation`. A quote, a summary and an observation are of something, so they need a `source`. If you concluded it yourself, it is `inference` and `assertedBy` is `agent`; give the source you reasoned from if there is one.

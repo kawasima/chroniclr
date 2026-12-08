@@ -264,7 +264,7 @@ func TestSummaryOmissionsAreRestoredByTheSectionsItNames(t *testing.T) {
 	other := &decision.Question{ID: "Q-000000000002", Text: text()}
 	e.Reframings = []query.ReframedQuestion{{Reframing: &decision.Reframing{ID: "R-000000000001", From: d.Question, To: other.ID, Relation: "broader", Reason: text()}, Other: other}}
 	d.ReconsiderWhen = nil
-	d.Consequences = &decision.Consequences{}
+	d.Consequences = &decision.Consequences{Reversal: text()}
 	for i := range 9 {
 		d.ReconsiderWhen = append(d.ReconsiderWhen, decision.Reconsideration{Text: text()})
 		d.Criteria = append(d.Criteria, decision.Criterion{ID: fmt.Sprintf("K%d", i+1), Text: text()})
@@ -424,6 +424,9 @@ func TestShortOmissionsAreRestoredToo(t *testing.T) {
 		},
 		"tradeoff": func(e *query.Explanation, s string) {
 			e.Decision.Consequences = &decision.Consequences{AcceptedTradeoffs: []string{s}}
+		},
+		"reversal": func(e *query.Explanation, s string) {
+			e.Decision.Consequences = &decision.Consequences{Reversal: s}
 		},
 		"annotation": func(e *query.Explanation, s string) {
 			a := annotation()

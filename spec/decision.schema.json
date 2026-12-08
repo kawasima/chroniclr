@@ -175,6 +175,10 @@
           "items": {
             "type": "string"
           }
+        },
+        "reversal": {
+          "$ref": "#/$defs/text",
+          "description": "What undoing the decision later would mean redoing."
         }
       }
     },

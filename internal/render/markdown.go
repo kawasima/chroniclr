@@ -326,6 +326,9 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 		for _, x := range cq.AcceptedTradeoffs {
 			consequences = append(consequences, "Accepted trade-off: "+x)
 		}
+		if cq.Reversal != "" {
+			consequences = append(consequences, "Undoing it means redoing: "+cq.Reversal)
+		}
 	}
 	add(list("Expected consequences", "consequences", len(consequences), func(i int) entry {
 		return entry{head: "- " + indent(consequences[i], "  ") + "\n"}

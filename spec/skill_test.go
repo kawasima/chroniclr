@@ -73,6 +73,7 @@ var exampleFields = map[string]map[string]field{
 		"/claims/*/provenance/extraction":   {choice, "quote|summary|inference|observation", "decision.schema.json#/$defs/provenance/properties/extraction"},
 		"/consequences/expected/*":          {rule: text},
 		"/consequences/acceptedTradeoffs/*": {rule: text},
+		"/consequences/reversal":            {rule: text},
 		"/reconsiderWhen/*/text":            {rule: text},
 		"/reconsiderWhen/*/claims/*":        {rule: placeholder},
 	},

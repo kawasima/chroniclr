@@ -61,7 +61,7 @@ The CLI upholds immutability and atomic creation, for drafts as for published re
 - `options` are the answers considered. Every option states `chosen`, and exactly one is `true`. A rejected option may say why in `rejectedBecause`.
 - `arguments` are reasons for (`pro`) or against (`con`) an option, optionally with respect to a criterion, resting on claims.
 - `claims` are the statements the arguments rest on. See below.
-- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly.
+- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly, and in `reversal` what undoing the decision later would mean redoing.
 - `reconsiderWhen` states what would justify revisiting the decision, with at least one condition. It is what keeps a recorded decision revisable rather than fixed.
 - `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual.
 
@@ -77,7 +77,7 @@ A decision answers at most one question. A decision without a question is allowe
 | `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
 | `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
 
-`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
+`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision whose reversal reaches beyond its scope, into what has left the repository, data that would need migrating or work built on it, is recorded as at least `preferred`, so that it is read before every edit in its scope: what is costly to undo is what an agent must not miss. The recorder judges this from what undoing the decision would mean redoing, and states it in `reversal`; who asked for the decision and how many decisions rest on it are not the measure. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
 
 ### Scope
 

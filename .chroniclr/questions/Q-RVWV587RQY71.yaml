@@ -1,0 +1,8 @@
+id: Q-RVWV587RQY71
+text: How does the corpus tell the decisions an agent must not miss from the rest?
+background: Decisions are recorded without limit, since agents read them, unlike ADRs kept to architecturally significant requirements so people could read them all. An agent that cannot tell which decisions are significant drops what matters among the rest.
+recorded:
+  at: '2026-12-08T00:12:08Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: f2218aed2bc045f843eaa0d86a2fda3578aa080e
