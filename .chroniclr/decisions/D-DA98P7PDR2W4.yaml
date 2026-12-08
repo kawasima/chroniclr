@@ -1,0 +1,47 @@
+id: D-DA98P7PDR2W4
+question: Q-YRNFAZHAWMC5
+statement: The revision read of an examined source is trusted for seven days; sources pending reads again up to twenty examined sources whose last read is older, those read longest ago first, and when a read finds other content without a later change time, the time it was found stands for when the source changed.
+rationale: A deletion changes content without changing what a listing reports, so only reading the source again finds it. Reading every examined source at every refresh would cost a call per source per run; a week bounds how long a deletion goes unseen and twenty per run bounds the calls, oldest first so every source comes round. Dating the change by when it was found lets settleAfter and maxDeferral apply to it as to any other change, rather than leaving it dated before the examination it changes.
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+context: The final review of feature/source-examination found that Observe kept the revision when ChangedAt did not grow, so a deleted comment was never detected; fixed in 59021c6.
+options:
+- id: O1
+  text: Read examined sources again after a week, twenty per run, oldest first
+  chosen: true
+- id: O2
+  text: Read every examined source at every refresh
+  chosen: false
+  rejectedBecause: Calls grow with every source ever examined, at every run.
+- id: O3
+  text: Ask the adapter for deletion events
+  chosen: false
+  rejectedBecause: GitHub's GraphQL API offers no deletion events for comments, and the protocol would need a new operation every adapter must answer.
+claims:
+- id: C1
+  text: 'TestADeletionIsFoundWhenTheSourceIsReadAgain passes: a deleted comment is not seen before seven days and is seen as changed after, due a week from when it was found.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:59021c6
+consequences:
+  expected:
+  - A deletion in an examined source is reported within a week of the first sources pending after it, when few sources are examined.
+  acceptedTradeoffs:
+  - With more than twenty stale sources per run, a deletion may take longer to be seen.
+  - Each run may make up to twenty extra reads.
+  reversal: Only the refresh and its tests depend on it; the cache field ReadAt would be left unused.
+reconsiderWhen:
+- text: A source kind reports deletions in its listing.
+- text: Twenty reads per run costs noticeably in API quota or time.
+recorded:
+  at: '2026-12-08T04:34:43Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

@@ -1,0 +1,8 @@
+id: Q-YRNFAZHAWMC5
+text: How is a change to an examined source found when nothing a listing reports of it changes?
+background: 'Issue #24 asks that changes to a source, deletions included, be detected. A listing reports when a source last changed; deleting a comment on GitHub does not move it.'
+recorded:
+  at: '2026-12-08T04:34:43Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

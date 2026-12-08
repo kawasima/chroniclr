@@ -1,0 +1,59 @@
+id: D-EWC0NYTW2S7M
+question: Q-WFFTD8HH2A7J
+statement: The built-in GitHub adapter runs gh api graphql with the X-Github-Next-Global-ID header, identifies every source by its next-format node ID as github:<host>:<node ID>, resolves owner/repo#N and URLs to that ID by one lookup, and lists issues and pull requests by an updatedAt cursor and discussions in full; it treats any GraphQL error beside data as a failure, except NOT_FOUND in a lookup.
+rationale: gh carries the user's login and host settings, so Chroniclr holds no token. A node ID survives renames and transfers, which owner/repo#N does not, and the next format is the one GitHub keeps issuing. GraphQL reads a source with its comments, review threads and replies in a few paged calls and gives updatedAt for listing; REST would need a call per kind of comment. Discussions have no updatedAt filter, so they are listed whole and dated from their latest comments. GitHub answers the parts of a query it can, so an error beside data means a source read in part, which must not be hashed as the whole.
+force: precedent
+scope:
+  include:
+  - internal/source/github/**
+  exclude:
+  - '**/*_test.go'
+context: 'Designed for issue #24 on feature/source-examination. The final review of the branch found a query asking a field of a type that lacks it, which GitHub refuses, and partial errors being ignored; both are fixed in 59021c6.'
+options:
+- id: O1
+  text: gh api graphql, by next-format node ID
+  chosen: true
+- id: O2
+  text: gh api REST, by owner/repo/number
+  chosen: false
+  rejectedBecause: Numbers change with transfers and renames, and each kind of comment is a separate paged endpoint.
+- id: O3
+  text: An HTTP client of Chroniclr's own with a token
+  chosen: false
+  rejectedBecause: Chroniclr would have to hold credentials and host settings that gh already holds.
+claims:
+- id: C1
+  text: 'With the next-format header, resolving cli/cli#14621 and #14975 returned I_ and D_ node IDs, a discussion was read with its comments, and a later page of replies asked of DiscussionComment succeeded.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: live run of the adapter against github.com/cli/cli
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:59021c6
+- id: C2
+  text: The user accepted that the GitHub adapter may require gh.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: conversation of session 444836e4-2e60-4bad-8724-1b44f95d3b58
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: GitHUbのアダプタはghコマンド前提でいいかな。
+consequences:
+  expected:
+  - A renamed repository or transferred issue keeps its source ID.
+  acceptedTradeoffs:
+  - Without gh, or logged out, GitHub sources are unavailable and reported so.
+  - Discussions are listed whole each time, which costs more calls on repositories with many.
+  reversal: Source IDs are stored in examinations published in corpora; changing the ID form would leave those examinations naming sources that no longer resolve.
+reconsiderWhen:
+- text: GitHub retires the next-format node IDs or the header.
+- text: gh stops offering api graphql or the user's hosts cannot use it.
+recorded:
+  at: '2026-12-08T04:34:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

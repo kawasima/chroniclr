@@ -2,6 +2,7 @@ package decision
 
 import (
 	"errors"
+	"slices"
 )
 
 // Withdrawal takes a decision out of effect without replacing it.
@@ -53,6 +54,36 @@ type Reframing struct {
 func (r *Reframing) Validate() error {
 	if r.From == r.To {
 		return errors.New("from and to are the same question")
+	}
+	return nil
+}
+
+// Examination records that a source outside the corpus, such as an issue or
+// a discussion, was examined at a revision, and what came of it: the records
+// that express it, or why there was nothing to record. Examining the source
+// again adds an examination that names this one in Previous; the
+// examinations of a source that no other names are its heads. An
+// examination changes no decision's force or lifecycle.
+type Examination struct {
+	ID string `json:"id" yaml:"id"`
+	// Source is the source's identity as its adapter assigns it.
+	Source string `json:"source" yaml:"source"`
+	// Locator is where the source was found when it was examined, for people.
+	Locator string `json:"locator,omitempty" yaml:"locator,omitempty"`
+	// Revision is the revision that was read, as its adapter gave it.
+	Revision   string   `json:"revision" yaml:"revision"`
+	Previous   []string `json:"previous,omitempty" yaml:"previous,omitempty"`
+	Records    []string `json:"records,omitempty" yaml:"records,omitempty"`
+	References []string `json:"references,omitempty" yaml:"references,omitempty"`
+	// Reason says why the source holds nothing to record; it is given
+	// exactly when Records is empty.
+	Reason   string   `json:"reason,omitempty" yaml:"reason,omitempty" render:"text"`
+	Recorded Recorded `json:"recorded" yaml:"recorded"`
+}
+
+func (x *Examination) Validate() error {
+	if slices.Contains(x.Previous, x.ID) {
+		return errors.New("an examination cannot name itself in previous")
 	}
 	return nil
 }

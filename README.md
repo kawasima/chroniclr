@@ -97,6 +97,9 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `withdraw <ID> --reason ...` | Take a decision out of effect without replacing it |
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
+| `sources pending [--offline] [--json]` | Bring the catalogs of outside sources up to date and list those that need examining: pending, deferred, unknown, unresolved or not authorized. It says when its answer is incomplete; `--offline` runs no adapter |
+| `sources read <source or locator> [--page N]` | Read a source whole, with its heads, the records earlier examinations named, its references and what changed since it was last examined |
+| `examine` | Record that a source was examined at a revision read here (JSON on stdin); `previous` must name the source's current heads |
 | `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
 | `explain <ID> [--section S [--of H] [--page N]]` | Show a summary of a decision; `--section` prints one part in full, as the summary names them, and `--of`, given in the summary's command for the sections, refuses a section of something other than what the summary showed |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |
@@ -109,6 +112,36 @@ Decision IDs can be abbreviated to any unique prefix. Most commands accept `--js
 
 A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `required` or `preferred` decision also needs a `question`. Commands that write records hold a lock on the corpus and refuse a record that would add a problem, such as a second current answer to a question.
 
+## Outside sources
+
+Decisions also live in GitHub issues, pull requests and discussions, and in other places people keep deciding. Chroniclr finds the ones the corpus has not yet examined, and the agent reads them and records what came of each as an examination (`X-` records): the questions, decisions or annotations it drew, or why there was nothing to draw. People do not have to label, close or hand over a thread for it to be found.
+
+Name the kinds of source a corpus uses in `.chroniclr/config.yaml`:
+
+```yaml
+schemaVersion: 1
+sources:
+  github:
+    settleAfter: 7d   # a thread is examined once it has been quiet this long
+    maxDeferral: 30d  # however active, it waits at most this long
+```
+
+The `github` kind runs [`gh`](https://cli.github.com/) with its login, on the host of the repository's `origin` remote, and lists the issues, pull requests and discussions of that repository. It observes only on that host, as `<host>/<login>`: a reference to another host's issue is reported as names nothing the adapter can see, and a grant of a repository on another host lets nothing of it be imported. Another kind `<kind>` runs `chroniclr-source-<kind>` on `PATH`; [`spec/source-protocol.md`](spec/source-protocol.md) defines what it answers. Hooks never run an adapter: `chroniclr sources pending` lists and reads, and the hooks tell from what it kept, with the account each kind was observed as, at the start of a session and at the end of a turn whose work refers to a source that needs examining or that the corpus may not import.
+
+A corpus may import the GitHub issues, pull requests and discussions of its own origin repository without asking. Anything else, another repository, another host or another kind of source, needs a grant in your own `imports.yaml`, under `$CHRONICLR_CONFIG_DIR` or `chroniclr/` in your configuration directory; nothing in a repository can grant it:
+
+```yaml
+imports:
+  - into: github.com/acme/app
+    from: [github:github.com/acme/*, notion:workspace/engineering]
+```
+
+`from` holds scopes, each starting with its kind and a colon, where `*` matches within one path segment. A kind that no grant names, `github` apart, is never run for the corpus, and `sources pending` says so. A reference to a source the corpus may not import is reported as not authorized and never read. When a reference does not show its scope, as those an examination lists, Chroniclr asks the adapter where it is, without reading it; a source refused is not asked about again until `imports.yaml` permits its scope.
+
+In the lines current work adds, and in files not yet added to Git, only references written whole count, such as `owner/repo#12` or a URL: in code, `#12` is as often a colour or an anchor. Commit messages count in full.
+
+Migrating ADR files is a one-time job and needs none of this: have the agent record each ADR as a question and a decision, then delete the files.
+
 ## Limits
 
 - Only the edit tools are refused before a change. A shell command's changes are found after it runs, and the end of a turn asks once; an agent that goes on without reading is not stopped again.
@@ -116,6 +149,11 @@ A decision needs `statement`, `rationale`, `scope` and `reconsiderWhen`, and a `
 - At the end of a turn, a decision read by any agent working in it counts as read, since a shell command's change cannot be traced to the agent that made it.
 - The hooks guide an agent working in good faith. They are not a security boundary: an agent that can write any file in the repository can also edit `.chroniclr/`. Use review, protected branches and CI for enforcement.
 - Scopes are file globs. Symbols, endpoints and database objects cannot be targeted yet.
+- An adapter shows what a service shows now. A comment added and deleted between two observations is not seen, and what can be observed depends on the service's API and the account's access. What is guaranteed is that a source observed correctly is never treated as examined without an examination, and that a source that could not be observed is never treated as up to date.
+- A deleted comment does not change when a source was last updated, so it is found only when the source is read again: a source is read again once its last read is a week old, at most 20 at each `sources pending`, and the time the change was found stands for when it was made. A source no listing returns any more is found missing within a week, by the full listing made at least once a week.
+- What was observed is a cache on your machine, kept apart by account. Losing it costs calls to the services, not knowledge: the examinations in the corpus say which sources to observe again, but `maxDeferral` counts from when a survey first found a source needing examination, which the cache alone keeps, so losing it starts that count again.
+- GitHub does not count a new reply as a change of its discussion, so `sources pending` lists every discussion each time, and dates it from its last 50 comments and their last 20 replies; a reply further back is seen only when the discussion is read again. An edit to an older comment made and undone while a source is being read is not seen.
+- The permission to import keeps Chroniclr from carrying content across sources you did not approve. It does not control where a corpus is pushed or copied afterwards, and it is no boundary against an agent with its own access to the services.
 
 ## Specification
 

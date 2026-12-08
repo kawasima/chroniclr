@@ -1,0 +1,15 @@
+id: A-H2ZMVTZCYPNM
+target:
+  decision: D-5ET0J6Y9QG53
+text: 'A scope known before resolving is now checked in every place that could learn one later: a reference whose pattern scope is not permitted is not followed through a resolution the cache kept from before; sources read takes the scope a scan of the canonical branch found the locator with and refuses before asking the adapter; and every source of a kind the corpus is granted nothing of is reported not authorized, not unknown. One function, intake.Work.refused, says for the survey and the refresh whether and why a scope is refused. TestAReferenceOutsideTheGrantsIsNotAskedAboutNorFollowed and TestASourceOfAKindGrantedNothingIsNotAuthorized hold it.'
+provenance:
+  source: code:internal/intake/intake.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:c5f9183
+recorded:
+  at: '2026-12-08T06:19:56Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: c5f918362cb5b70f7742c4c91265e30323aea1ef

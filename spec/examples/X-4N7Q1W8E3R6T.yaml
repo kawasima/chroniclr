@@ -1,0 +1,11 @@
+id: X-4N7Q1W8E3R6T
+source: github:github.com:I_kwDOExample0001
+locator: https://github.com/example/compiler/issues/42
+revision: sha256:4f1c2a9e7b3d5f6081a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718
+records:
+- D-7K3F9Q2M8X4C
+references:
+- https://github.com/example/compiler/issues/17
+recorded:
+  at: '2026-12-02T10:10:00Z'
+  by: agent:claude-code

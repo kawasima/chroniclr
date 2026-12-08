@@ -1,6 +1,6 @@
 ---
 name: chroniclr
-description: Use when Chroniclr reports that recorded design decisions cover code you are reading or editing, when an edit is refused until you run `chroniclr explain`, when you are about to change or remove a design that looks odd or redundant, when you are asked at the end of a turn whether to record a decision, or when you make a design choice that the code alone will not explain later.
+description: Use when Chroniclr reports that recorded design decisions cover code you are reading or editing, when an edit is refused until you run `chroniclr explain`, when you are about to change or remove a design that looks odd or redundant, when you are asked at the end of a turn whether to record a decision, when you are told that outside sources such as issues or discussions need examining, or when you make a design choice that the code alone will not explain later.
 ---
 
 # Working with Chroniclr decisions
@@ -125,6 +125,26 @@ Then do not add a record about the mistake and do not edit the file: remove the 
 If you stopped, whether the record is published is unknown: treat it as published, and tell the person you are working for.
 
 Run `chroniclr validate` after changing records. While a record file cannot be read, Chroniclr records nothing, because it cannot check the new record against the file; fix the file first. Scope patterns are relative to the repository root, without `./`, a leading `/` or a trailing `/`: a directory is `dir/**`.
+
+## Examining outside sources
+
+Decisions are also made in issues, pull requests, discussions and other places outside the corpus. When Chroniclr tells you that outside sources need examining, run `chroniclr sources pending`: it brings what it knows up to date and lists each source as pending, deferred, unknown, unresolved or not authorized, and says when its answer is incomplete. Examine what is pending, the sources the current work refers to first. Leave a deferred source until it is due unless the work needs it: the people discussing it have not settled yet. A source that is not authorized may not be imported into this corpus; tell the person you are working for, and do not read it any other way.
+
+Read a source whole with `chroniclr sources read <source>`, every page, not its title and first post: a bug report's comments can settle how errors are handled. It shows the heads of the source's earlier examinations, the records they named, and what changed since. Then record what came of it, before the examination:
+
+- a comment that bears on no decision adds nothing but the examination;
+- one that supports or refutes what an existing decision rests on adds an annotation;
+- a new question or decision, a decision actually overturned, or one withdrawn adds a question, a decision, a supersession or a withdrawal.
+
+A new comment does not by itself add a decision; one issue may hold ten examinations and one decision. Then record the examination, last:
+
+```sh
+chroniclr examine <<'JSON'
+{"source": "<source>", "revision": "<revision>", "previous": ["<head>"], "records": ["<record ID>"]}
+JSON
+```
+
+`source` and `revision` are what `sources read` showed; Chroniclr takes only a revision it read, so read again if the source changed. `previous` names every head it listed, and is left out for a source never examined. With nothing to record, give `"reason": "..."` instead of `records`. Write one examination per source, even when you judge several short threads together. If you stop part way, the source stays pending, and the records you already wrote are reused next time.
 
 ## When asked at the end of a turn
 

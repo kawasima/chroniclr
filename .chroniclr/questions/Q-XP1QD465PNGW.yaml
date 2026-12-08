@@ -1,0 +1,8 @@
+id: Q-XP1QD465PNGW
+text: Which sources outside the corpus may Chroniclr read for a corpus and import into it?
+background: 'Issue #24: adapters read sources with the user''s own credentials, such as gh''s login, and what an agent records from them is published with the corpus.'
+recorded:
+  at: '2026-12-08T04:02:31Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 9b071d31beacf630f029b620548953ae1b1efdc7

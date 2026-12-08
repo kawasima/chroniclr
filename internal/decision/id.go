@@ -15,6 +15,9 @@ const (
 	KindReframing  Kind = 'R'
 	KindWithdrawal Kind = 'W'
 	KindAnnotation Kind = 'A'
+	// KindExamination records that a source outside the corpus, such as an
+	// issue, was examined at a revision, and what came of it.
+	KindExamination Kind = 'X'
 )
 
 // IDAlphabet is Crockford Base32.
@@ -45,7 +48,7 @@ func ParseID(id string) (Kind, bool) {
 	}
 	k := Kind(id[0])
 	switch k {
-	case KindQuestion, KindDecision, KindReframing, KindWithdrawal, KindAnnotation:
+	case KindQuestion, KindDecision, KindReframing, KindWithdrawal, KindAnnotation, KindExamination:
 	default:
 		return 0, false
 	}

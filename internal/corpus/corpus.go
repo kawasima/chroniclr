@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -24,11 +26,19 @@ const DirName = ".chroniclr"
 var ErrNoCorpus = errors.New("no .chroniclr directory found; run `chroniclr init`")
 
 var kindDirs = map[decision.Kind]string{
-	decision.KindQuestion:   "questions",
-	decision.KindDecision:   "decisions",
-	decision.KindReframing:  "reframings",
-	decision.KindWithdrawal: "withdrawals",
-	decision.KindAnnotation: "annotations",
+	decision.KindQuestion:    "questions",
+	decision.KindDecision:    "decisions",
+	decision.KindReframing:   "reframings",
+	decision.KindWithdrawal:  "withdrawals",
+	decision.KindAnnotation:  "annotations",
+	decision.KindExamination: "examinations",
+}
+
+// Kinds returns every kind of record, in a fixed order.
+func Kinds() []decision.Kind {
+	ks := slices.Collect(maps.Keys(kindDirs))
+	slices.Sort(ks)
+	return ks
 }
 
 // KindDir returns the directory (relative to the corpus dir) that holds records of kind k.
@@ -37,12 +47,13 @@ func KindDir(k decision.Kind) string { return kindDirs[k] }
 // Corpus is the in-memory view of every record in .chroniclr/.
 type Corpus struct {
 	// Root is the repository root (the directory containing .chroniclr).
-	Root        string
-	Questions   map[string]*decision.Question
-	Decisions   map[string]*decision.Decision
-	Withdrawals map[string]*decision.Withdrawal
-	Annotations map[string]*decision.Annotation
-	Reframings  map[string]*decision.Reframing
+	Root         string
+	Questions    map[string]*decision.Question
+	Decisions    map[string]*decision.Decision
+	Withdrawals  map[string]*decision.Withdrawal
+	Annotations  map[string]*decision.Annotation
+	Reframings   map[string]*decision.Reframing
+	Examinations map[string]*decision.Examination
 	// Diagnostics lists every problem found while loading and checking the
 	// corpus, including files that could not be read. Loading continues past
 	// unreadable files; they are left out of the corpus.
@@ -59,6 +70,10 @@ type Corpus struct {
 	// question, so per-question lookups do not scan the corpus.
 	answersOf    map[string][]string
 	reframingsOf map[string][]string
+	// examinationsOf indexes examinations by source; examinationHeads
+	// holds each source's heads (see projectExaminations).
+	examinationsOf   map[string][]string
+	examinationHeads map[string][]string
 	// successors memoizes CurrentSuccessors.
 	successors map[string][]string
 	// diagnosticsOf indexes Diagnostics by subject.
@@ -105,21 +120,28 @@ func IsRoot(dir string) bool {
 // rest from loading, so loading never fails. The result does not depend
 // on the order the filesystem lists files in.
 func Load(root string) *Corpus {
-	c := &Corpus{
-		Root:        root,
-		Questions:   map[string]*decision.Question{},
-		Decisions:   map[string]*decision.Decision{},
-		Withdrawals: map[string]*decision.Withdrawal{},
-		Annotations: map[string]*decision.Annotation{},
-		Reframings:  map[string]*decision.Reframing{},
-	}
+	c := empty(root)
 	loadKind(c, decision.KindQuestion, c.Questions)
 	loadKind(c, decision.KindDecision, c.Decisions)
 	loadKind(c, decision.KindWithdrawal, c.Withdrawals)
 	loadKind(c, decision.KindAnnotation, c.Annotations)
 	loadKind(c, decision.KindReframing, c.Reframings)
+	loadKind(c, decision.KindExamination, c.Examinations)
 	c.project()
 	return c
+}
+
+// empty returns a corpus at root with no records, not yet projected.
+func empty(root string) *Corpus {
+	return &Corpus{
+		Root:         root,
+		Questions:    map[string]*decision.Question{},
+		Decisions:    map[string]*decision.Decision{},
+		Withdrawals:  map[string]*decision.Withdrawal{},
+		Annotations:  map[string]*decision.Annotation{},
+		Reframings:   map[string]*decision.Reframing{},
+		Examinations: map[string]*decision.Examination{},
+	}
 }
 
 // loadKind reads every file of kind k into into, keyed by ID.
@@ -201,6 +223,8 @@ func idOf(v any) string {
 	case *decision.Annotation:
 		return r.ID
 	case *decision.Reframing:
+		return r.ID
+	case *decision.Examination:
 		return r.ID
 	}
 	panic(fmt.Sprintf("unknown record type %T", v))

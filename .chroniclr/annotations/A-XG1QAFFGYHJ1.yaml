@@ -1,0 +1,15 @@
+id: A-XG1QAFFGYHJ1
+target:
+  decision: D-5ET0J6Y9QG53
+text: 'A locator''s scope is known before resolving from a pattern of its kind that matches the whole locator, not one that matches part of it and writes the same text: a pattern matching part of a locator gave a scope for text the adapter does not resolve as that locator. How a locator compares, in case among others, is the adapter''s to say in that pattern; the built-in GitHub adapter''s pattern and Revision read one grammar, so every locator it resolves has a scope known before. TestTheScopeOfEveryLocatorIsKnownFromItAlone and TestALocatorOutsideTheGrantsIsNotAskedAboutWhereverItIsNamed hold it.'
+provenance:
+  source: code:internal/source/access.go and internal/source/github/github.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:b7fc1f5
+recorded:
+  at: '2026-12-08T07:59:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: b7fc1f5b5a74f91d5b82cfed8296a73bcff325c7

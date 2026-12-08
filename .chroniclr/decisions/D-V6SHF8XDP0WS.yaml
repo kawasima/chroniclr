@@ -1,0 +1,73 @@
+id: D-V6SHF8XDP0WS
+question: Q-C782X3YDCZX5
+statement: Record each examination of an outside source as a record of its own kind (X-), naming the source as its adapter identifies it, the revision read, the records that express what came of it or the reason there was nothing, and in previous the examinations of the same source it took into account; a source's heads are its examinations no other names, derived as supersession is, and examinations change no decision's force or lifecycle.
+rationale: One thread can yield several decisions and one decision can draw on several sources, and reading a thread that holds nothing has to be recorded too, so the origin cannot live on the decision. Revisions are opaque and examinations are made on parallel branches, so the latest examination cannot be chosen by time or revision; naming what an examination took into account gives an order that merges like supersession and lets a later examination correct a wrong one.
+force: preferred
+scope:
+  include:
+  - internal/corpus/examination.go
+  - spec/examination.schema.json
+  - internal/decision/records.go
+context: 'Designed in issue #24 over three rounds of review pasted into the session by the person. The first design compared a source''s revision with the last one examined, which a review showed has no meaning for unordered revisions and parallel branches.'
+criteria:
+- id: K1
+  text: Reading a source that holds no decision can be recorded
+  priority: must
+- id: K2
+  text: Which examination is current is derived from record contents only, never from times or file order
+  priority: must
+- id: K3
+  text: Parallel examinations on different branches lose nothing when merged
+  priority: must
+- id: K4
+  text: Decisions keep their force and lifecycle whatever is examined
+  priority: must
+options:
+- id: O1
+  text: An examination record with previous forming a graph per source
+  chosen: true
+- id: O2
+  text: A source field on decisions
+  chosen: false
+  rejectedBecause: It cannot record a source read with nothing to record, nor one decision drawn from several sources.
+- id: O3
+  text: Examination records compared by their recorded time or by revision
+  chosen: false
+  rejectedBecause: Revisions have no order and recorded times say when the agent wrote, not what it read; parallel examinations would be resolved by whichever came last.
+- id: O4
+  text: A set of examined (source, revision) pairs with no graph
+  chosen: false
+  rejectedBecause: A source that returns to an earlier content after a decision was drawn from a later one would count as examined, and a wrong examination could not be corrected by a later one.
+claims:
+- id: C1
+  text: TestExaminationHeads passes for chains, parallel and joined examinations, cycles, examinations of another source and examinations whose IDs and recorded times run against their order.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/examination_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d5f4d8b
+- id: C2
+  text: 'The design was reviewed in issue #24 and its two comments, and the person approved it.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: https://github.com/kawasima/chroniclr/issues/24
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+consequences:
+  expected:
+  - Whether a source needs examining is derived from its heads and its current revision, outside the corpus.
+  acceptedTradeoffs:
+  - Two people examining the same source on different branches leave two heads, which someone has to join with a further examination.
+  reversal: Undoing it would invalidate the examinations recorded in every corpus that took in outside sources, the examination schema others write against, and the pending and scheduling logic built on heads.
+reconsiderWhen:
+- text: Examination graphs grow so long or so often divergent that joining heads costs more than the sources are worth.
+recorded:
+  at: '2026-12-08T03:57:49Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: d5f4d8b5f22fa9f10b22e1f320217e57986cef9b

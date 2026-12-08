@@ -110,6 +110,7 @@ func (c *Corpus) with(k decision.Kind, id string, rec Record) *Corpus {
 		Withdrawals:  maps.Clone(c.Withdrawals),
 		Annotations:  maps.Clone(c.Annotations),
 		Reframings:   maps.Clone(c.Reframings),
+		Examinations: maps.Clone(c.Examinations),
 		loadProblems: c.loadProblems,
 	}
 	switch r := rec.(type) {
@@ -123,6 +124,8 @@ func (c *Corpus) with(k decision.Kind, id string, rec Record) *Corpus {
 		n.Annotations[id] = r
 	case *decision.Reframing:
 		n.Reframings[id] = r
+	case *decision.Examination:
+		n.Examinations[id] = r
 	default:
 		panic(fmt.Sprintf("record of kind %c has type %T", k, rec))
 	}
@@ -163,7 +166,7 @@ func Create(root, id string, rec Record) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encoded record does not read back: %w", err)
 	}
-	if err := DecodeRecord(k, g, newRecord(k)); err != nil {
+	if err := DecodeRecord(k, g, NewRecord(k)); err != nil {
 		return "", err
 	}
 	if got, _ := g.(map[string]any)["id"].(string); got != id {
@@ -203,7 +206,8 @@ func Create(root, id string, rec Record) (string, error) {
 	return final, nil
 }
 
-func newRecord(k decision.Kind) Record {
+// NewRecord returns an empty record of kind k.
+func NewRecord(k decision.Kind) Record {
 	switch k {
 	case decision.KindQuestion:
 		return &decision.Question{}
@@ -215,6 +219,8 @@ func newRecord(k decision.Kind) Record {
 		return &decision.Annotation{}
 	case decision.KindReframing:
 		return &decision.Reframing{}
+	case decision.KindExamination:
+		return &decision.Examination{}
 	}
 	panic(fmt.Sprintf("unknown record kind %c", k))
 }

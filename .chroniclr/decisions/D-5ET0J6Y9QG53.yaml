@@ -1,0 +1,53 @@
+id: D-5ET0J6Y9QG53
+question: Q-XP1QD465PNGW
+statement: Import permission is a relation between a source scope and a destination corpus, granted only in the user's imports.yaml, whose patterns each begin with the kind they grant, and never by repository content; a corpus may import the GitHub issues, pull requests and discussions of its own origin by default, any other kind only by a grant, and nothing when its origin cannot be established. Chroniclr runs no adapter, not even describe, for a kind that grants the corpus nothing, and passes list the permitted scopes. Every listing, resolution and read goes through source.Access, which checks a scope known before resolving before asking the adapter and checks the scope the adapter reports before returning content. Whether a source is permitted is derived from the scope it was last observed in and the policy as it is now; a source refused that way is not asked about again until the policy permits its scope.
+rationale: 'Being able to read a source with the user''s credentials does not mean its contents may be published with a corpus. Checking only what adapters returned let an adapter run, and describe and list a whole account, for a corpus that may import nothing of it: permission has to come before the call, so the permitted scopes are computed first and a kind without any is not run. A grant that names its kind can be given to that kind''s adapter as the scopes to list. Deriving the refusal from the scope last observed and the policy now, rather than remembering it with a digest of the policy it was refused under, makes a grant effective at once and a refusal follow a transfer, with nothing stored that can go stale.'
+force: preferred
+scope:
+  include:
+  - internal/source/access.go
+  - internal/source/policy.go
+  - internal/source/origin.go
+  - internal/intake/intake.go
+context: 'D-G0WX4Q552J14, on the same branch, checked permission on what adapters returned and remembered refusals with a digest of the policy. A second review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that describe and list ran for kinds the corpus may not import, and that a grant added later never found sources a listing had already passed.'
+options:
+- id: O1
+  text: Compute the permitted scopes before any call, run nothing without one, give list the scopes, derive refusal from the latest observed scope
+  chosen: true
+- id: O2
+  text: Check permission on what adapters return, remember refusals per policy digest
+  chosen: false
+  rejectedBecause: Adapters run, and observe a whole account, for corpora that may import nothing of it, and a listing's cursor passes sources a later grant permits.
+- id: O3
+  text: Default <kind>:<origin> for every kind
+  chosen: false
+  rejectedBecause: A scope is the adapter's word; an external adapter could claim the origin's scope for anything.
+claims:
+- id: C1
+  text: TestAKindNothingIsGrantedOfIsNotRun, the subtest an adapter of a kind nothing is granted of is not run, TestAGrantFindsWhatWasNotPermittedBefore, TestAMovedSourceIsNotTakenAsExamined and TestAReferenceToWhatMayNotBeImportedIsNotAskedForAgain pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go and internal/source/access_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+consequences:
+  expected:
+  - A kind named in config.yaml without a grant is reported as a problem and never run.
+  - A source outside the permitted scope is reported as not authorized, never as examined or unresolved.
+  acceptedTradeoffs:
+  - Every grant in imports.yaml must start with its kind; grants written before this change without one are refused.
+  - Importing from another repository, or from any kind other than GitHub, needs a grant the user writes by hand.
+  reversal: Undoing it would change what every corpus may hold and the imports.yaml format users write, and leave adapters to check permission themselves.
+reconsiderWhen:
+- text: A source kind has no stable scope that can be checked before its content is read.
+- text: An external kind needs to be trusted by default for its scopes to be usable.
+supersedes:
+- D-G0WX4Q552J14
+recorded:
+  at: '2026-12-08T05:24:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 64f40e166a60bc2b5097bac5ba49d10e4cec208e

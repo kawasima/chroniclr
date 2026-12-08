@@ -1,0 +1,58 @@
+id: D-344QEDR6Y228
+question: Q-YRNFAZHAWMC5
+statement: What sources pending observes is ordered by a sequence number taken when each request is issued, and an attempt is compared only with attempts at the same fact. A source's current revision is known only when a read exists, no failed observation came after its latest observation or read, no failed read came after the read, its kind could be described when it was last asked, and no later observation gives another update hint than the read; hints are compared for equality. Every ref of a revision call that failed, or answered missing, is kept as a failed observation, a locator's as a failed resolution, and a source the run failed to observe is not read in it. Listings of one catalog are made one at a time. A source no listing returns is observed by a batched revision when it is examined, referenced or urgent. Up to twenty sources whose last read is a week old are read again, oldest first, and every catalog lists from the start at least once a week. When a read finds other content without a later item change, the time it was found stands for when the content changed.
+rationale: An observation says the source exists and where; a read says what it holds. One failure compared with both by one order let a later observation make a failed read good, and a failure kept only for what an adapter answered left what a broken call never answered looking as it was. A hint may go back, as when the latest comment is deleted, so only its equality says the source is as it was read. An incremental listing goes on from the cursor it started with, so one listing ending after a later one wrote an older cursor and set over a newer one; making listings of one catalog one at a time keeps each going on from the last without comparing them. Deletions and departures from a listing move no hint, so reading again and listing again weekly still find them.
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+  - internal/sourcecache/**
+  exclude:
+  - '**/*_test.go'
+context: 'D-228BBVFBPDRB kept one failure per source and compared it with observations and reads by one sequence number, took a later hint as a change only when it was later, wrote a failure only for refs answered missing, and let listings of one catalog run at once. A third review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found each of these (3.2, 3.3, 3.6, 4.2).'
+options:
+- id: O1
+  text: A failure per sort of fact; a failure for every ref asked and not answered; hints compared for equality; listings of a catalog one at a time
+  chosen: true
+- id: O2
+  text: One failure per source, cancelled by any later record
+  chosen: false
+  rejectedBecause: A later observation made a failed read good, and the revision read before the failure counted again.
+- id: O3
+  text: Order catalog writes by a sequence number and drop older ones
+  chosen: false
+  rejectedBecause: A listing's result depends on the cursor it started from, which a later listing may have moved; dropping the older write loses what it found.
+- id: O4
+  text: Read every examined source at every refresh
+  chosen: false
+  rejectedBecause: Calls grow with every source ever examined, at every run.
+claims:
+- id: C1
+  text: TestAFailedAttemptLeavesWhatItAskedUnknown, TestAnObservationDoesNotUndoAFailedRead, TestAHintThatGoesBackIsAChange, TestListingsOfACatalogAreMadeOneAtATime, TestASourceThatCannotBeObservedIsUnknown and TestALateAnswerDoesNotReplaceANewerOne pass, and each of the first four fails when the part of the change it covers is undone.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go and internal/sourcecache/cache_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:c5f9183
+consequences:
+  expected:
+  - A source whose observation or read failed is reported unknown until a later attempt at the same fact succeeds.
+  - A failed listing is reported at every survey until a listing succeeds.
+  acceptedTradeoffs:
+  - A second sources pending waits while another lists the same catalog.
+  - One failed call makes every source it asked about unknown until the next run.
+  - With more than twenty stale sources per run, a deletion may take longer to be seen.
+  reversal: Only the refresh, the cache and their tests depend on it; the cache can be dropped and rebuilt.
+reconsiderWhen:
+- text: A source kind reports deletions in its listing.
+- text: Twenty reads per run or a weekly full listing costs noticeably in API quota or time.
+supersedes:
+- D-228BBVFBPDRB
+recorded:
+  at: '2026-12-08T06:19:56Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: c5f918362cb5b70f7742c4c91265e30323aea1ef

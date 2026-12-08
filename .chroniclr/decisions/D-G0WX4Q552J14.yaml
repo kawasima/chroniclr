@@ -1,0 +1,52 @@
+id: D-G0WX4Q552J14
+question: Q-XP1QD465PNGW
+statement: Import permission is a relation between a source scope and a destination corpus, granted only in the user's imports.yaml and never by repository content; a corpus may import the GitHub issues, pull requests and discussions of its own origin by default, any other kind only by a grant, and nothing when its origin cannot be established. Every listing, resolution and read goes through source.Access, which checks a scope known before resolving before asking the adapter and checks the scope the adapter reports before returning content; finding a reference grants nothing, and a reference refused after resolving is remembered with the policy it was refused under and not asked for again until that policy changes.
+rationale: 'Being able to read a source with the user''s credentials does not mean its contents may be published with a corpus: a private issue named in a public repository''s commit message would otherwise be read and quoted into it. A grant names both sides because one machine works on corpora with different audiences. One access layer keeps built-in and external adapters alike, and checking after resolution catches renamed repositories and transferred issues, which GitHub resolves silently. The default covers GitHub alone because a scope is what its adapter says it is: an external adapter reporting <kind>:<origin> proves nothing about the origin, so trusting it would let any adapter claim the default. A reference whose scope no pattern gave, as those an examination lists, can only be checked after resolving its metadata; remembering the refusal keeps it from being asked for on every run and lets it be reported as not authorized rather than unresolved.'
+force: preferred
+scope:
+  include:
+  - internal/source/access.go
+  - internal/source/policy.go
+  - internal/source/origin.go
+  - internal/intake/intake.go
+context: 'D-34V06MTQZSNZ, on the same branch, permitted <kind>:<origin> for every kind and said nothing of references whose scope is unknown. The final review of the branch by a subagent found that an external adapter''s scope matching the origin was imported without a grant, against issue #24''s ''Other repositories, hosts and source kinds, built-in ones included, need explicit permission'', and that a reference listed by an examination was resolved on every run and reported as unresolved.'
+options:
+- id: O1
+  text: Default only for GitHub from the origin; resolve a reference of unknown scope for its metadata, remember a refusal per policy
+  chosen: true
+- id: O2
+  text: Default <kind>:<origin> for every kind
+  chosen: false
+  rejectedBecause: A scope is the adapter's word; an external adapter could claim the origin's scope for anything.
+- id: O3
+  text: Never resolve a reference whose scope is unknown
+  chosen: false
+  rejectedBecause: References between sources, listed by examinations, would never be followed, even within the origin.
+claims:
+- id: C1
+  text: TestPolicy, TestAReferenceRefusedOnceIsNotAskedForAgain and TestAccessChecksScopeBeforeAndAfterResolving pass; the first two failed before the change.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/source/access_test.go and internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:59021c6
+consequences:
+  expected:
+  - A source outside the permitted scope is reported as not authorized, never as examined or unresolved.
+  acceptedTradeoffs:
+  - Importing from another repository, or from any kind other than GitHub, needs a grant the user writes by hand.
+  - A reference of unknown scope costs one metadata call per policy before it is refused.
+  reversal: Undoing it would change what every corpus may hold and the imports.yaml format users write, and leave adapters to check permission themselves.
+reconsiderWhen:
+- text: A source kind has no stable scope that can be checked before its content is read.
+- text: An external kind needs to be trusted by default for its scopes to be usable.
+supersedes:
+- D-34V06MTQZSNZ
+recorded:
+  at: '2026-12-08T04:33:25Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

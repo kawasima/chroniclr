@@ -56,3 +56,26 @@ func Lock(path string) (release func(), err error) {
 		f.Close()
 	}
 }
+
+// TempPrefix begins the name of the temporary file WriteAtomic writes.
+const TempPrefix = ".tmp-"
+
+// WriteAtomic replaces the file at path with data, so that a reader sees
+// the old content or the new one, never a part of either: data is written
+// to a temporary file beside it, which is then renamed over it. On Windows
+// the rename waits a moment for a reader that holds the file open.
+func WriteAtomic(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), TempPrefix+"*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return rename(tmp.Name(), path)
+}

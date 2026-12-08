@@ -37,20 +37,6 @@ func examples(t *testing.T) map[string][]byte {
 	return out
 }
 
-func newRecord(k decision.Kind) corpus.Record {
-	switch k {
-	case decision.KindDecision:
-		return &decision.Decision{}
-	case decision.KindQuestion:
-		return &decision.Question{}
-	case decision.KindWithdrawal:
-		return &decision.Withdrawal{}
-	case decision.KindAnnotation:
-		return &decision.Annotation{}
-	}
-	return &decision.Reframing{}
-}
-
 // Every example is a valid record, and decoding it into Go and back loses
 // nothing.
 func TestExamplesRoundTrip(t *testing.T) {
@@ -60,7 +46,7 @@ func TestExamplesRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		rec := newRecord(k)
+		rec := corpus.NewRecord(k)
 		if err := corpus.DecodeRecord(k, g, rec); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -178,13 +164,8 @@ func compare(t *testing.T, docs map[string]schemaDoc, file string, s schemaDoc, 
 
 func TestSchemasAndGoTypesHaveTheSameFields(t *testing.T) {
 	docs := loadSchemas(t)
-	for file, v := range map[string]any{
-		"decision.schema.json":   decision.Decision{},
-		"question.schema.json":   decision.Question{},
-		"withdrawal.schema.json": decision.Withdrawal{},
-		"annotation.schema.json": decision.Annotation{},
-		"reframing.schema.json":  decision.Reframing{},
-	} {
-		compare(t, docs, file, docs[file], reflect.TypeOf(v), strings.TrimSuffix(file, ".schema.json"))
+	for _, k := range corpus.Kinds() {
+		file := corpus.SchemaFile(k)
+		compare(t, docs, file, docs[file], reflect.TypeOf(corpus.NewRecord(k)).Elem(), strings.TrimSuffix(file, ".schema.json"))
 	}
 }

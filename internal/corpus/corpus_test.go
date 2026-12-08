@@ -53,7 +53,7 @@ func mustCreate(t *testing.T, root string, r Record) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DecodeRecord(k, back, newRecord(k)); err != nil {
+	if err := DecodeRecord(k, back, NewRecord(k)); err != nil {
 		t.Fatalf("%s: %v", id, err)
 	}
 	dir := filepath.Join(root, DirName, KindDir(k))

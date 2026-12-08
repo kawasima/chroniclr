@@ -1,0 +1,51 @@
+id: D-XMPHFGN2YAQ6
+question: Q-R64ZBC7B2T0C
+statement: 'Current work is what HEAD holds that refs/remotes/origin/HEAD does not: the messages of the commits after their merge base, searched with every pattern, and the lines added since the merge base, committed or not, searched only with the patterns that find a reference written whole, such as owner/repo#12 or a URL, not a short #12 read against the corpus''s own origin.'
+rationale: 'The canonical branch is what the corpus publishes to, so what is not yet on it is the work a reviewer will merge, whatever branch or worktree it is in. Commit messages are where people name the issue a change answers. Added lines are searched so that a reference written in code or docs before committing counts, but in code #333 is as often a CSS colour or an anchor as an issue, so only references that cannot be mistaken count there. Comparing with the remote''s HEAD needs no setting and is the same check D-XJDEZP3D2RVF makes for publication.'
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+context: 'Designed for issue #24 on feature/source-examination. The final review found colours and relative paths taken as references from added lines; fixed in 59021c6.'
+options:
+- id: O1
+  text: Commits not on origin/HEAD by message, and added lines by whole references only
+  chosen: true
+- id: O2
+  text: Search added lines with every pattern
+  chosen: false
+  rejectedBecause: CSS colours, anchors and line markers read as issues of the origin and make them due at once.
+- id: O3
+  text: Commit messages only
+  chosen: false
+  rejectedBecause: A reference written in a document or comment before committing would not count until committed.
+- id: O4
+  text: Compare with the upstream of the current branch
+  chosen: false
+  rejectedBecause: A branch's upstream holds the work itself once pushed, so pushing would hide it.
+claims:
+- id: C1
+  text: 'TestCodeIsSearchedOnlyForWholeReferences passes: #7 in a commit message and corp/lib#8 in an added line count, color: #333 does not.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:59021c6
+consequences:
+  expected:
+  - A source the branch names is reported at the end of the turn that names it.
+  acceptedTradeoffs:
+  - '// see #123 in code is not current work unless a commit message names it.'
+  - A repository without refs/remotes/origin/HEAD, as one not made by clone, cannot tell current work and says so.
+  reversal: Little is built on it beyond the survey and its tests; changing it changes which sources are due at once.
+reconsiderWhen:
+- text: Repositories commonly lack origin/HEAD, or publish from a branch other than the remote's default.
+- text: People write short references in code that should make sources due.
+recorded:
+  at: '2026-12-08T04:34:17Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

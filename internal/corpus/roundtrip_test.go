@@ -7,8 +7,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/kawasima/chroniclr/internal/decision"
 )
 
 // pieces are what text in a record can hold that YAML, Markdown or a shell
@@ -56,7 +54,10 @@ func fill(r *rand.Rand, v reflect.Value) {
 func TestEveryRecordReadsBackAsWritten(t *testing.T) {
 	t.Parallel()
 	r := rand.New(rand.NewPCG(1, 2))
-	kinds := []Record{&decision.Decision{}, &decision.Question{}, &decision.Annotation{}, &decision.Withdrawal{}, &decision.Reframing{}}
+	var kinds []Record
+	for _, k := range Kinds() {
+		kinds = append(kinds, NewRecord(k))
+	}
 	// CHRONICLR_LONG, which CI sets, makes ten times as many.
 	n := 200
 	if os.Getenv("CHRONICLR_LONG") != "" {

@@ -20,6 +20,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
+	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 var editTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true}
@@ -415,6 +416,7 @@ func (h *handler) sessionStart() *output {
 		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path")+" <file>", "")
 		delivered(ctx, repoWide, shown, reached)
 		appendProblems(n, ctx, c, inv)
+		appendSources(n, c.Root, survey(c, nil), inv)
 		return addContext("SessionStart", n.String())
 	})
 }
@@ -609,6 +611,16 @@ func (h *handler) beforeStop(s *session.State) *output {
 		return told("Stop", nil, n, person)
 	}
 	s.Turn.Prompted = true
+	// The outside sources current work refers to come after the decisions,
+	// which bind the changes, and before where records belong.
+	for _, root := range s.Turn.Roots {
+		// This Stop has observed the tree: the survey reads it from there.
+		var tree *worktree.Snapshot
+		if t := s.Work.Trees[root]; t != nil && t.Failed == "" {
+			tree = t.Last
+		}
+		appendCurrentSources(n, &s.Context, root, survey(h.corpus(root), tree), h.invocationFor(root))
+	}
 	// Where records of a corpus are written comes after the decisions: it is
 	// told at every end of a turn that edited code, and the changes it would
 	// otherwise take the room of stay until told (checkChanges).

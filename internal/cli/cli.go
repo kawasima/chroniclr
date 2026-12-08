@@ -65,6 +65,8 @@ func init() {
 		"annotate":  {"add later-found context or a verdict on a claim (JSON on stdin)", runAnnotate},
 		"reframe":   {"relate two questions, e.g. a broader question found later (JSON on stdin)", runReframe},
 		"version":   {"print the release this command was built from", runVersion},
+		"sources":   {"list outside sources that need examining (pending), or read one (read)", runSources},
+		"examine":   {"record that an outside source was examined (JSON on stdin)", runExamine},
 	}
 }
 

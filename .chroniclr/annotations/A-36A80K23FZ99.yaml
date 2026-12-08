@@ -1,0 +1,15 @@
+id: A-36A80K23FZ99
+target:
+  decision: D-SR335A5MJKYR
+text: Every command that describes a kind keeps the description before it lists, resolves or reads anything as its account, sources read included, and does not use one it could not keep, so the account offline readers take from the latest description is the one the command's observations were kept as. A reference that is a source's own ID is kept as resolved to it, and a resolution followed only while no failure came after it. A survey begins or ends a need only if the cache, read again under the lock of the periods, still says so, so a survey that loaded the cache before another command kept a newer observation ends nothing that observation found. TestAReadAfterTheAccountChangedIsKeptAsTheNewAccounts, TestASourceReferredToByItsIDIsFollowed, TestAResolutionThatFailedSinceIsNotFollowed and TestAnEarlierSurveyDoesNotEndANeedFoundSince hold it, and each fails when its part of the change is undone.
+provenance:
+  source: code:internal/intake/intake.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:c6c11c5
+recorded:
+  at: '2026-12-08T07:38:25Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: c6c11c559bdc51b4f26f69ff5027bba235c10e10

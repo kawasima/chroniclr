@@ -1,0 +1,54 @@
+id: D-SR335A5MJKYR
+question: Q-HR9XG21AXSKH
+statement: 'The cache keeps what was observed and the history that cannot be derived from it, never a conclusion. Per kind and account: each source''s latest metadata and read, and the latest failed attempt at each, each replaced only by one of its own sort with a higher sequence number; what each locator resolved to, with its latest failed resolution. Per corpus: the latest description of each kind, whether describing it last failed, and when each need to examine a source began, by source and by its heads there. Per kind, account, corpus and digest of the permitted scopes: a catalog of the listing''s cursor, what it listed and why its last listing failed. Per corpus and Git common directory: the scan. Snapshots per source, revision and the scope they were read in. A command observes as the account its one description of the kind names; offline readers use the latest description''s. Revision, permission and schedule are derived from these and the corpus at each survey, in one place.'
+rationale: 'Deriving from what was last observed is right for what that observation determines: whether a scope is permitted now, whether a revision matches a head. It cannot give history. An issue edited every day shows only its last edit, so a start of maxDeferral derived from the snapshot moved forward without end; a failure kept as one record with one order let a later observation of another sort cancel it; a snapshot kept by revision alone lost the scope it was read in when the same content was read in another. When a need began, which attempt failed and in which scope something was read are facts of the past, and are kept as such. The account a command observes as is what its requests were made with, so it is taken from the command''s description, not from what the cache last listed.'
+force: precedent
+scope:
+  include:
+  - internal/sourcecache/**
+  - internal/intake/intake.go
+  exclude:
+  - '**/*_test.go'
+context: 'D-T636AMMKEXEX derived the start of maxDeferral from the source''s creation or its first item changed after its head was recorded, kept one failure per source, filed what sources read observed under the account last listed, and kept snapshots by revision. A third review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that the start moved forward for a source edited daily (3.1), that failures were kept only for what was answered (3.2), that a later observation cancelled a failed read (3.3), that sources read filed observations under another account (3.4), and that a snapshot lost the scope it was read in (5.2).'
+options:
+- id: O1
+  text: Keep observations and the history they cannot give; derive every status
+  chosen: true
+- id: O2
+  text: Derive the start of maxDeferral from the source's creation and its items as last read
+  chosen: false
+  rejectedBecause: The items show only their last change, so a source edited every day, or one whose first changed comment was deleted, moved the start forward without end.
+- id: O3
+  text: Keep conclusions, such as a status per source, and invalidate them
+  chosen: false
+  rejectedBecause: Each conclusion needs its own list of what invalidates it, which the second review found left short each time.
+claims:
+- id: C1
+  text: TestANeedCountsFromWhenItWasFirstFound, TestAFailedAttemptLeavesWhatItAskedUnknown, TestAnObservationDoesNotUndoAFailedRead, TestAReadAfterTheAccountChangedIsKeptAsTheNewAccounts, TestASnapshotKeepsTheScopeItWasReadIn and TestCatalogsAreKeptByAccountAndScopes pass, and each fails when the part of the change it covers is undone.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go and internal/sourcecache/cache_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:c5f9183
+consequences:
+  expected:
+  - A source examined and then edited every day is due at most maxDeferral after a survey first found it changed.
+  - Two working trees whose examinations of a source differ each keep their own start.
+  acceptedTradeoffs:
+  - Losing the cache starts every need period again from the next survey.
+  - The record of need periods keeps one entry for each set of heads a source needed examining against, and for each source that ever needed it.
+  - A survey in a hook writes the cache when a need begins or ends.
+  reversal: The cache is on each user's machine and can be dropped; undoing it means deriving again what the third review showed cannot be derived.
+reconsiderWhen:
+- text: Deriving a survey from the records becomes too slow for hooks.
+- text: A source kind reports when a source first needed attention, so the start can be read from the service.
+supersedes:
+- D-T636AMMKEXEX
+recorded:
+  at: '2026-12-08T06:19:56Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: c5f918362cb5b70f7742c4c91265e30323aea1ef

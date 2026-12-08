@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/config.schema.json",
+  "title": "Chroniclr corpus configuration",
+  "description": "Settings of a corpus, stored as .chroniclr/config.yaml. It never grants permission to read or import a source; that is the user's, in their own imports.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "sources": {
+      "description": "The kinds of source in use, by name, each with when its sources are examined.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "settleAfter": {
+            "$ref": "#/$defs/span",
+            "description": "How long a source's content must stay unchanged before it is due for examination. Defaults to 7d."
+          },
+          "maxDeferral": {
+            "$ref": "#/$defs/span",
+            "description": "How long a source that needs examining may be deferred however active it stays. Defaults to 30d."
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "span": {
+      "description": "A length of time in whole days, hours or minutes, such as 7d, 12h or 30m.",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,5}[dhm]$"
+    }
+  }
+}

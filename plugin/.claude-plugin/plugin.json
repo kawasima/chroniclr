@@ -1,6 +1,6 @@
 {
   "name": "chroniclr",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Hands recorded design decisions, with their context, to the agent when it reads or edits code they cover, and asks it to record the decisions it makes.",
   "license": "Apache-2.0"
 }

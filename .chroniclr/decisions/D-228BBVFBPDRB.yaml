@@ -1,0 +1,53 @@
+id: D-228BBVFBPDRB
+question: Q-YRNFAZHAWMC5
+statement: What sources pending observes is ordered by a sequence number taken when each request is issued, and a source's current revision is known only when a read exists, no failed attempt came after it and no later observation shows the source updated since. A source no listing returns is observed by a batched revision when it is examined, referenced or urgent; a missing answer is a failure. Up to twenty sources whose last read is a week old are read again, oldest first, and every catalog lists from the start at least once a week, so deletions within a source and sources gone from a listing are found within a week. When a read finds other content without a later item change, the time it was found stands for when the content changed.
+rationale: 'A deletion changes content without moving any hint, and a source that left a listing is never listed again, so only reading again and listing again find them; a week and twenty reads per run bound both the delay and the calls. A failed observation used to leave the last read in place, so a source that could no longer be seen showed as examined: an attempt that failed has to make the revision unknown. Answers ordered by when they arrive let a slow, older answer replace a newer one; a sequence number taken under the cache lock when the request is issued orders them by what they saw.'
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+  - internal/sourcecache/**
+  exclude:
+  - '**/*_test.go'
+context: 'D-DA98P7PDR2W4, on the same branch, read examined sources again after a week but kept the last revision when an observation failed and ordered observations by their change time. A second review of PR #25, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that a failed observation left a source examined, that examined sources were not observed again after the cache was lost, and that an older answer could replace a newer one.'
+options:
+- id: O1
+  text: Sequence-ordered records; failure makes the revision unknown; batched revision for tracked sources; recheck reads and a weekly full listing
+  chosen: true
+- id: O2
+  text: Read every examined source at every refresh
+  chosen: false
+  rejectedBecause: Calls grow with every source ever examined, at every run.
+- id: O3
+  text: Order observations by the adapter's change time
+  chosen: false
+  rejectedBecause: A change time does not say which answer was asked for last, and one field then serves as hint, content time and order.
+claims:
+- id: C1
+  text: TestADeletionIsFoundWhenTheSourceIsReadAgain, TestASourceThatCannotBeObservedIsUnknown, TestAnExaminedSourceIsObservedFromTheCorpusAlone, TestALateAnswerDoesNotReplaceANewerOne and TestAFullListingForgetsWhatIsNoLongerListed pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/intake/intake_test.go and internal/sourcecache/cache_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:64f40e1
+consequences:
+  expected:
+  - A source that can no longer be seen is reported as unknown, never examined.
+  - 'Losing the cache costs calls, not knowledge: examinations say which sources to observe again.'
+  acceptedTradeoffs:
+  - With more than twenty stale sources per run, a deletion may take longer to be seen.
+  - Each catalog makes one full listing a week.
+  reversal: Only the refresh, the cache and their tests depend on it; the cache can be dropped and rebuilt.
+reconsiderWhen:
+- text: A source kind reports deletions in its listing.
+- text: Twenty reads per run or a weekly full listing costs noticeably in API quota or time.
+supersedes:
+- D-DA98P7PDR2W4
+recorded:
+  at: '2026-12-08T05:24:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 64f40e166a60bc2b5097bac5ba49d10e4cec208e

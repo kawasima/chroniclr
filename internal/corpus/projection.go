@@ -145,6 +145,7 @@ func (c *Corpus) project() {
 		}
 	}
 	c.checkReferences()
+	c.projectExaminations()
 	c.checkForks()
 	c.checkCompetingAnswers()
 	c.checkRelations()

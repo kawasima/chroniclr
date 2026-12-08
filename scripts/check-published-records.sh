@@ -74,7 +74,7 @@ while IFS= read -r -d '' path; do
 done <"$tmp/changed"
 
 if [ ${#violations[@]} -gt 0 ]; then
-	echo "These published records were changed, renamed or removed. Published records are never rewritten; add a record instead (supersede, withdraw, annotate or reframe):"
+	echo "These published records were changed, renamed or removed. Published records are never rewritten; add a record instead (supersede, withdraw, annotate or reframe a decision, or examine a source again):"
 	printf '  %s\n' "${violations[@]}"
 	exit 1
 fi

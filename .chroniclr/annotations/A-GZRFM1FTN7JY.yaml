@@ -1,0 +1,15 @@
+id: A-GZRFM1FTN7JY
+target:
+  decision: D-SR335A5MJKYR
+text: 'The latest description of a kind is now the answer to the request asked for last, not the last written: each request to describe a kind for a corpus takes a number from the corpus''s cache before it is made, a description or failure is kept only over one from an earlier request, and a description a command had from its own earlier request is never kept again, so a command that goes on as an earlier account does not make offline readers take its account over one described since. A description that cannot be kept is forgotten, and asked for again. TestADescriptionACommandHadBeforeIsNotKeptOverOneAskedSince and TestAnEarlierDescriptionArrivingLateIsNotKept hold it, and fail when their part of the change is undone.'
+provenance:
+  source: code:internal/intake/intake.go and internal/sourcecache/cache.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:b7fc1f5
+recorded:
+  at: '2026-12-08T07:59:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: b7fc1f5b5a74f91d5b82cfed8296a73bcff325c7
