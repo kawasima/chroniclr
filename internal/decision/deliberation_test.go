@@ -8,7 +8,7 @@ import (
 
 func base() Decision {
 	return Decision{
-		ID: "D-7K3F9Q2M8X4C", Statement: "s", Force: ForcePrecedent,
+		ID: "D-7K3F9Q2M8X4C", Statement: "s", RecordedForce: ForcePrecedent,
 		Scope:    Scope{Include: []string{"src/**"}},
 		Recorded: Recorded{At: "2026-12-05T00:00:00Z", By: "agent:claude-code"},
 	}

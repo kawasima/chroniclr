@@ -19,12 +19,12 @@ import (
 func explanation(statement, context string) *query.Explanation {
 	return &query.Explanation{
 		Decision: &decision.Decision{
-			ID: "D-7K3F9Q2M8X4C", Statement: statement, Rationale: "because", Context: context, Force: decision.ForceRequired,
+			ID: "D-7K3F9Q2M8X4C", Statement: statement, Rationale: "because", Context: context, RecordedForce: decision.ForceRequired,
 			Scope:          decision.Scope{Include: []string{"src/**"}},
 			ReconsiderWhen: []decision.Reconsideration{{Text: "never"}},
 			Recorded:       decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"},
 		},
-		Status: corpus.Status{Lifecycle: corpus.Current},
+		Status: corpus.Status{Lifecycle: corpus.Current, Force: decision.ForceRequired},
 	}
 }
 
@@ -233,7 +233,7 @@ func TestWithdrawalReasonIsShown(t *testing.T) {
 	t.Parallel()
 	e := explanation("Keep.", "")
 	before := e.ContentHash()
-	e.Status = corpus.Status{Lifecycle: corpus.Withdrawn, WithdrawnBy: []string{"W-0000000000W1"}}
+	e.Status = corpus.Status{Lifecycle: corpus.Withdrawn, Force: e.Status.Force, WithdrawnBy: []string{"W-0000000000W1"}}
 	e.Withdrawals = []*decision.Withdrawal{{ID: "W-0000000000W1", Decision: e.Decision.ID, Reason: "The parser was replaced.",
 		Recorded: decision.Recorded{At: "2026-12-06T00:00:00Z", By: "human:maintainer"}}}
 	out := page(t, e, 1)

@@ -57,8 +57,8 @@ func (u unreadChange) before(v unreadChange) bool {
 		return u.last < v.last
 	case u.required != v.required:
 		return u.required
-	case u.Decision.Force != v.Decision.Force:
-		return u.Decision.Force.Stronger(v.Decision.Force)
+	case u.Force != v.Force:
+		return u.Force.Stronger(v.Force)
 	}
 	return u.Decision.ID < v.Decision.ID
 }

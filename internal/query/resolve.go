@@ -12,7 +12,8 @@ import (
 // Match is a decision whose scope covers a path.
 type Match struct {
 	Decision  *decision.Decision
-	MatchedBy string // the include pattern that matched
+	Force     decision.Force // the force it binds with, raises included
+	MatchedBy string         // the include pattern that matched
 	// Diagnostics are the corpus problems that concern the decision.
 	Diagnostics []corpus.Diagnostic
 }
@@ -46,15 +47,15 @@ func Resolve(c *corpus.Corpus, rels ...string) Resolution {
 			continue
 		}
 		if p, ok := corpus.MatchScope(d.Scope, rels...); ok {
-			res.Matches = append(res.Matches, Match{Decision: d, MatchedBy: p, Diagnostics: c.DiagnosticsFor(d.ID, d.Question)})
+			res.Matches = append(res.Matches, Match{Decision: d, Force: c.Force(d.ID), MatchedBy: p, Diagnostics: c.DiagnosticsFor(d.ID, d.Question)})
 		}
 	}
 	sort.Slice(res.Matches, func(i, j int) bool {
-		a, b := res.Matches[i].Decision, res.Matches[j].Decision
+		a, b := res.Matches[i], res.Matches[j]
 		if a.Force != b.Force {
 			return a.Force.Stronger(b.Force) // stronger first
 		}
-		return a.ID < b.ID
+		return a.Decision.ID < b.Decision.ID
 	})
 	return res
 }

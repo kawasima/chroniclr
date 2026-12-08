@@ -21,7 +21,7 @@ func mustCreate(t *testing.T, root, id string, v corpus.Record) {
 }
 
 func newDecision(id, statement string) *decision.Decision {
-	return &decision.Decision{ID: id, Statement: statement, Rationale: "r", Force: decision.ForcePrecedent,
+	return &decision.Decision{ID: id, Statement: statement, Rationale: "r", RecordedForce: decision.ForcePrecedent,
 		Scope: decision.Scope{Include: []string{"src/**"}}, ReconsiderWhen: []decision.Reconsideration{{Text: "x"}}, Recorded: rec}
 }
 
@@ -40,7 +40,7 @@ func fixture(t *testing.T) *corpus.Corpus {
 	mustCreate(t, root, base.ID, base)
 	mustCreate(t, root, "W-0000000000W1", &decision.Withdrawal{ID: "W-0000000000W1", Decision: base.ID, Reason: "r", Recorded: rec})
 	d := newDecision("D-0000000000D1", "Keep two node types")
-	d.Question, d.Force = "Q-0000000000Q1", decision.ForcePreferred
+	d.Question, d.RecordedForce = "Q-0000000000Q1", decision.ForcePreferred
 	d.Options = []decision.Option{{ID: "O1", Text: "two", Chosen: true}, {ID: "O2", Text: "one", RejectedBecause: "flag drift"}}
 	d.Arguments = []decision.Argument{{Option: "O1", Stance: "pro", Text: "types encode phase", Claims: []string{"C1"}},
 		{Option: "O2", Stance: "con", Text: "flag can lie"}}

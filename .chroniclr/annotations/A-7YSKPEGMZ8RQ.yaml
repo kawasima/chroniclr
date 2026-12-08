@@ -1,0 +1,15 @@
+id: A-7YSKPEGMZ8RQ
+target:
+  decision: D-628VH5PKKY5X
+force: preferred
+text: Every scope pattern in every corpus was written to this matching, published records included, and the hooks and resolve match by it; undoing it changes which files those scopes cover, so their decisions would reach other files than their authors meant. Undoing it would invalidate much that was built on it since it was made, so its force is raised to preferred under D-DE5681QWE47Z.
+provenance:
+  source: code at git:9becbb6
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+recorded:
+  at: '2026-12-08T00:46:19Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: 9becbb632c78ba9c94402341ad494ab3ab319816

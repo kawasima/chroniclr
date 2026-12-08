@@ -28,7 +28,7 @@ const (
 var rec = decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}
 
 func newDecision(id string, f decision.Force, include string) *decision.Decision {
-	d := &decision.Decision{ID: id, Statement: "statement " + id, Rationale: "because", Force: f,
+	d := &decision.Decision{ID: id, Statement: "statement " + id, Rationale: "because", RecordedForce: f,
 		Scope:          decision.Scope{Include: []string{include}},
 		ReconsiderWhen: []decision.Reconsideration{{Text: "when it stops helping"}},
 		Recorded:       rec}

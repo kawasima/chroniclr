@@ -25,9 +25,12 @@ type Target struct {
 // otherwise it adds later-found context. It never rewrites the decision:
 // reasons found later are kept apart from the reasons the decision had.
 type Annotation struct {
-	ID         string     `json:"id" yaml:"id"`
-	Target     Target     `json:"target" yaml:"target"`
-	Status     string     `json:"status,omitempty" yaml:"status,omitempty"` // confirmed | refuted | unverified
+	ID     string `json:"id" yaml:"id"`
+	Target Target `json:"target" yaml:"target"`
+	Status string `json:"status,omitempty" yaml:"status,omitempty"` // confirmed | refuted | unverified
+	// Force, when set, is a force the decision is raised to: what was built
+	// on it since it was made makes it costlier to undo. It only raises.
+	Force      Force      `json:"force,omitempty" yaml:"force,omitempty"`
 	Text       string     `json:"text" yaml:"text" render:"text"`
 	Provenance Provenance `json:"provenance" yaml:"provenance"`
 	Recorded   Recorded   `json:"recorded" yaml:"recorded"`

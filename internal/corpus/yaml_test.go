@@ -45,7 +45,7 @@ func TestDecodeAcceptsTheSubset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Statement != "Keep separate types.\nSecond line." || d.Force != decision.ForcePreferred {
+	if d.Statement != "Keep separate types.\nSecond line." || d.RecordedForce != decision.ForcePreferred {
 		t.Fatalf("unexpected %+v", d)
 	}
 }

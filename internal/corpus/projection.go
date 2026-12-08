@@ -83,7 +83,11 @@ func key(parts ...string) string { return strings.Join(parts, " ") }
 
 // Status is the derived lifecycle of one decision.
 type Status struct {
-	Lifecycle    string   `json:"lifecycle"`
+	Lifecycle string `json:"lifecycle"`
+	// Force is the force the decision binds with, raises included (Force).
+	Force decision.Force `json:"force"`
+	// RaisedBy names the annotations that raise it above its recorded force.
+	RaisedBy     []string `json:"raisedBy,omitempty"`
 	SupersededBy []string `json:"supersededBy,omitempty"`
 	WithdrawnBy  []string `json:"withdrawnBy,omitempty"`
 }
@@ -99,6 +103,7 @@ type ClaimAssessment struct {
 func (c *Corpus) project() {
 	c.withdrawnBy = map[string][]string{}
 	c.annotationsOf = map[string][]string{}
+	c.raisedBy = map[string][]string{}
 	c.assessed = map[[2]string][]ClaimAssessment{}
 	c.supersededBy = map[string][]string{}
 	c.lifecycle = map[string]string{}
@@ -112,6 +117,9 @@ func (c *Corpus) project() {
 	for _, id := range sortedIDs(c.Annotations) {
 		a := c.Annotations[id]
 		c.annotationsOf[a.Target.Decision] = append(c.annotationsOf[a.Target.Decision], id)
+		if a.Force != "" {
+			c.raisedBy[a.Target.Decision] = append(c.raisedBy[a.Target.Decision], id)
+		}
 		if a.Target.Claim != "" && a.Status != "" {
 			k := [2]string{a.Target.Decision, a.Target.Claim}
 			c.assessed[k] = append(c.assessed[k], ClaimAssessment{Annotation: id, Status: a.Status})
@@ -277,6 +285,34 @@ func (c *Corpus) checkCurrent() {
 					"%s's scope includes %s, but files under %s/ are in no scope; supersede it with a scope that names the code it is about", id, p, DirName)
 			}
 		}
+		if c.Force(id).MustExplain() && c.Decisions[id].Question == "" {
+			c.report(SeverityError, "binding-without-question", c.RecordPath(id), []string{id}, []string{key("binding-without-question", id)},
+				"%s is %s but answers no question; a binding decision names the question it answers", id, c.Force(id))
+		}
+		c.checkRaisesKept(id)
+	}
+}
+
+// checkRaisesKept reports a current decision weaker than a decision it
+// replaces, directly or through others, whose force an annotation raised.
+// A successor takes its predecessors' force when it is written; a raise
+// recorded on another branch, or after the successor was written, would
+// otherwise be lost without a word.
+func (c *Corpus) checkRaisesKept(id string) {
+	seen := map[string]bool{}
+	stack := slices.Clone(c.Decisions[id].Supersedes)
+	for len(stack) > 0 {
+		old := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[old] || c.Decisions[old] == nil {
+			continue
+		}
+		seen[old] = true
+		if len(c.RaisedBy(old)) > 0 && c.Force(old).Stronger(c.Force(id)) {
+			c.report(SeverityWarning, "raise-lost", c.RecordPath(id), []string{id, old}, []string{key("raise-lost", id, old)},
+				"%s is %s, weaker than %s, which it replaces and which annotations raised to %s; raise %s with an annotation if what was built on %s still stands", id, c.Force(id), old, c.Force(old), id, old)
+		}
+		stack = append(stack, c.Decisions[old].Supersedes...)
 	}
 }
 
@@ -406,7 +442,6 @@ func (c *Corpus) checkRelations() {
 				continue
 			}
 			tl := c.lifecycle[t.ID]
-			holds := tl == Current || c.restated(t.ID)
 			switch {
 			case r.Type == "conflicts_with" && tl == Current:
 				pair := []string{id, t.ID}
@@ -415,33 +450,15 @@ func (c *Corpus) checkRelations() {
 					reported[k] = true
 					c.report(SeverityError, "conflict", c.RecordPath(id), pair, []string{key("conflict", pair[0], pair[1])}, "%s and %s are both current but conflict with each other", pair[0], pair[1])
 				}
-			case r.Type == "requires" && !holds:
+			case r.Type == "requires" && tl != Current:
 				c.report(SeverityWarning, "requirement-lapsed", c.RecordPath(id), []string{id}, []string{key("requirement-lapsed", id, t.ID)},
 					"%s requires %s, which is %s; %s may no longer hold", id, t.ID, c.describe(t.ID), id)
-			case (r.Type == "based_on" || r.Type == "refines") && !holds:
+			case (r.Type == "based_on" || r.Type == "refines") && tl != Current:
 				c.report(SeverityWarning, "foundation-changed", c.RecordPath(id), []string{id}, []string{key("foundation-changed", id, t.ID)},
 					"%s is %s %s, which is %s", id, strings.ReplaceAll(r.Type, "_", " "), t.ID, c.describe(t.ID))
 			}
 		}
 	}
-}
-
-// restated reports whether id is superseded only by decisions that say what
-// it said, word for word, as when a successor restates its reversal or
-// raises its force: what rests on it still stands on what it stated, so a
-// relation to it holds as if it were current. A successor with other
-// words, a fork or a withdrawal is a change, which the relation reports.
-func (c *Corpus) restated(id string) bool {
-	if c.lifecycle[id] != Superseded {
-		return false
-	}
-	succ := c.CurrentSuccessors(id)
-	for _, s := range succ {
-		if c.Decisions[s].Statement != c.Decisions[id].Statement {
-			return false
-		}
-	}
-	return len(succ) == 1
 }
 
 func (c *Corpus) describe(id string) string {
@@ -509,7 +526,11 @@ func (c *Corpus) checkClaims() {
 
 // Status returns the derived lifecycle of decision id.
 func (c *Corpus) Status(id string) Status {
-	return Status{Lifecycle: c.lifecycle[id], SupersededBy: c.supersededBy[id], WithdrawnBy: c.withdrawnBy[id]}
+	var raised []string
+	for _, a := range c.RaisedBy(id) {
+		raised = append(raised, a.ID)
+	}
+	return Status{Lifecycle: c.lifecycle[id], Force: c.Force(id), RaisedBy: raised, SupersededBy: c.supersededBy[id], WithdrawnBy: c.withdrawnBy[id]}
 }
 
 // DiagnosticsOf returns the diagnostics that concern record id.
@@ -600,6 +621,39 @@ func (c *Corpus) AnnotationsOf(decisionID string) []*decision.Annotation {
 	var out []*decision.Annotation
 	for _, aid := range c.annotationsOf[decisionID] {
 		out = append(out, c.Annotations[aid])
+	}
+	return out
+}
+
+// Force is the force a decision binds later work with: the strongest of
+// the force it was recorded with and the forces annotations raise it to.
+// It is derived like the lifecycle, so the record keeps its own force, and
+// it does not depend on the order of the annotations. Every reader of a
+// decision's force asks here; the stored field is the recorded force.
+func (c *Corpus) Force(id string) decision.Force {
+	d := c.Decisions[id]
+	if d == nil {
+		return ""
+	}
+	f := d.RecordedForce
+	for _, aid := range c.raisedBy[id] {
+		if g := c.Annotations[aid].Force; g.Stronger(f) {
+			f = g
+		}
+	}
+	return f
+}
+
+// RaisedBy returns the annotations that raise a decision's force above the
+// force it was recorded with, in ID order.
+func (c *Corpus) RaisedBy(id string) []*decision.Annotation {
+	var out []*decision.Annotation
+	if d := c.Decisions[id]; d != nil {
+		for _, aid := range c.raisedBy[id] {
+			if a := c.Annotations[aid]; a.Force.Stronger(d.RecordedForce) {
+				out = append(out, a)
+			}
+		}
 	}
 	return out
 }

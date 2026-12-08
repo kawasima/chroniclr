@@ -67,6 +67,7 @@ type Foundation struct {
 	Type        string              `json:"type"`
 	Decision    *decision.Decision  `json:"decision"`
 	Lifecycle   string              `json:"lifecycle"`
+	Force       decision.Force      `json:"force"`
 	Diagnostics []corpus.Diagnostic `json:"diagnostics,omitempty"`
 }
 
@@ -124,7 +125,7 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 			continue
 		}
 		if t := c.Decisions[r.Target]; t != nil {
-			ch.Foundations = append(ch.Foundations, Foundation{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle, Diagnostics: c.DiagnosticsOf(t.ID)})
+			ch.Foundations = append(ch.Foundations, Foundation{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle, Force: c.Force(t.ID), Diagnostics: c.DiagnosticsOf(t.ID)})
 		}
 	}
 	ch.Diagnostics = c.DiagnosticsFor(ch.sources()...)

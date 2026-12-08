@@ -69,13 +69,13 @@ type Recorded struct {
 
 // Decision is an immutable snapshot of an answer to a question and of the deliberation behind it.
 type Decision struct {
-	ID        string `json:"id" yaml:"id"`
-	Question  string `json:"question,omitempty" yaml:"question,omitempty"`
-	Statement string `json:"statement" yaml:"statement" render:"text"`
-	Rationale string `json:"rationale" yaml:"rationale" render:"text"`
-	Force     Force  `json:"force" yaml:"force"`
-	Scope     Scope  `json:"scope" yaml:"scope"`
-	Context   string `json:"context,omitempty" yaml:"context,omitempty" render:"text"`
+	ID            string `json:"id" yaml:"id"`
+	Question      string `json:"question,omitempty" yaml:"question,omitempty"`
+	Statement     string `json:"statement" yaml:"statement" render:"text"`
+	Rationale     string `json:"rationale" yaml:"rationale" render:"text"`
+	RecordedForce Force  `json:"force" yaml:"force"`
+	Scope         Scope  `json:"scope" yaml:"scope"`
+	Context       string `json:"context,omitempty" yaml:"context,omitempty" render:"text"`
 
 	Criteria       []Criterion       `json:"criteria,omitempty" yaml:"criteria,omitempty"`
 	Options        []Option          `json:"options,omitempty" yaml:"options,omitempty"`

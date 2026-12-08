@@ -147,7 +147,7 @@ func runResolve(env Env, args []string) error {
 		}
 		items := []item{}
 		for _, m := range res.Matches {
-			items = append(items, item{m.Decision.ID, m.Decision.Force, m.Decision.Statement, m.MatchedBy, m.Diagnostics})
+			items = append(items, item{m.Decision.ID, m.Force, m.Decision.Statement, m.MatchedBy, m.Diagnostics})
 		}
 		unreadable := []corpus.Diagnostic{}
 		unreadable = append(unreadable, res.Unreadable...)
@@ -179,7 +179,7 @@ func runResolve(env Env, args []string) error {
 		fmt.Fprintf(&b, "Decisions covering %s:\n", shown)
 	}
 	for _, m := range res.Matches {
-		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Decision.Force, plain.OneLine(m.Decision.Statement), plain.Line(m.MatchedBy))
+		fmt.Fprintf(&b, "- %s [%s] %s (scope: %s)\n", m.Decision.ID, m.Force, plain.OneLine(m.Decision.Statement), plain.Line(m.MatchedBy))
 		for _, d := range m.Diagnostics {
 			fmt.Fprintf(&b, "  %s: %s\n", d.Severity, plain.OneLine(d.Message))
 		}

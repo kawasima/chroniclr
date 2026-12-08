@@ -340,7 +340,7 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 	}))
 	add(list("Related decisions", "related", len(e.Related), func(i int) entry {
 		r := e.Related[i]
-		return decisionEntry(r.Type, r.Decision, r.Lifecycle)
+		return decisionEntry(r.Type, r.Decision, r.Force, r.Lifecycle)
 	}))
 	text("Context", "context", d.Context)
 	return ks
@@ -393,8 +393,18 @@ func annotationsBlock(as []*decision.Annotation) block {
 }
 
 // decisionEntry labels another decision by how it relates to this one.
-func decisionEntry(typ string, d *decision.Decision, lifecycle string) entry {
-	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, d.Force, lifecycle, plain.OneLine(d.Statement))}
+func decisionEntry(typ string, d *decision.Decision, force decision.Force, lifecycle string) entry {
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, force, lifecycle, plain.OneLine(d.Statement))}
+}
+
+// forceLine says the force a decision binds with and what it asks, and,
+// when annotations raised it, from what and by which.
+func forceLine(d *decision.Decision, st corpus.Status) string {
+	raised := ""
+	if len(st.RaisedBy) > 0 {
+		raised = fmt.Sprintf(", raised from %s by %s", d.RecordedForce, strings.Join(st.RaisedBy, ", "))
+	}
+	return fmt.Sprintf("Force: %s%s. %s", st.Force, raised, st.Force.Meaning())
 }
 
 // statusEntries are how the decision stands: force, scope, lifecycle,
@@ -408,7 +418,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 	}
 	// The force and the lifecycle are what an edit requires.
 	es := []entry{
-		{head: "Force: " + string(d.Force) + ". " + d.Force.Meaning() + "\n", core: true},
+		{head: forceLine(d, e.Status) + "\n", core: true},
 		{head: "Status: " + string(e.Status.Lifecycle) + "\n", core: true},
 	}
 	ls := []string{"Scope: " + scope, "Recorded: " + d.Recorded.At + " by " + d.Recorded.By}
@@ -416,7 +426,7 @@ func statusEntries(e *query.Explanation, inv Invocation) []entry {
 		ls = append(ls, incomplete(n, "this explanation", inv))
 	}
 	for _, s := range e.Successors {
-		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.ID, s.Force, plain.OneLine(s.Statement)))
+		ls = append(ls, fmt.Sprintf("Superseded by: %s [%s] %s", s.Decision.ID, s.Force, plain.OneLine(s.Decision.Statement)))
 	}
 	if len(e.InEffect) > 0 && !slices.Equal(e.InEffect, e.Status.SupersededBy) {
 		ls = append(ls, "Now in effect instead: "+strings.Join(e.InEffect, ", "))

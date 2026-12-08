@@ -1,0 +1,15 @@
+id: A-VWCZCD32EXXB
+target:
+  decision: D-GDZZS6M373KP
+force: preferred
+text: The worktree package's snapshot, its comparison and the places it cannot read are built on this definition of the working tree and of what a path holds, as are its model and table tests. Undoing it means rewriting them. Undoing it would invalidate much that was built on it since it was made, so its force is raised to preferred under D-DE5681QWE47Z.
+provenance:
+  source: code at git:9becbb6
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+recorded:
+  at: '2026-12-08T00:46:19Z'
+  by: agent:claude-code
+  session: 5f6a8cca-71bc-4835-9660-b0757effc466
+  baseCommit: 9becbb632c78ba9c94402341ad494ab3ab319816

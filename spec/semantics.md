@@ -11,7 +11,7 @@ The corpus is the `.chroniclr/` directory at the repository root. It holds five 
 | Question | `questions/` | `Q-` | A problem that is decided, possibly more than once over time |
 | Decision | `decisions/` | `D-` | A snapshot of one answer to a question and of the deliberation behind it |
 | Withdrawal | `withdrawals/` | `W-` | Takes a decision out of effect without replacing it |
-| Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, or a verdict on one of its claims |
+| Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, a verdict on one of its claims, or a raise of its force |
 | Reframing | `reframings/` | `R-` | A relation between two questions, typically that one is broader than the other |
 
 A file is named after the ID of the record it holds (`D-7K3F9Q2M8X4C.yaml`). An ID is its kind letter, a hyphen and 12 characters of Crockford Base32 (60 random bits). IDs carry no order and no meaning. Tools may accept any unique prefix of an ID that has at least two characters after the hyphen as input, but records always store full IDs.
@@ -55,15 +55,15 @@ The CLI upholds immutability and atomic creation, for drafts as for published re
 
 ## Decisions
 
-`statement` is what was chosen and `rationale` why, in a few sentences. Both are required, as are `scope` and `reconsiderWhen`. A `required` or `preferred` decision must name its `question`. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
+`statement` is what was chosen and `rationale` why, in a few sentences. Both are required, as are `scope` and `reconsiderWhen`. A decision whose force, raises included, is `required` or `preferred` names its `question`: competing answers and a successor's question are found through it. `context` is a narrative of how the decision came about. The deliberation is recorded in structure:
 
 - `criteria` are the axes the options were judged on, with the `priority` each had at the time. A change in priorities can change the right answer even when facts and options are unchanged, which is why the weights are part of the record.
 - `options` are the answers considered. Every option states `chosen`, and exactly one is `true`. A rejected option may say why in `rejectedBecause`.
 - `arguments` are reasons for (`pro`) or against (`con`) an option, optionally with respect to a criterion, resting on claims.
 - `claims` are the statements the arguments rest on. See below.
-- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly, and in `reversal` what undoing the decision later would invalidate of what was built on it.
+- `consequences` are what the decision was expected to bring, including trade-offs that were accepted knowingly, and in `reversal` what undoing the decision later would invalidate of what was built on it, as foreseen when it was made.
 - `reconsiderWhen` states what would justify revisiting the decision, with at least one condition. It is what keeps a recorded decision revisable rather than fixed.
-- `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual. A relation to a decision superseded by one decision that keeps its statement word for word, as when a successor only restates its reversal or raises its force, holds as if it were current: what rests on it still stands on what it stated.
+- `relations` link to other decisions: `based_on` (this decision takes the other as part of its grounds), `refines` (this decision makes the other more specific), `requires` (this decision only holds while the other is in effect) and `conflicts_with` (the two cannot both be in effect). `based_on` and `refines` together must not form a cycle. `requires` may be mutual.
 
 A decision answers at most one question. A decision without a question is allowed; it answers a question that was never written down.
 
@@ -77,7 +77,11 @@ A decision answers at most one question. A decision without a question is allowe
 | `preferred` | The default inside the scope. Departing from it needs a stated reason. | Same as `required`. |
 | `precedent` | A past choice, recorded for reference. It binds nothing. | A notice only. |
 
-`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision whose reversal would invalidate much of what was built on it, such as code, tests and decisions written against it, data stored in its form, or formats, outputs and interfaces others rely on, has at least `preferred` as its force, so the hooks treat it as binding: what is costly to undo is what an agent must not miss. That is a floor, not a value: a successor still keeps a stronger force it inherits. The recorder judges it and states it in `reversal`. Redoing the decision's own implementation does not count, since every reversal does that, and neither whether its effects cross its scope, who asked for it nor how many decisions name it is the measure. When later work makes a decision costlier to undo, a successor with the same statement records the new reversal and force. A decision that supersedes others defaults to the strongest force among them instead, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's force never depends on what happens to its predecessors later. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
+`precedent` is the default for a new decision, so recording many small decisions does not constrain unrelated work. A decision whose reversal would invalidate much of what was built on it, such as code, tests and decisions written against it, data stored in its form, or formats, outputs and interfaces others rely on, has at least `preferred` as its force, so the hooks treat it as binding: what is costly to undo is what an agent must not miss. That is a floor, not a value: a successor still keeps a stronger force it inherits. The recorder judges it and states it in `reversal`. Redoing the decision's own implementation does not count, since every reversal does that, and neither whether its effects cross its scope, who asked for it nor how many decisions name it is the measure.
+
+What is built on a decision grows after it is made, while the decision stays what it was. So a decision costlier to undo than when it was made is not superseded: an annotation with `force` raises it (see Annotations), and the decision keeps its ID, its relations, its annotations and the verdicts on its claims. The force a decision binds with is derived, like its lifecycle: the strongest of the force it was recorded with and the forces its annotations raise it to. It does not depend on the order of the annotations, so raises recorded on parallel branches add up. Everything this document says a force asks of later work, what the hooks require, the order they tell in, and a successor's default, is of the force as derived; the record keeps the force it was written with. Only a new decision binds less: an annotation never lowers a force.
+
+A decision that supersedes others defaults to the strongest force among them, raises included, because they already bound the scope: required, then preferred, then precedent. The default is resolved when the decision is written and stored in it, so a successor's recorded force never depends on what happens to its predecessors later; a raise of a predecessor recorded where the successor was not written, as on another branch, is reported (`raise-lost`) rather than carried over. Likewise a successor without a `question` answers the question its predecessors share. Either can be given explicitly; `supersede` then says what the successor gives up: the predecessors it is weaker than, and the questions they answered that it does not. What hooks enforce is reading a decision, never obeying it.
 
 ### Scope
 
@@ -103,9 +107,10 @@ Actors are written `human`, `human:<name>`, `agent` or `agent:<name>`.
 
 ## Annotations
 
-An annotation adds knowledge found after a decision was made, without changing the decision.
+An annotation adds knowledge found after a decision was made, without changing what was decided.
 
 - With `target.claim` and `status`, it is a later verdict on that claim.
+- With `force`, it raises the decision to that force, `preferred` or `required`, because what was built on the decision since makes it costlier to undo than the decision and its annotations say; its text says what. It names no claim and has no status. It is recorded only for a decision that is current, and only when the force should rise or what undoing the decision would invalidate is of another kind than recorded, not for each use or test added.
 - Otherwise it is later-found context about the decision.
 
 Reasons found later are not reasons the decision had. They are shown apart from the decision's own deliberation.
@@ -128,7 +133,7 @@ A decision may supersede several decisions. That is how a fork is merged: when p
 
 Only current decisions apply to code. Superseded and withdrawn decisions remain readable as history.
 
-A refuted claim, or conflicting verdicts on a claim, produce a warning on the decision. They never change its lifecycle or its force: whether the decision still stands is for a person or an agent to judge, and to record.
+A refuted claim, or conflicting verdicts on a claim, produce a warning on the decision. They never change its lifecycle or its force, which only an annotation with `force` raises: whether the decision still stands is for a person or an agent to judge, and to record.
 
 ## Questions and reframings
 
@@ -152,12 +157,14 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 | `derivation-cycle` | error | `based_on` and `refines` form a cycle. |
 | `question-cycle` | error | The question hierarchy has a cycle. |
 | `scope-in-corpus` | error | A current decision's scope includes a pattern under `.chroniclr/`, where no scope applies. |
+| `binding-without-question` | error | A current decision whose force, raises included, is `required` or `preferred` answers no question. |
 | `statement-too-long` | error | A current decision's statement takes more than 2048 bytes as shown, more than every summary can show whole with the rest of what an edit requires. |
 | `fork` | error | A decision has more than one current successor. |
 | `competing-answers` | error | More than one current decision answers the same question. |
 | `conflict` | error | Two current decisions `conflicts_with` each other. |
-| `requirement-lapsed` | warning | A current decision `requires` one that is no longer current, and not only restated. |
-| `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current, and not only restated. |
+| `requirement-lapsed` | warning | A current decision `requires` one that is no longer current. |
+| `foundation-changed` | warning | A current decision is `based_on` or `refines` one that is no longer current. |
+| `raise-lost` | warning | A current decision binds less than a decision it replaces, directly or through others, whose force annotations raised. |
 | `claim-refuted` | warning | A claim has been refuted. |
 | `claim-conflict` | warning | A claim has both confirming and refuting verdicts. |
 

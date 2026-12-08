@@ -25,7 +25,7 @@ func newRoot(t *testing.T) string {
 
 func sampleDecision(id string, include ...string) *decision.Decision {
 	return &decision.Decision{
-		ID: id, Statement: "statement of " + id, Rationale: "because", Force: decision.ForcePrecedent,
+		ID: id, Statement: "statement of " + id, Rationale: "because", RecordedForce: decision.ForcePrecedent,
 		Scope:          decision.Scope{Include: include},
 		ReconsiderWhen: []decision.Reconsideration{{Text: "when it no longer helps"}},
 		Recorded:       rec,
@@ -117,7 +117,7 @@ func TestCreateRefusesWhatLoadWouldReject(t *testing.T) {
 	noReason := sampleDecision("D-0000000000A1", "src/**")
 	noReason.ReconsiderWhen = nil
 	binding := sampleDecision("D-0000000000B2", "src/**")
-	binding.Force = decision.ForceRequired // without a question
+	binding.RecordedForce = decision.ForceRequired // without a question
 	for _, d := range []*decision.Decision{noReason, binding} {
 		if _, err := Create(root, d.ID, d); err == nil {
 			t.Errorf("%s written", d.ID)

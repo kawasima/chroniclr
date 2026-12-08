@@ -104,7 +104,7 @@ func rule(root string) (*decision.Decision, error) {
 	}
 	var found []*decision.Decision
 	for _, d := range c.Decisions {
-		if d.Question == question && d.Force == decision.ForceRequired && c.Status(d.ID).Lifecycle == corpus.Current {
+		if d.Question == question && c.Force(d.ID) == decision.ForceRequired && c.Status(d.ID).Lifecycle == corpus.Current {
 			found = append(found, d)
 		}
 	}

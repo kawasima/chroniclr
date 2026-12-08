@@ -23,7 +23,7 @@ func TestResolveListsWhatItFoundWhenASpellingCannotBeFound(t *testing.T) {
 	dir := t.TempDir()
 	run(t, dir, "", nil, "init")
 	id := "D-000000000001"
-	corpustest.Write(t, dir, id, &decision.Decision{ID: id, Statement: "Typed nodes", Rationale: "r", Force: decision.ForcePrecedent,
+	corpustest.Write(t, dir, id, &decision.Decision{ID: id, Statement: "Typed nodes", Rationale: "r", RecordedForce: decision.ForcePrecedent,
 		Scope: decision.Scope{Include: []string{"src/**"}}, ReconsiderWhen: []decision.Reconsideration{{Text: "x"}},
 		Recorded: decision.Recorded{At: "2026-12-05T00:00:00Z", By: "human"}})
 	ast := filepath.Join(dir, "src", "ast")

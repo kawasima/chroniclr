@@ -90,8 +90,8 @@ func runSupersede(env Env, args []string) error {
 			}
 			olds = append(olds, d.ID)
 			preds = append(preds, d)
-			if d.Force.Stronger(strongest) {
-				strongest = d.Force
+			if f := c.Force(d.ID); f.Stronger(strongest) {
+				strongest = f // as it applies, raises included
 			}
 			if i == 0 {
 				question = d.Question
@@ -110,7 +110,7 @@ func runSupersede(env Env, args []string) error {
 		if err := decodeInput(decision.KindDecision, m, id, &d); err != nil {
 			return nil, err
 		}
-		notes = supersedeNotes(preds, &d)
+		notes = supersedeNotes(c, preds, &d)
 		return &d, nil
 	})
 	if err != nil {
@@ -123,19 +123,19 @@ func runSupersede(env Env, args []string) error {
 }
 
 // supersedeNotes says what a successor gives up of the decisions it
-// replaces: a force they had, or a question they answered.
-func supersedeNotes(preds []*decision.Decision, d *decision.Decision) []string {
+// replaces: a force they had, raises included, or a question they answered.
+func supersedeNotes(c *corpus.Corpus, preds []*decision.Decision, d *decision.Decision) []string {
 	var notes, weaker, left []string
 	for _, p := range preds {
-		if p.Force.Stronger(d.Force) {
-			weaker = append(weaker, fmt.Sprintf("%s (%s)", p.ID, p.Force))
+		if f := c.Force(p.ID); f.Stronger(d.RecordedForce) {
+			weaker = append(weaker, fmt.Sprintf("%s (%s)", p.ID, f))
 		}
 		if p.Question != "" && p.Question != d.Question && !slices.Contains(left, p.Question) {
 			left = append(left, p.Question)
 		}
 	}
 	if len(weaker) > 0 {
-		notes = append(notes, fmt.Sprintf("the successor is %s, weaker than %s.", d.Force, strings.Join(weaker, ", ")))
+		notes = append(notes, fmt.Sprintf("the successor is %s, weaker than %s.", d.RecordedForce, strings.Join(weaker, ", ")))
 	}
 	if len(left) > 0 {
 		answers := d.Question
@@ -214,6 +214,13 @@ func runAnnotate(env Env, args []string) error {
 					return nil, err
 				}
 				t["decision"] = d.ID // records keep full IDs
+				// A raise applies to the decision in effect; on one replaced
+				// or withdrawn it would bind nothing.
+				if _, raises := m["force"]; raises {
+					if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
+						return nil, fmt.Errorf("%s is %s, not current; raise the decision that is in effect", d.ID, st.Lifecycle)
+					}
+				}
 			}
 		}
 		var a decision.Annotation

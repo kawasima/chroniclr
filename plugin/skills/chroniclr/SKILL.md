@@ -88,7 +88,7 @@ Rules for recording:
 
 When a decision changes, add a record, whether or not the decision has been merged yet: a decision you adopted and then abandoned in the same branch, with the reasons it failed, is worth as much to a later reader as an old one. A record on the repository's default branch is published, and published records are never edited, renamed or deleted, on any branch.
 
-- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`, unless the rule for `reversal` above raises it: the successor takes the strongest force of the decisions it replaces. When later work makes a decision costlier to undo, supersede it with the same statement, the reversal as it now stands and the force that follows. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
+- Replace a decision: `chroniclr supersede <ID> < decision.json`. Several IDs merge decisions made in parallel. Leave out `force`, unless the rule for `reversal` above raises it: the successor takes the strongest force of the decisions it replaces. Leave out `question` when they answer the same question, and the successor answers it too; when they answer different questions, give the one the successor answers. If the successor is weaker or answers another question than one it replaces, Chroniclr records it and says what changed.
 - Take a decision out of effect without replacing it: `chroniclr withdraw <ID> --reason "..."`.
 - Record that a claim was confirmed or refuted, or add context found later:
 
@@ -98,6 +98,8 @@ When a decision changes, add a record, whether or not the decision has been merg
    "text": "What you found.", "provenance": {"source": "<source>", "assertedBy": "agent|human:<name>", "extraction": "quote|summary|inference|observation"}}
   JSON
   ```
+
+- When later work makes a current decision costlier to undo than it and its annotations say, raise it with an annotation: in place of `target.claim` and `status`, give `"force": "preferred"`, and let the text say what was built on the decision since. `required` only when the person you are working for asks for it. Do this when the force should rise, or when what undoing the decision would invalidate is of another kind than recorded, such as data now stored in its form or an output others now rely on; not for each test or use added. Do not supersede a decision only to raise its force or restate its reversal: superseding says the decision changed, and leaves its annotations and the verdicts on its claims with the old record.
 
 - Record that a question is part of a broader one:
 
