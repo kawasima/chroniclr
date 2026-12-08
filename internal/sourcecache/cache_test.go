@@ -308,3 +308,20 @@ func TestListingsOfACatalogAreMadeOneAtATime(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+func TestAnEarlierDescriptionArrivingLateIsNotKept(t *testing.T) {
+	t.Parallel()
+	s := sourcecache.At(t.TempDir())
+	first, _ := s.BeginDescription(origin)
+	second, _ := s.BeginDescription(origin)
+	s.UpdateCorpus(origin, func(c *sourcecache.Corpus) error {
+		c.Describe("demo", source.Description{Account: "work"}, second)
+		c.Describe("demo", source.Description{Account: "me"}, first)
+		c.FailDescribe("demo", sourcecache.Failure{Reason: "late", Seq: first})
+		return nil
+	})
+	c, err := s.Corpus(origin)
+	if err != nil || c.Descriptions["demo"].Account != "work" || len(c.Undescribed) != 0 {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

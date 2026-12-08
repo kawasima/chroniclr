@@ -400,6 +400,19 @@ func TestTheScopeOfEveryLocatorIsKnownFromItAlone(t *testing.T) {
 			}
 		}
 	}
+	// Every locator the adapter resolves, whatever the case of its host.
+	for _, l := range []string{"github:GITHUB.COM/corp/secret#3", "github:GitHub.com/Corp/Secret#3"} {
+		if !locator.MatchString(l) || source.ScopeOf(l, "github.com/corp/lib", d) == "" {
+			t.Errorf("%s: resolved, but its scope is not known before", l)
+		}
+	}
+	// What no pattern reads whole is not resolved either.
+	odd := "github:github.com/corp/secret#3/x"
+	f := &fakeGH{}
+	rs, err := adapter(f).Revision(ctx, []string{odd})
+	if source.ScopeOf(odd, "github.com/corp/lib", d) != "" || err != nil || len(rs) != 1 || !rs[0].Missing || len(f.queries) != 0 {
+		t.Errorf("%+v %v %d", rs, err, len(f.queries))
+	}
 }
 
 func TestASourceMovedWhileItIsReadIsReadAgain(t *testing.T) {

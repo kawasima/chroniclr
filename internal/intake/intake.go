@@ -16,7 +16,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1025,35 +1024,40 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	return current, problems
 }
 
-// describe asks a for the description of kind and keeps what came of it
-// before it is used: the description, or why there is none. Everything a
-// command observes is kept as the account the description names, and the
-// survey and reads of what was kept use the account the latest kept
-// description names, so a description that cannot be kept is not used.
-// The cache is written only when what it holds differs.
+// describe returns the description of kind a gives, and keeps what came
+// of asking the adapter for it before it is used: the description, or why
+// there is none. Only an answer the adapter gave now is kept, never one a
+// had from before, and answers are kept in the order they were asked
+// for, so the latest description the cache holds is the one asked for
+// last. Everything a command observes is kept as the account its
+// description names, and the survey and reads of the cache use the
+// account the kept description names; a description that cannot be kept
+// is not used, and a asks again the next time.
 func (w *Work) describe(ctx context.Context, a *source.Access, kind string) (source.Description, error) {
-	d, err := a.Describe(ctx, kind)
-	if errors.Is(err, source.ErrNotAuthorized) {
-		return d, err
-	}
-	if cc, cerr := w.Store.Corpus(w.Identity); err == nil && cerr == nil {
-		if _, failed := cc.Undescribed[kind]; !failed && reflect.DeepEqual(cc.Descriptions[kind], d) {
+	if d, ok := a.Described(kind); ok || len(a.Scopes(kind)) == 0 {
+		if ok {
 			return d, nil
 		}
+		return a.Describe(ctx, kind)
 	}
+	seq, err := w.Store.BeginDescription(w.Identity)
+	if err != nil {
+		return source.Description{}, fmt.Errorf("what it is described as could not be kept: %w", err)
+	}
+	d, err := a.Describe(ctx, kind)
 	uerr := w.Store.UpdateCorpus(w.Identity, func(c *sourcecache.Corpus) error {
 		if err != nil {
-			c.Undescribed[kind] = sourcecache.Failure{Reason: err.Error(), At: w.Now}
-			return nil
+			c.FailDescribe(kind, sourcecache.Failure{Reason: err.Error(), Seq: seq, At: w.Now})
+		} else {
+			c.Describe(kind, d, seq)
 		}
-		c.Descriptions[kind] = d
-		delete(c.Undescribed, kind)
 		return nil
 	})
 	switch {
 	case err != nil:
 		return d, err
 	case uerr != nil:
+		a.Forget(kind)
 		return source.Description{}, fmt.Errorf("what it was described as could not be kept: %w", uerr)
 	}
 	return d, nil

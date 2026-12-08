@@ -112,6 +112,17 @@ func (a *Access) Describe(ctx context.Context, kind string) (Description, error)
 	return d, nil
 }
 
+// Described returns the description of kind a has, if it asked for one:
+// what Describe returns without asking again.
+func (a *Access) Described(kind string) (Description, bool) {
+	d, ok := a.described[kind]
+	return d, ok
+}
+
+// Forget drops the description of kind a has, so that the next Describe
+// asks the adapter again.
+func (a *Access) Forget(kind string) { delete(a.described, kind) }
+
 // List lists the sources of the permitted scopes of kind changed since
 // cursor.
 func (a *Access) List(ctx context.Context, kind, cursor string) (Listing, error) {
@@ -357,39 +368,39 @@ func (s Snapshot) check(kind string) error {
 }
 
 // ScopeOf returns the scope of locator known before resolving it: the one
-// a pattern of its kind writes when it reads the locator itself, written
-// whole; "" when none does. It needs no adapter and no scan, so a locator
-// named on the command line or only in an examination is checked as one
-// found in a commit message is.
+// written by a pattern of its kind that matches the locator whole; ""
+// when none does. It needs no adapter and no scan, so a locator named on
+// the command line or only in an examination is checked as one found in
+// a commit message is.
 func ScopeOf(locator, origin string, descriptions map[string]Description) string {
 	kind := KindOf(locator)
 	d, ok := descriptions[kind]
 	if !ok {
 		return ""
 	}
-	for _, r := range Find(locator, origin, map[string]Description{kind: d}) {
-		if r.Locator == locator {
-			return r.Scope
+	for _, m := range matchers(origin, map[string]Description{kind: d}) {
+		if at := m.re.FindStringSubmatchIndex(locator); at != nil && at[0] == 0 && at[1] == len(locator) {
+			return m.expand(m.p.Scope, locator, at)
 		}
 	}
 	return ""
 }
 
-// Find returns the references the patterns of each adapter's description
-// find in text found in the corpus with identity origin, in the order they
-// occur, each once. ${host} in a pattern's regexp stands for the host of
-// origin. A match inside a longer one, such as #12 inside
-// owner/repo#12, is part of it, not a reference of its own; a pattern that
-// needs the origin finds nothing when it is not known.
-func Find(text, origin string, descriptions map[string]Description) []Reference {
+// matcher is a pattern of kind compiled for a corpus's origin.
+type matcher struct {
+	kind         string
+	p            Pattern
+	re           *regexp.Regexp
+	origin, host string
+}
+
+// matchers compiles the patterns of descriptions for origin, kind by
+// kind, leaving out those that need an origin when it is not known.
+// ${host} in a pattern's regexp stands for the host of origin.
+func matchers(origin string, descriptions map[string]Description) []matcher {
 	host, _, _ := strings.Cut(origin, "/")
-	type hit struct {
-		from, to int
-		ref      Reference
-	}
-	var hits []hit
-	kinds := slices.Sorted(maps.Keys(descriptions))
-	for _, kind := range kinds {
+	var ms []matcher
+	for _, kind := range slices.Sorted(maps.Keys(descriptions)) {
 		for _, p := range descriptions[kind].Patterns {
 			if origin == "" && strings.Contains(p.Regexp+p.Locator+p.Scope, "${") {
 				continue
@@ -398,13 +409,32 @@ func Find(text, origin string, descriptions map[string]Description) []Reference 
 			if err != nil {
 				continue
 			}
-			expand := func(tpl string, m []int) string {
-				tpl = strings.NewReplacer("${origin}", origin, "${host}", host).Replace(tpl)
-				return string(re.ExpandString(nil, tpl, text, m))
-			}
-			for _, m := range re.FindAllStringSubmatchIndex(text, -1) {
-				hits = append(hits, hit{m[0], m[1], Reference{Kind: kind, Locator: expand(p.Locator, m), Scope: expand(p.Scope, m)}})
-			}
+			ms = append(ms, matcher{kind, p, re, origin, host})
+		}
+	}
+	return ms
+}
+
+// expand writes the template tpl for the match at of text.
+func (m matcher) expand(tpl, text string, at []int) string {
+	tpl = strings.NewReplacer("${origin}", m.origin, "${host}", m.host).Replace(tpl)
+	return string(m.re.ExpandString(nil, tpl, text, at))
+}
+
+// Find returns the references the patterns of each adapter's description
+// find in text found in the corpus with identity origin, in the order they
+// occur, each once. A match inside a longer one, such as #12 inside
+// owner/repo#12, is part of it, not a reference of its own; a pattern that
+// needs the origin finds nothing when it is not known.
+func Find(text, origin string, descriptions map[string]Description) []Reference {
+	type hit struct {
+		from, to int
+		ref      Reference
+	}
+	var hits []hit
+	for _, m := range matchers(origin, descriptions) {
+		for _, at := range m.re.FindAllStringSubmatchIndex(text, -1) {
+			hits = append(hits, hit{at[0], at[1], Reference{Kind: m.kind, Locator: m.expand(m.p.Locator, text, at), Scope: m.expand(m.p.Scope, text, at)}})
 		}
 	}
 	slices.SortStableFunc(hits, func(a, b hit) int {

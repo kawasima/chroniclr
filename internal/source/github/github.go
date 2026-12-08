@@ -126,12 +126,17 @@ func (a *Adapter) Describe(ctx context.Context) (source.Description, error) {
 // served reports whether host is the one this adapter observes.
 func (a *Adapter) served(host string) bool { return a.Host != "" && strings.EqualFold(host, a.Host) }
 
+// repository is an owner/name as GitHub allows them.
+const repository = `[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`
+
 // Patterns find GitHub locators in text: a locator written as it is, a
 // URL of an issue, a pull request or a discussion on the corpus's host,
 // owner/repo#N, and #N of the corpus's own repository. The first reads
-// every locator the others write, so its scope is known from it alone.
+// every locator Revision resolves, its host in any case as GitHub takes
+// it, so the scope of any locator this adapter would resolve is known
+// from the locator alone.
 var Patterns = []source.Pattern{
-	{Regexp: `github:${host}/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)\b`,
+	{Regexp: `github:(?i:${host})/(` + repository + `)#([0-9]+)\b`,
 		Locator: "github:${host}/$1#$2", Scope: "github:${host}/$1"},
 	{Regexp: `https?://${host}/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull|discussions)/([0-9]+)`,
 		Locator: "github:${host}/$1#$2", Scope: "github:${host}/$1"},
@@ -143,8 +148,9 @@ var Patterns = []source.Pattern{
 		Locator: "github:${origin}#$1", Scope: "github:${origin}"},
 }
 
-// locator reads github:<host>/<owner>/<repo>#<n>.
-var locator = regexp.MustCompile(`^github:([^/:#]+)/([^/#]+)/([^/#]+)#([0-9]+)$`)
+// locator reads github:<host>/<owner>/<repo>#<n>, in the form the first
+// of Patterns reads on the host this adapter serves.
+var locator = regexp.MustCompile(`^github:([^/:#]+)/(` + repository + `)#([0-9]+)$`)
 
 // id reads github:<host>:<node id>.
 var id = regexp.MustCompile(`^github:([^/:#]+):([A-Za-z0-9_=-]+)$`)
@@ -265,11 +271,12 @@ func (a *Adapter) Revision(ctx context.Context, refs []string) ([]source.Resolut
 			out = append(out, r)
 			continue
 		}
-		host, _, err := parseID(ref)
-		if err != nil {
-			return nil, err
+		if !strings.HasPrefix(ref, Kind+":") {
+			return nil, fmt.Errorf("%q is not a GitHub reference", ref)
 		}
-		if !a.served(host) {
+		// A ref in neither form names nothing this adapter can see.
+		host, _, err := parseID(ref)
+		if err != nil || !a.served(host) {
 			out = append(out, source.Resolution{Ref: ref, Missing: true})
 			continue
 		}
@@ -306,7 +313,8 @@ func (a *Adapter) Revision(ctx context.Context, refs []string) ([]source.Resolut
 
 // byNumber resolves a locator github:<host>/<owner>/<repo>#<n>.
 func (a *Adapter) byNumber(ctx context.Context, ref string, m []string) (source.Resolution, error) {
-	n, _ := strconv.Atoi(m[4])
+	n, _ := strconv.Atoi(m[3])
+	owner, name, _ := strings.Cut(m[2], "/")
 	var v struct {
 		Repository *struct {
 			IssueOrPullRequest *meta `json:"issueOrPullRequest"`
@@ -316,7 +324,7 @@ func (a *Adapter) byNumber(ctx context.Context, ref string, m []string) (source.
 	q := `query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){` +
 		`issueOrPullRequest(number:$n){... on Issue{` + metaOf("Issue") + `} ... on PullRequest{` + metaOf("PullRequest") + `}} ` +
 		`discussion(number:$n){` + metaOf("Discussion") + `}}}`
-	if err := a.lookup(ctx, m[1], q, map[string]any{"o": m[2], "r": m[3], "n": n}, &v); err != nil {
+	if err := a.lookup(ctx, m[1], q, map[string]any{"o": owner, "r": name, "n": n}, &v); err != nil {
 		return source.Resolution{}, err
 	}
 	r := source.Resolution{Ref: ref}

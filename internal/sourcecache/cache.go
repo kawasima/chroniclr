@@ -324,6 +324,32 @@ type Corpus struct {
 	// Undescribed says, for a kind whose latest attempt to describe it
 	// failed, why: nothing of the kind was observed since.
 	Undescribed map[string]Failure `json:"undescribed,omitempty"`
+	// Seq numbers the requests to describe a kind for the corpus, each
+	// taken before the request is made (BeginDescription).
+	Seq int64 `json:"seq,omitempty"`
+	// Described holds, for each kind, the number of the request whose
+	// description or failure is kept: the answer to an earlier request,
+	// arriving late, never replaces it.
+	Described map[string]int64 `json:"described,omitempty"`
+}
+
+// Describe keeps d as what kind was described as, by the request seq,
+// unless a later request's answer is kept.
+func (c *Corpus) Describe(kind string, d source.Description, seq int64) {
+	if seq <= c.Described[kind] {
+		return
+	}
+	c.Descriptions[kind], c.Described[kind] = d, seq
+	delete(c.Undescribed, kind)
+}
+
+// FailDescribe keeps f as why kind could not be described by the request
+// f.Seq, unless a later request's answer is kept.
+func (c *Corpus) FailDescribe(kind string, f Failure) {
+	if f.Seq <= c.Described[kind] {
+		return
+	}
+	c.Undescribed[kind], c.Described[kind] = f, f.Seq
 }
 
 // Scan is what searching the canonical branch's commit messages found, by
@@ -395,6 +421,9 @@ func (s *Store) Corpus(identity string) (*Corpus, error) {
 	if c.Undescribed == nil {
 		c.Undescribed = map[string]Failure{}
 	}
+	if c.Described == nil {
+		c.Described = map[string]int64{}
+	}
 	return c, nil
 }
 
@@ -404,13 +433,25 @@ func (s *Store) UpdateCorpus(identity string, fn func(*Corpus) error) error {
 	return s.update(s.corpusPath(identity), func() (any, error) {
 		c, err := s.Corpus(identity)
 		if errors.Is(err, ErrCorrupt) {
-			c, err = &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{}, Undescribed: map[string]Failure{}}, nil
+			c, err = &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{}, Undescribed: map[string]Failure{}, Described: map[string]int64{}}, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		return c, fn(c)
 	})
+}
+
+// BeginDescription takes the number of a request to describe a kind for
+// the corpus with identity, before the request is made.
+func (s *Store) BeginDescription(identity string) (int64, error) {
+	var seq int64
+	err := s.UpdateCorpus(identity, func(c *Corpus) error {
+		c.Seq++
+		seq = c.Seq
+		return nil
+	})
+	return seq, err
 }
 
 // Scan reads what was found searching the canonical branch of the corpus

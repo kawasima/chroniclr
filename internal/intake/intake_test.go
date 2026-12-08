@@ -71,7 +71,8 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 	f := sourcetest.New()
 	f.Account = "me"
 	f.Patterns = []source.Pattern{{Regexp: `(?:^|[^\w/])#([0-9]+)`, Locator: "demo:${origin}#$1", Scope: "demo:${origin}"},
-		{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}
+		{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"},
+		{Regexp: `demo:(?i:${host})/([\w.-]+/[\w.-]+)#([0-9]+)\b`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}
 	g := git{
 		"rev-parse --path-format=absolute --git-common-dir":            "/repo/.git",
 		"rev-parse --verify --quiet " + intake.Canonical:               "c1",
@@ -200,8 +201,9 @@ func TestAnExaminedSourceIsObservedFromTheCorpusAlone(t *testing.T) {
 	x.f.Put("demo:S7", lib, day(1), items("v1"), "corp/lib#7")
 	x.f.Unlisted["demo:S7"] = true
 	for range 2 {
+		// The cache is lost between commands.
 		x.w.Store = sourcecache.At(t.TempDir())
-		x.a.Snapshots = x.w.Store
+		x.restart()
 		if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
 			t.Fatalf("%v", got)
 		}
@@ -397,6 +399,25 @@ func TestAReadAfterTheAccountChangedIsKeptAsTheNewAccounts(t *testing.T) {
 	}
 }
 
+func TestADescriptionACommandHadBeforeIsNotKeptOverOneAskedSince(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(2), examination("X-0000000000R1", "demo:S1", source.Revise(items("v1"))))
+	x.f.Put("demo:S1", home, day(1), items("v1"), "#1")
+	x.refresh(t)
+	earlier := x.a
+	// Another command, as work, finds the source moved out of the grants.
+	x.f.Account = "work"
+	x.f.Put("demo:S1", foreign, day(1), items("v1"), "#1")
+	if _, err := x.w.Read(ctx, x.restart(), "demo:S1", source.Known{}); !errors.Is(err, source.ErrNotAuthorized) {
+		t.Fatal(err)
+	}
+	// The first command goes on as me.
+	x.w.Read(ctx, earlier, "demo:S1", source.Known{})
+	if r := x.w.Survey(nil); r.Accounts["demo"] != "work" {
+		t.Errorf("the description me had before was kept again: %v", r.Accounts)
+	}
+}
+
 func TestAnEarlierObservationDoesNotUndoALaterOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -473,8 +494,10 @@ func TestALocatorOutsideTheGrantsIsNotAskedAboutWhereverItIsNamed(t *testing.T) 
 	if got := statuses(x.w.Survey(nil)); !slices.Equal(got, []string{"demo:github.com/corp/secret#7 not authorized"}) {
 		t.Fatalf("%v", got)
 	}
-	if _, err := x.w.Read(ctx, x.restart(), "demo:github.com/corp/secret#9", source.Known{}); !errors.Is(err, source.ErrNotAuthorized) {
-		t.Fatal(err)
+	for _, l := range []string{"demo:github.com/corp/secret#9", "demo:GITHUB.COM/corp/secret#9"} {
+		if _, err := x.w.Read(ctx, x.restart(), l, source.Known{}); !errors.Is(err, source.ErrNotAuthorized) {
+			t.Fatalf("%s: %v", l, err)
+		}
 	}
 	if slices.ContainsFunc(x.f.Asked, func(ref string) bool { return strings.Contains(ref, "secret") }) {
 		t.Errorf("asked about %v", x.f.Asked)
