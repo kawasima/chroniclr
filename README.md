@@ -97,6 +97,9 @@ See [`spec/examples/`](spec/examples/) for complete records, including an annota
 | `withdraw <ID> --reason ...` | Take a decision out of effect without replacing it |
 | `annotate` | Add later-found context, or confirm or refute a claim (JSON on stdin) |
 | `reframe` | Relate two questions, for example a broader question found later (JSON on stdin) |
+| `sources pending [--offline] [--json]` | Bring the catalogs of outside sources up to date and list those that need examining: pending, deferred, unknown, unresolved or not authorized. It says when its answer is incomplete; `--offline` runs no adapter |
+| `sources read <source or locator> [--page N]` | Read a source whole, with its heads, the records earlier examinations named, its references and what changed since it was last examined |
+| `examine` | Record that a source was examined at a revision read here (JSON on stdin); `previous` must name the source's current heads |
 | `resolve --path <file>` | List the decisions in effect for a file, and say if some records could not be read |
 | `explain <ID> [--section S [--of H] [--page N]]` | Show a summary of a decision; `--section` prints one part in full, as the summary names them, and `--of`, given in the summary's command for the sections, refuses a section of something other than what the summary showed |
 | `challenge <ID>` | Show what a decision rests on that could be questioned |

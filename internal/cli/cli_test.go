@@ -29,6 +29,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("CHRONICLR_STATE_DIR", state)
+	// The cache of sources and the user's imports.yaml are the test's own;
+	// tests keep apart by the origins of their repositories.
+	os.Setenv("CHRONICLR_CACHE_DIR", filepath.Join(state, "cache"))
+	os.Setenv("CHRONICLR_CONFIG_DIR", filepath.Join(state, "config"))
 	code := m.Run()
 	os.RemoveAll(state)
 	os.Exit(code)

@@ -63,7 +63,7 @@ func (c *Corpus) projectExaminations() {
 			}
 		}
 		for _, r := range x.Records {
-			if !c.known(r) {
+			if !c.Has(r) {
 				c.report(SeverityError, "missing-reference", p, []string{id}, []string{key("missing-reference", id, "records", r)}, "%s names %s in records, which does not exist", id, r)
 			}
 		}
@@ -74,8 +74,8 @@ func (c *Corpus) projectExaminations() {
 	}
 }
 
-// known reports whether a record with id is in the corpus.
-func (c *Corpus) known(id string) bool {
+// Has reports whether a record with id is in the corpus.
+func (c *Corpus) Has(id string) bool {
 	k, _ := decision.ParseID(id)
 	switch k {
 	case decision.KindQuestion:

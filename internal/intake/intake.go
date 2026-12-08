@@ -527,7 +527,7 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, current []source.R
 			fail("%s could not be read: %v", id, err)
 			continue
 		}
-		if err := w.Remember(s.Observation); err != nil {
+		if err := w.Remember(s.Observation, ""); err != nil {
 			fail("the cache could not be written: %v", err)
 		}
 	}
@@ -536,8 +536,9 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, current []source.R
 
 // Remember keeps what was read of a source, so that a survey knows its
 // revision: in its kind's catalog when a listing holds it, and with the
-// sources found by reference otherwise.
-func (w *Work) Remember(o source.Observation) error {
+// sources found by reference otherwise; and the locator it was read by,
+// if any, resolved to it.
+func (w *Work) Remember(o source.Observation, locator string) error {
 	cc, err := w.Store.Corpus(w.Identity)
 	if err != nil {
 		return err
@@ -549,19 +550,25 @@ func (w *Work) Remember(o source.Observation) error {
 				c.Observe(o)
 			}
 			return nil
-		}); err != nil || listed {
+		}); err != nil {
 			return err
 		}
+		if listed {
+			return w.remember(o, locator, true)
+		}
 	}
-	return w.remember(o, "", false)
+	return w.remember(o, locator, false)
 }
 
 // remember keeps an observation of a source found by reference, and the
 // locator resolved to it, if any. A source a listing holds keeps only
 // the resolution.
 func (w *Work) remember(o source.Observation, locator string, listed bool) error {
+	if listed && locator == "" {
+		return nil
+	}
 	return w.Store.UpdateCorpus(w.Identity, func(cc *sourcecache.Corpus) error {
-		if locator != "" {
+		if locator != "" && locator != o.Source {
 			cc.Resolved[locator] = o.Source
 		}
 		if listed {
