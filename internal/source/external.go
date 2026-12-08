@@ -77,13 +77,22 @@ func (e *External) call(ctx context.Context, op string, req, out any) error {
 	case err != nil:
 		return fmt.Errorf("the adapter for %s failed on %s: %v: %s", e.Kind, op, err, strings.TrimSpace(stderr.String()))
 	}
-	dec := json.NewDecoder(bytes.NewReader(stdout.buf.Bytes()))
+	if err := strictJSON(stdout.buf.Bytes(), out); err != nil {
+		return fmt.Errorf("the adapter for %s answered %s with %v", e.Kind, op, err)
+	}
+	return nil
+}
+
+// strictJSON decodes exactly one JSON value into out, refusing fields out
+// does not have.
+func strictJSON(data []byte, out any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
-		return fmt.Errorf("the adapter for %s answered %s with invalid JSON: %v", e.Kind, op, err)
+		return fmt.Errorf("invalid JSON: %v", err)
 	}
 	if dec.More() {
-		return fmt.Errorf("the adapter for %s answered %s with more than one JSON value", e.Kind, op)
+		return errors.New("more than one JSON value")
 	}
 	return nil
 }
@@ -145,8 +154,8 @@ func (d Description) check() error {
 		if _, err := regexp.Compile(p.Regexp); err != nil {
 			return fmt.Errorf("pattern %q: %v", p.Regexp, err)
 		}
-		if p.Locator == "" {
-			return fmt.Errorf("pattern %q writes no locator", p.Regexp)
+		if p.Locator == "" || p.Scope == "" {
+			return fmt.Errorf("pattern %q writes no locator or no scope", p.Regexp)
 		}
 	}
 	return nil

@@ -28,7 +28,7 @@ func adapterMain(mode, op string) int {
 	case "good":
 		switch op {
 		case "describe":
-			fmt.Print(`{"protocol":1,"account":"me","patterns":[{"regexp":"#([0-9]+)","locator":"demo:$1"}]}`)
+			fmt.Print(`{"protocol":1,"account":"me","patterns":[{"regexp":"#([0-9]+)","locator":"demo:$1","scope":"demo:${origin}"}]}`)
 		case "read":
 			fmt.Print(`{"source":"demo:1","scope":"demo:repo","changedAt":"2026-12-01T00:00:00Z","items":[{"id":"body","text":"We chose A.","changedAt":"2026-12-01T00:00:00Z"}]}`)
 		case "revision":

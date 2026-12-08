@@ -71,10 +71,14 @@ type Listing struct {
 }
 
 // Pattern finds locators of a kind of source in local text: every match of
-// Regexp, written as Locator with $1, $2... replaced by its groups.
+// Regexp is the locator written by Locator, in the scope written by Scope.
+// Both are templates: $1, $2... stand for the match's groups, ${origin}
+// for the identity of the corpus the text was found in, such as
+// github.com/owner/repo, and ${host} for its first name.
 type Pattern struct {
 	Regexp  string `json:"regexp"`
 	Locator string `json:"locator"`
+	Scope   string `json:"scope"`
 }
 
 // Description says which contract an adapter speaks, as which account it
