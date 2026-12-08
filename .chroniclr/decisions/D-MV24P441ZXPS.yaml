@@ -1,0 +1,92 @@
+id: D-MV24P441ZXPS
+question: Q-R64ZBC7B2T0C
+statement: 'Current work is what HEAD and the working tree hold that refs/remotes/origin/HEAD does not: the messages of the commits after their merge base, as Git stores them in UTF-8, searched with every pattern, and the text added since the merge base, the lines the plumbing diff adds, as the repository''s attributes show a file and with no program converting it, and the whole content of the files Git does not track, those the index holds under none of their names as the file system says (worktree Snapshot.Untracked), searched only with the patterns that find a reference written whole, such as owner/repo#12 or a URL. It is computed with the reference patterns of the same refresh, after every kind is described.'
+rationale: 'The canonical branch is what the corpus publishes to, so what is not yet on it is the work a reviewer will merge. A new file is as much part of that work as a changed one, and the diff does not list it, so the files Git does not track are read whole, as text and within a bound; places the observation could not read make the answer incomplete rather than empty. Which files those are is the observation''s to say, by file identity, as it says which files changed: told by the names a diff prints, a tracked file Git names otherwise in the working tree was read whole and a user''s diff settings changed the names. The added lines are those of the files as Git stores them; a program the repository names to show a file as text is not run to find a reference, so a file the attributes mark binary adds none. In code #333 is as often a CSS colour as an issue, so only references that cannot be mistaken count there.'
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+context: 'D-G43CW5XBJK4Q read the porcelain git diff and git log and told untracked files by the names the diff printed. On PR #26 a survey of the same root as a review''s findings found that diff.relative hid the lines added outside a corpus below the top, that other prefixes made the names misread, that a line starting with ++ was dropped as a header, and that log.showSignature added a signature''s check to the messages. A second review, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, pointed out that the plumbing diff runs no textconv, that rev-list follows i18n.logOutputEncoding unless asked for an encoding, and that the names of the diff and of the observation could spell one file otherwise.'
+options:
+- id: O1
+  text: Commits not on origin/HEAD by message; added lines of the plumbing diff and the files the observation finds untracked by whole references only
+  chosen: true
+- id: O2
+  text: Added lines from git diff only
+  chosen: false
+  rejectedBecause: git diff does not list untracked files, so a reference in a new file does not count until it is added.
+- id: O3
+  text: Search added text with every pattern
+  chosen: false
+  rejectedBecause: CSS colours, anchors and line markers read as issues of the origin and make them due at once.
+- id: O4
+  text: Keep the porcelain git diff, which runs textconv, with flags for each setting known to change it
+  chosen: false
+  rejectedBecause: Only the settings known are held, and a program the repository names would run to find references.
+- id: O5
+  text: Tell untracked files by the names the diff prints
+  chosen: false
+  rejectedBecause: A tracked file the working tree spells otherwise than the index, by case or normalization, was taken for untracked and read whole.
+claims:
+- id: C1
+  text: 'TestCurrentWorkIsSearchedForWholeReferences passes: #7 in a commit message, corp/lib#8 and corp/lib#6, on a line starting with ++, in added lines and corp/lib#9 in an untracked file count, color: #333, colour #444 and a name in a diff header do not, and a working tree read in part makes the answer incomplete; it fails when a line starting with +++ is taken for a header.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:cec7767
+- id: C2
+  text: TestCurrentWorkIsReadAsGitStoresIt passes under diff.relative and i18n.logOutputEncoding=ISO-8859-1 for a corpus below the top, and fails with git diff, with git log, or without --encoding=UTF-8.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:cec7767
+- id: C3
+  text: TestUntrackedIsWhatTheIndexHoldsUnderNoName passes for a file written again in another case or normalization where the file system takes them for one, and fails when only the name Git gives is looked up.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:cec7767
+- id: C4
+  text: For a file holding a NUL byte whose diff driver has a textconv, git diff -U0 shows the reference the textconv's text adds and git diff-index -p shows Binary files differ.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'a review of PR #26 with Git 2.47.3, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - A source named in a new file is reported at the end of the turn that names it.
+  - A reference added anywhere in the repository counts for a corpus below the top, whatever the user's settings.
+  acceptedTradeoffs:
+  - An untracked file over 1 MiB or holding a NUL byte is not searched.
+  - A repository without refs/remotes/origin/HEAD cannot tell current work and says so.
+  - A reference in a file Git shows as binary, or only in the text a textconv makes of it, does not count.
+  - Needs Git 2.33 or later, for rev-list --no-commit-header.
+  reversal: Little is built on it beyond the survey and its tests; changing it changes which sources are due at once.
+reconsiderWhen:
+- text: Repositories commonly lack origin/HEAD, or publish from a branch other than the remote's default.
+- text: People write short references in code that should make sources due.
+- text: References kept in files only a textconv shows as text turn out to matter.
+  claims:
+  - C4
+supersedes:
+- D-G43CW5XBJK4Q
+recorded:
+  at: '2026-12-08T14:41:01Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: cec77676c6ed73bb5af14510c91800ce7fd2d561

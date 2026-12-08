@@ -39,9 +39,9 @@ var installed = []string{
 // as status may to refresh the index. It reads what the repository holds
 // and nothing else: Git is allowed no transport, so an object a partial
 // clone lacks is missing, not fetched, whatever Git's version. A path is a
-// file, never a pattern: a file named ":(glob)x" is that file. Git writes on stderr only
-// what it could not do, with no trace a user's settings ask for and no
-// advice, in its own words, untranslated.
+// file, never a pattern: a file named ":(glob)x" is that file. Git writes
+// on stderr only what it could not do, with no trace a user's settings ask
+// for and no advice, in its own words, untranslated.
 var set = []string{
 	"GIT_OPTIONAL_LOCKS=0", "GIT_ALLOW_PROTOCOL=",
 	"GIT_LITERAL_PATHSPECS=1",

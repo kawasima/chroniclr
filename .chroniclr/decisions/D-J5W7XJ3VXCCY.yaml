@@ -1,0 +1,64 @@
+id: D-J5W7XJ3VXCCY
+question: Q-SZE95BNMA5CH
+statement: A corpus's identity is the host and path, in lower case, of the first URL the repository's own configuration, with what it includes, gives its origin remote (git config --local --includes --get-all remote.origin.url); a URL the user's or the system's settings give the remote, and a rewrite by url.<base>.insteadOf, are not read. A repository without one has no identity, and imports nothing by default.
+rationale: 'The identity is what a corpus is, so it is one for everyone working on the repository: it grants what a corpus may import by default and keys what the cache keeps for it. git remote get-url, which it was read with, rewrites the URL by insteadOf and takes a URL the user''s own settings give the remote before the repository''s, so one repository was another for a user who reaches GitHub through a mirror or keeps an origin in their own settings. The repository''s configuration is shared by its linked working trees, so they keep one identity.'
+force: precedent
+scope:
+  include:
+  - internal/source/origin.go
+context: 'A survey on PR #26 of the same root as a review''s findings, user settings changing what Chroniclr reads, found that the origin followed insteadOf. A second review, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that git config --get-all and git remote get-url both give a URL the user''s settings name for origin before the repository''s.'
+options:
+- id: O1
+  text: Read the first URL of remote.origin.url in the repository's own configuration, with its includes
+  chosen: true
+- id: O2
+  text: git remote get-url origin
+  chosen: false
+  rejectedBecause: It rewrites the URL by insteadOf and takes a URL the user's settings give the remote first.
+- id: O3
+  text: git config --get-all remote.origin.url
+  chosen: false
+  rejectedBecause: It lists a URL the user's or the system's settings give the remote before the repository's.
+claims:
+- id: C1
+  text: With url.https://mirror.corp/gh/.insteadOf=https://github.com/, git remote get-url origin answers the mirror's URL, and git config --get remote.origin.url the repository's.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: With remote.origin.url set in the user's settings and in the repository's, git config --get-all lists the user's first and git remote get-url answers it; git config --local --includes --get-all answers only the repository's.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: TestTheOriginIsTheRepositorys passes, and fails with git remote get-url.
+  kind: fact
+  status: unverified
+  provenance:
+    source: go test ./internal/source
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:cec7767
+consequences:
+  expected:
+  - Everyone working on a repository sees one identity for its corpus, whatever their own Git settings.
+  acceptedTradeoffs:
+  - A repository whose origin is named only in a user's settings has no identity, and imports nothing by default.
+  - For a user whose settings gave the remote another URL or rewrote it, what the cache kept under the old identity is not read again.
+  reversal: Little is built on how the URL is read; undoing it changes the identity, and what is imported by default, for users with such settings.
+reconsiderWhen:
+- text: A repository's own configuration commonly leaves the origin to the user's settings.
+recorded:
+  at: '2026-12-08T14:40:30Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: cec77676c6ed73bb5af14510c91800ce7fd2d561

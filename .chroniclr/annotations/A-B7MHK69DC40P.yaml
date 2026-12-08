@@ -1,0 +1,15 @@
+id: A-B7MHK69DC40P
+target:
+  decision: D-GZSYRREB7V9Z
+text: 'The settings its statement and consequences name through D-B5DTTR110VA1 are now held by D-8JX99BXQ2TQ5, which replaced it, for every Git command of Chroniclr: the same settings of how Git spares itself looking, and also core.ignoreCase and core.precomposeUnicode turned off, so that Git names a file as the directory stores it and the file system alone says which names are one file, as this decision has it; no hook runs when the throwaway index is written; and nothing a partial clone lacks is fetched, so the earlier commit or a blob of it that the repository lacks is missing, as this decision takes an absent commit, not fetched.'
+provenance:
+  source: code:internal/gitcmd/gitcmd.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:cec7767
+recorded:
+  at: '2026-12-08T14:41:22Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: cec77676c6ed73bb5af14510c91800ce7fd2d561

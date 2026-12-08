@@ -1,0 +1,8 @@
+id: Q-SZE95BNMA5CH
+text: What identifies the repository a corpus belongs to?
+background: The identity, such as github.com/owner/repo, decides what a corpus may import by default, what ${origin} stands for in an adapter's patterns, and how the cache keeps what was observed for a corpus. It is read from the origin remote, whose URL Git may take from the repository's configuration, the user's or the system's, and rewrite by url.<base>.insteadOf.
+recorded:
+  at: '2026-12-08T14:40:13Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: cec77676c6ed73bb5af14510c91800ce7fd2d561
