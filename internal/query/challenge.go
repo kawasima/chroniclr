@@ -64,10 +64,7 @@ type RejectedOption struct {
 
 // Foundation is a decision this one is based on, refines or requires.
 type Foundation struct {
-	Type        string              `json:"type"`
-	Decision    *decision.Decision  `json:"decision"`
-	Lifecycle   string              `json:"lifecycle"`
-	Force       decision.Force      `json:"force"`
+	RelatedDecision
 	Diagnostics []corpus.Diagnostic `json:"diagnostics,omitempty"`
 }
 
@@ -81,7 +78,7 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 		Decision: d, Status: c.Status(d.ID),
 		Claims: []ClaimReview{}, Rejected: []RejectedOption{}, Foundations: []Foundation{},
 		Criteria: d.Criteria, ReconsiderWhen: d.ReconsiderWhen, Annotations: c.AnnotationsOf(d.ID),
-		Unreadable: aroundDecision(c),
+		Unreadable: c.Unreadable(),
 	}
 	// Each list is gone through once, so a decision costs what it holds
 	// rather than its claims times its arguments.
@@ -125,7 +122,7 @@ func ChallengeDecision(c *corpus.Corpus, ref string) (*Challenge, error) {
 			continue
 		}
 		if t := c.Decisions[r.Target]; t != nil {
-			ch.Foundations = append(ch.Foundations, Foundation{Type: r.Type, Decision: t, Lifecycle: c.Status(t.ID).Lifecycle, Force: c.Force(t.ID), Diagnostics: c.DiagnosticsOf(t.ID)})
+			ch.Foundations = append(ch.Foundations, Foundation{related(c, r.Type, t), c.DiagnosticsOf(t.ID)})
 		}
 	}
 	ch.Diagnostics = c.DiagnosticsFor(ch.sources()...)

@@ -71,7 +71,7 @@ func ChallengePage(ch *query.Challenge, at PageRef, inv Invocation) (string, int
 	b.WriteString(reconsiderBlock(d).written())
 	b.WriteString(list("Decisions it rests on", "", len(ch.Foundations), func(i int) entry {
 		f := ch.Foundations[i]
-		en := decisionEntry(f.Type, f.Decision, f.Force, f.Lifecycle)
+		en := decisionEntry(f.Type, f.Decision, f.Status)
 		for _, dg := range f.Diagnostics {
 			en.detail += "  " + diagnosticLabel(dg) + ": " + indent(dg.Message, "    ") + "\n"
 		}

@@ -340,7 +340,7 @@ func blocks(e *query.Explanation, inv Invocation) []block {
 	}))
 	add(list("Related decisions", "related", len(e.Related), func(i int) entry {
 		r := e.Related[i]
-		return decisionEntry(r.Type, r.Decision, r.Force, r.Lifecycle)
+		return decisionEntry(r.Type, r.Decision, r.Status)
 	}))
 	text("Context", "context", d.Context)
 	return ks
@@ -393,8 +393,8 @@ func annotationsBlock(as []*decision.Annotation) block {
 }
 
 // decisionEntry labels another decision by how it relates to this one.
-func decisionEntry(typ string, d *decision.Decision, force decision.Force, lifecycle string) entry {
-	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, force, lifecycle, plain.OneLine(d.Statement))}
+func decisionEntry(typ string, d *decision.Decision, st corpus.Status) entry {
+	return entry{head: fmt.Sprintf("- %s %s [%s, %s] %s\n", typ, d.ID, st.Force, st.Lifecycle, plain.OneLine(d.Statement))}
 }
 
 // forceLine says the force a decision binds with and what it asks.

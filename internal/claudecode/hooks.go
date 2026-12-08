@@ -397,13 +397,14 @@ func (h *handler) sessionStart() *output {
 		var repoWide []pendingDecision
 		for _, id := range sortedDecisionIDs(c) {
 			d := c.Decisions[id]
-			if c.Status(id).Lifecycle != corpus.Current {
+			st := c.Status(id)
+			if st.Lifecycle != corpus.Current {
 				continue
 			}
 			current++
-			if f := c.Force(id); f == decision.ForceRequired && coversRepository(d.Scope) {
+			if st.Force == decision.ForceRequired && coversRepository(d.Scope) {
 				if e, err := query.Explain(c, id); err == nil && !ctx.Notified(id, e.ContentHash()) {
-					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d, Force: f}, e.ContentHash()})
+					repoWide = append(repoWide, pendingDecision{query.Match{Decision: d, Status: st}, e.ContentHash()})
 				}
 			}
 		}

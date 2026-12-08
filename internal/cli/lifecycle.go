@@ -85,8 +85,8 @@ func runSupersede(env Env, args []string) error {
 			if err != nil {
 				return nil, err
 			}
-			if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
-				return nil, fmt.Errorf("%s is %s, not current; supersede the decision that is in effect", d.ID, st.Lifecycle)
+			if err := inEffect(c, d, "supersede"); err != nil {
+				return nil, err
 			}
 			olds = append(olds, d.ID)
 			preds = append(preds, d)
@@ -118,6 +118,15 @@ func runSupersede(env Env, args []string) error {
 	}
 	for _, n := range notes {
 		fmt.Fprintf(env.Stderr, "Note: %s\n", n)
+	}
+	return nil
+}
+
+// inEffect refuses a record that changes what applies, a supersession, a
+// withdrawal or a raise, for a decision that no longer applies.
+func inEffect(c *corpus.Corpus, d *decision.Decision, verb string) error {
+	if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
+		return fmt.Errorf("%s is %s, not current; %s the decision that is in effect", d.ID, st.Lifecycle, verb)
 	}
 	return nil
 }
@@ -167,8 +176,8 @@ func runWithdraw(env Env, args []string) error {
 		if err != nil {
 			return nil, err
 		}
-		if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
-			return nil, fmt.Errorf("%s is already %s", d.ID, st.Lifecycle)
+		if err := inEffect(c, d, "withdraw"); err != nil {
+			return nil, err
 		}
 		m := map[string]any{"decision": d.ID, "reason": *reason}
 		if err := setRecorded(m, rec); err != nil {
@@ -214,11 +223,9 @@ func runAnnotate(env Env, args []string) error {
 					return nil, err
 				}
 				t["decision"] = d.ID // records keep full IDs
-				// A raise applies to the decision in effect; on one replaced
-				// or withdrawn it would bind nothing.
 				if _, raises := m["force"]; raises {
-					if st := c.Status(d.ID); st.Lifecycle != corpus.Current {
-						return nil, fmt.Errorf("%s is %s, not current; raise the decision that is in effect", d.ID, st.Lifecycle)
+					if err := inEffect(c, d, "raise"); err != nil {
+						return nil, err
 					}
 				}
 			}
