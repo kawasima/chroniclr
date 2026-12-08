@@ -27,7 +27,7 @@ func Write(t testing.TB, root, id string, rec corpus.Record) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := corpus.DecodeRecord(k, g, newRecord(k)); err != nil {
+	if err := corpus.DecodeRecord(k, g, corpus.NewRecord(k)); err != nil {
 		t.Fatalf("%s: %v", id, err)
 	}
 	dir := filepath.Join(root, corpus.DirName, corpus.KindDir(k))
@@ -37,18 +37,4 @@ func Write(t testing.TB, root, id string, rec corpus.Record) {
 	if err := os.WriteFile(filepath.Join(dir, id+".yaml"), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func newRecord(k decision.Kind) corpus.Record {
-	switch k {
-	case decision.KindQuestion:
-		return &decision.Question{}
-	case decision.KindWithdrawal:
-		return &decision.Withdrawal{}
-	case decision.KindAnnotation:
-		return &decision.Annotation{}
-	case decision.KindReframing:
-		return &decision.Reframing{}
-	}
-	return &decision.Decision{}
 }

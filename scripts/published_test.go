@@ -164,6 +164,7 @@ const (
 	pub   = ".chroniclr/decisions/D-PUBLISHED001.yaml"
 	draft = ".chroniclr/decisions/D-DRAFT0000001.yaml"
 	added = ".chroniclr/questions/Q-ADDED0000001.yaml"
+	exam  = ".chroniclr/examinations/X-PUBLISHED001.yaml"
 )
 
 func with(base map[string]string, kv ...string) map[string]string {
@@ -184,7 +185,7 @@ func with(base map[string]string, kv ...string) map[string]string {
 func TestPublishedRecordsCheck(t *testing.T) {
 	t.Parallel()
 	r := newRepo(t)
-	canonical := map[string]string{pub: "id: published\n", ".chroniclr/config.yaml": "schemaVersion: 1\n", "main.go": "package main\n"}
+	canonical := map[string]string{pub: "id: published\n", exam: "id: examined\n", ".chroniclr/config.yaml": "schemaVersion: 1\n", "main.go": "package main\n"}
 	main := r.state("", canonical)
 	// A feature branch that added a draft, which a stacked branch builds on.
 	featureFiles := with(canonical, draft, "id: draft\n")
@@ -194,28 +195,31 @@ func TestPublishedRecordsCheck(t *testing.T) {
 		name   string
 		before string
 		files  map[string]string
-		fail   bool
+		// names is the published record the check must name; empty when
+		// the change must pass.
+		names string
 	}{
-		{"adding a record", main, with(canonical, added, "id: added\n"), false},
-		{"changing files that are not records", main, with(canonical, "main.go", "package main // changed\n", ".chroniclr/config.yaml", "schemaVersion: 1 # changed\n"), false},
-		{"correcting a draft in a stacked change", feature, with(featureFiles, draft, "id: draft, corrected\n"), false},
-		{"removing a draft in a stacked change", feature, with(featureFiles, draft, ""), false},
-		{"changing a published record", main, with(canonical, pub, "id: rewritten\n"), true},
-		{"removing a published record", main, with(canonical, pub, ""), true},
-		{"renaming a published record", main, with(canonical, pub, "", ".chroniclr/decisions/D-RENAMED00001.yaml", "id: published\n"), true},
-		{"changing a published record while adding one", main, with(canonical, pub, "id: rewritten\n", added, "id: added\n"), true},
-		{"changing a published record in a stacked change", feature, with(featureFiles, pub, "id: rewritten\n"), true},
+		{"adding a record", main, with(canonical, added, "id: added\n"), ""},
+		{"changing files that are not records", main, with(canonical, "main.go", "package main // changed\n", ".chroniclr/config.yaml", "schemaVersion: 1 # changed\n"), ""},
+		{"correcting a draft in a stacked change", feature, with(featureFiles, draft, "id: draft, corrected\n"), ""},
+		{"removing a draft in a stacked change", feature, with(featureFiles, draft, ""), ""},
+		{"changing a published record", main, with(canonical, pub, "id: rewritten\n"), pub},
+		{"removing a published record", main, with(canonical, pub, ""), pub},
+		{"changing a published examination", main, with(canonical, exam, "id: examined again\n"), exam},
+		{"renaming a published record", main, with(canonical, pub, "", ".chroniclr/decisions/D-RENAMED00001.yaml", "id: published\n"), pub},
+		{"changing a published record while adding one", main, with(canonical, pub, "id: rewritten\n", added, "id: added\n"), pub},
+		{"changing a published record in a stacked change", feature, with(featureFiles, pub, "id: rewritten\n"), pub},
 	}
 	for _, c := range cases {
 		after := r.state(c.before, c.files)
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			code, out := r.checkIn(t, main, c.before, after)
-			if want := map[bool]int{false: 0, true: 1}[c.fail]; code != want {
+			if want := map[bool]int{false: 0, true: 1}[c.names != ""]; code != want {
 				t.Errorf("exit %d, want %d\n%s", code, want, out)
 			}
-			if c.fail && !strings.Contains(out, pub) {
-				t.Errorf("output does not name %s:\n%s", pub, out)
+			if c.names != "" && !strings.Contains(out, c.names) {
+				t.Errorf("output does not name %s:\n%s", c.names, out)
 			}
 		})
 	}

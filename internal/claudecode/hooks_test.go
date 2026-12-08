@@ -541,6 +541,7 @@ func TestEditTellsWhenTheDecisionsCouldNotAllBeRead(t *testing.T) {
 		{"annotations", "A-0000000000R9", true},
 		{"questions", "Q-0000000000R9", false},
 		{"reframings", "R-0000000000R9", false},
+		{"examinations", "X-0000000000R9", false},
 	} {
 		t.Run(c.dir, func(t *testing.T) {
 			t.Parallel()

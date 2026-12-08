@@ -159,9 +159,8 @@ func clone(v any) any {
 func seeds(t *testing.T) map[decision.Kind][]any {
 	t.Helper()
 	out := map[decision.Kind][]any{}
-	for k, dir := range map[decision.Kind]string{decision.KindDecision: "decisions", decision.KindQuestion: "questions",
-		decision.KindAnnotation: "annotations", decision.KindReframing: "reframings", decision.KindWithdrawal: "withdrawals"} {
-		paths, _ := filepath.Glob(filepath.Join("..", "..", ".chroniclr", dir, "*.yaml"))
+	for _, k := range Kinds() {
+		paths, _ := filepath.Glob(filepath.Join("..", "..", ".chroniclr", KindDir(k), "*.yaml"))
 		for _, p := range paths {
 			data, err := os.ReadFile(p)
 			if err != nil {
@@ -175,8 +174,8 @@ func seeds(t *testing.T) map[decision.Kind][]any {
 		}
 	}
 	r := rand.New(rand.NewPCG(3, 4))
-	for k, rec := range map[decision.Kind]any{decision.KindDecision: &decision.Decision{}, decision.KindQuestion: &decision.Question{},
-		decision.KindAnnotation: &decision.Annotation{}, decision.KindWithdrawal: &decision.Withdrawal{}, decision.KindReframing: &decision.Reframing{}} {
+	for _, k := range Kinds() {
+		rec := NewRecord(k)
 		fill(r, reflect.ValueOf(rec))
 		v, err := ToGeneric(rec)
 		if err != nil {

@@ -23,7 +23,7 @@ func TestNewIDShape(t *testing.T) {
 }
 
 func TestParseIDRejects(t *testing.T) {
-	for _, s := range []string{"", "D-", "D-7K3F9Q", "X-7K3F9Q2M8X4C", "D-7K3F9Q2M8X4I", "D-7K3F9Q2M8X4CC", "D_7K3F9Q2M8X4C"} {
+	for _, s := range []string{"", "D-", "D-7K3F9Q", "Z-7K3F9Q2M8X4C", "D-7K3F9Q2M8X4I", "D-7K3F9Q2M8X4CC", "D_7K3F9Q2M8X4C"} {
 		if _, ok := ParseID(s); ok {
 			t.Errorf("ParseID(%q) accepted", s)
 		}

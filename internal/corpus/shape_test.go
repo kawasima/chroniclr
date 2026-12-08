@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/spec"
 )
 
@@ -19,7 +18,8 @@ import (
 func TestTextFieldsAreTheSchemasText(t *testing.T) {
 	t.Parallel()
 	docs := map[string]map[string]any{}
-	for _, name := range []string{"decision", "question", "annotation", "withdrawal", "reframing"} {
+	for _, k := range Kinds() {
+		name := strings.TrimSuffix(SchemaFile(k), ".schema.json")
 		data, err := fs.ReadFile(spec.Schemas, name+".schema.json")
 		if err != nil {
 			t.Fatal(err)
@@ -76,13 +76,8 @@ func TestTextFieldsAreTheSchemasText(t *testing.T) {
 			}
 		}
 	}
-	for file, typ := range map[string]reflect.Type{
-		"decision.schema.json":   reflect.TypeFor[decision.Decision](),
-		"question.schema.json":   reflect.TypeFor[decision.Question](),
-		"annotation.schema.json": reflect.TypeFor[decision.Annotation](),
-		"withdrawal.schema.json": reflect.TypeFor[decision.Withdrawal](),
-		"reframing.schema.json":  reflect.TypeFor[decision.Reframing](),
-	} {
+	for _, k := range Kinds() {
+		file, typ := SchemaFile(k), reflect.TypeOf(NewRecord(k)).Elem()
 		walk(file, docs[file], typ, false, strings.TrimSuffix(file, ".schema.json"))
 	}
 }

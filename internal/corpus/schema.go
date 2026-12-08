@@ -20,12 +20,17 @@ import (
 )
 
 var schemaFiles = map[decision.Kind]string{
-	decision.KindQuestion:   "question.schema.json",
-	decision.KindDecision:   "decision.schema.json",
-	decision.KindWithdrawal: "withdrawal.schema.json",
-	decision.KindAnnotation: "annotation.schema.json",
-	decision.KindReframing:  "reframing.schema.json",
+	decision.KindQuestion:    "question.schema.json",
+	decision.KindDecision:    "decision.schema.json",
+	decision.KindWithdrawal:  "withdrawal.schema.json",
+	decision.KindAnnotation:  "annotation.schema.json",
+	decision.KindReframing:   "reframing.schema.json",
+	decision.KindExamination: "examination.schema.json",
 }
+
+// SchemaFile returns the name of the schema under spec/ that defines
+// records of kind k.
+func SchemaFile(k decision.Kind) string { return schemaFiles[k] }
 
 // schemas are the schemas under spec/, compiled when a record is first
 // checked, so a process that reads no record pays nothing for them.

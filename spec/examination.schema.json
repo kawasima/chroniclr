@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/kawasima/chroniclr/spec/examination.schema.json",
+  "title": "Chroniclr examination",
+  "description": "Records that a source outside the corpus, such as an issue or a discussion, was examined at a revision, and what came of it. Stored as .chroniclr/examinations/<id>.yaml.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "source",
+    "revision",
+    "recorded"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "#/$defs/examinationId"
+    },
+    "source": {
+      "$ref": "#/$defs/token",
+      "description": "The source's identity, as its adapter assigns it, such as github:github.com:I_kwDO... Chroniclr compares it as a string and never interprets it."
+    },
+    "locator": {
+      "$ref": "#/$defs/token",
+      "description": "Where the source was found when it was examined, such as an issue URL, for people. It is not updated when the source moves."
+    },
+    "revision": {
+      "$ref": "#/$defs/token",
+      "description": "The revision of the source that was read, as its adapter gave it. Chroniclr compares it as a string and never orders revisions."
+    },
+    "previous": {
+      "description": "The examinations of the same source this one took into account.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/examinationId"
+      }
+    },
+    "records": {
+      "description": "The questions, decisions, annotations, withdrawals and reframings that express what came of the examination, new or already existing.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[QDAWR]-[0-9A-HJKMNP-TV-Z]{12}$"
+      }
+    },
+    "references": {
+      "description": "Other sources the examined source referred to, as locators or source IDs. Finding a reference grants no permission to read it.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/token"
+      }
+    },
+    "reason": {
+      "$ref": "decision.schema.json#/$defs/text",
+      "description": "Why the source holds nothing to record. Given exactly when records is not."
+    },
+    "recorded": {
+      "$ref": "decision.schema.json#/$defs/recorded"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "records"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "reason"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "not": {
+          "required": [
+            "records"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "examinationId": {
+      "type": "string",
+      "pattern": "^X-[0-9A-HJKMNP-TV-Z]{12}$"
+    },
+    "token": {
+      "description": "An identifier or reference, one word with no white space.",
+      "type": "string",
+      "pattern": "^\\S+$"
+    }
+  }
+}

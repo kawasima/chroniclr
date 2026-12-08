@@ -4,7 +4,7 @@ This document defines what Chroniclr records mean and how the current state is d
 
 ## Records
 
-The corpus is the `.chroniclr/` directory at the repository root. It holds five kinds of record, one YAML file each:
+The corpus is the `.chroniclr/` directory at the repository root. It holds six kinds of record, one YAML file each:
 
 | Kind | Directory | ID prefix | Meaning |
 | --- | --- | --- | --- |
@@ -13,6 +13,7 @@ The corpus is the `.chroniclr/` directory at the repository root. It holds five 
 | Withdrawal | `withdrawals/` | `W-` | Takes a decision out of effect without replacing it |
 | Annotation | `annotations/` | `A-` | Knowledge found after a decision: later context, a verdict on one of its claims, or a raise of its force |
 | Reframing | `reframings/` | `R-` | A relation between two questions, typically that one is broader than the other |
+| Examination | `examinations/` | `X-` | That a source outside the corpus, such as an issue, was examined at a revision, and what came of it |
 
 A file is named after the ID of the record it holds (`D-7K3F9Q2M8X4C.yaml`). An ID is its kind letter, a hyphen and 12 characters of Crockford Base32 (60 random bits). IDs carry no order and no meaning. Tools may accept any unique prefix of an ID that has at least two characters after the hyphen as input, but records always store full IDs.
 
@@ -143,6 +144,18 @@ A question with no current decision is an open question. That is a normal state,
 
 A reframing relates `from` to `to` with `relation`: `broader` means `to` is broader than `from`, `narrower` the opposite, `related` neither. The `broader` and `narrower` reframings together form a hierarchy: the parent of a question is the broader one, whichever way the reframing was written. Ancestors and descendants follow the hierarchy transitively. `related` is never followed further: a question related to a related question is not related, and a question that is both related and an ancestor is listed as an ancestor. A cycle in the hierarchy is an error. Reframing adds structure; it changes no question and no decision, and it does not withdraw decisions on the narrower question. Recording when and why a problem was seen differently is part of the context later readers need.
 
+## Examinations
+
+Decisions are also made outside the corpus, in issues, pull requests, discussions and other places people keep deciding. An examination records that one such source was read at one revision, and what came of it: the questions, decisions, annotations, withdrawals and reframings that express it, which may have been written before, or, when there was nothing to record, the reason why. A source may also refer to others, which the examination lists in `references`; finding a reference grants no permission to read it.
+
+`source` is the source's identity as its adapter assigns it, and `revision` the revision that was read, as the adapter gave it. Chroniclr compares both as strings and never interprets or orders them. `locator` is where the source was found when it was examined, for people; it is not updated when the source moves.
+
+Examining a source again adds an examination that names, in `previous`, the examinations of the same source it took into account. The heads of a source are its examinations that no other examination of it names. `previous` works as `supersedes` does, without taking anything out of effect: an examination in a cycle does not count as taken into account by another member of the cycle, so each stays a head, and the cycle is an error. Naming an examination of another source is an error too. Recorded times and file order play no part in deriving heads. The graph is there because examining is continuous: a source can return to an earlier content after a decision was drawn from a later one, and a wrong examination is corrected by a later one that names it.
+
+Nothing keeps two people on different branches from examining the same source. Their examinations are both heads after a merge, and neither is discarded for having the same revision, since they may have drawn different records from it; an examination that names both joins them.
+
+An examination changes no decision's force or lifecycle, and nothing about which decisions apply is derived from it.
+
 ## Validation
 
 Loading a corpus computes the lifecycle of every decision together with a list of diagnostics. Each diagnostic has a severity, a code, the records it concerns and a message. `validate` prints them all, or one page of them with `--page`, and fails if any is an error; `resolve`, `explain`, `challenge` and the hooks show the ones that concern the decisions they show.
@@ -154,6 +167,8 @@ Long output of `validate`, `resolve`, `explain --section` and `challenge` is pag
 | `unreadable` | error | The file is outside the YAML subset, fails the schema, or breaks a rule within the record, such as exactly one chosen option or an argument naming a claim the decision does not have; or the directory of a kind of record cannot be listed, so none of its records are known. |
 | `missing-reference` | error | A record names a question, decision or claim that does not exist. |
 | `supersedes-cycle` | error | Decisions supersede each other in a cycle. |
+| `examination-source-mismatch` | error | An examination names in `previous` an examination of another source. |
+| `examination-cycle` | error | Examinations name each other in `previous` in a cycle. |
 | `derivation-cycle` | error | `based_on` and `refines` form a cycle. |
 | `question-cycle` | error | The question hierarchy has a cycle. |
 | `scope-in-corpus` | error | A current decision's scope includes a pattern under `.chroniclr/`, where no scope applies. |
