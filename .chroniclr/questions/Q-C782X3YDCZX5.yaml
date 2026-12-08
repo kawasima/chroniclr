@@ -1,0 +1,8 @@
+id: Q-C782X3YDCZX5
+text: How does the corpus keep track of which sources outside it, such as issues and discussions, were examined for decisions, and what came of them?
+background: 'Issue #24: decisions keep being made in GitHub issues and discussions, and later perhaps Notion, and have to reach the corpus without anyone remembering to hand them over.'
+recorded:
+  at: '2026-12-08T03:57:36Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: d5f4d8b5f22fa9f10b22e1f320217e57986cef9b
