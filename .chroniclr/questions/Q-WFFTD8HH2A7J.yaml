@@ -1,0 +1,8 @@
+id: Q-WFFTD8HH2A7J
+text: How does the built-in GitHub adapter read issues, pull requests and discussions?
+background: 'Issue #24: the user accepted gh as the prerequisite for the GitHub adapter. Sources are identified apart from their locators, and a repository can be renamed or an issue transferred.'
+recorded:
+  at: '2026-12-08T04:34:04Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

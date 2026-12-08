@@ -1,0 +1,8 @@
+id: Q-RQC25V38K2TS
+text: When does Chroniclr look at a corpus's outside sources, and what may hooks do with them?
+background: 'Issue #24: people forget recurring tasks, so sources must be surveyed without being asked; hooks run at every session start and turn end and must stay fast and offline.'
+recorded:
+  at: '2026-12-08T04:34:30Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47

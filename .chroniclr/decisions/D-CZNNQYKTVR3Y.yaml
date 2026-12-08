@@ -1,0 +1,58 @@
+id: D-CZNNQYKTVR3Y
+question: Q-RQC25V38K2TS
+statement: A corpus uses outside sources only when its .chroniclr/config.yaml names a source kind or it holds examinations; for such a corpus the hooks survey from the user's cache alone at session start and at the end of a turn, never running an adapter, and `chroniclr sources pending` is the one command that runs adapters to bring the cache up to date.
+rationale: A repository that never asked for sources is not slowed or troubled by them, nor by a broken imports.yaml outside it. Naming the kind in the repository, which is shared, keeps every clone surveying the same sources. Running an adapter calls the network with the user's credentials and can take seconds or hang, which a hook at every turn cannot afford; the cache lets a hook still say what is pending and that the cache may be stale, and the agent is told to run sources pending, so the recurring task is prompted rather than remembered.
+force: precedent
+scope:
+  include:
+  - internal/claudecode/sources.go
+  - internal/intake/intake.go
+  - internal/corpus/config.go
+context: 'Designed for issue #24 on feature/source-examination, after the user said people leak recurring tasks.'
+options:
+- id: O1
+  text: Off until config.yaml names a kind; hooks read the cache, sources pending refreshes
+  chosen: true
+- id: O2
+  text: Hooks run adapters with a short timeout
+  chosen: false
+  rejectedBecause: Every session start and turn end would wait on the network and spend the user's API quota.
+- id: O3
+  text: Use GitHub for every corpus with a GitHub origin
+  chosen: false
+  rejectedBecause: Repositories that keep no decisions in issues would be surveyed and prompted for nothing.
+claims:
+- id: C1
+  text: 'TestHooksTellOfSourcesWithoutRunningAnAdapter passes: the hooks report pending sources while the adapter records no call.'
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/claudecode/sources_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:59021c6
+- id: C2
+  text: People leave out recurring tasks, so the design should not rely on them remembering one.
+  kind: requirement
+  status: unverified
+  provenance:
+    source: conversation of session 444836e4-2e60-4bad-8724-1b44f95d3b58
+    assertedBy: human:kawasima
+    recordedBy: agent:claude-code
+    extraction: quote
+    excerpt: 人間は定常タスクを漏らす生物です。それを踏まえて考えてほしい
+consequences:
+  expected:
+  - A session in a corpus with sources is told how many are pending without waiting on the network.
+  acceptedTradeoffs:
+  - What hooks report is as old as the last sources pending; until it runs once, nothing is known.
+  reversal: The skill, the hook notices and their tests are written against an offline survey; letting hooks run adapters would change their timing and failure handling.
+reconsiderWhen:
+- text: Claude Code offers background work for hooks that does not delay the session.
+- text: Agents often leave sources pending unrun though the hooks prompt them.
+recorded:
+  at: '2026-12-08T04:34:30Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 59021c678f8bce899a67137e49ddfbae2d87af47
