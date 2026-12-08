@@ -26,6 +26,9 @@ type Fake struct {
 	Page        int
 	FailAt      int
 	Unavailable bool
+	// Failing makes every call of an operation (describe, list, revision,
+	// read) fail with its error.
+	Failing map[string]error
 	// Calls counts each operation called.
 	Calls map[string]int
 	// Scopes are the scopes the last listing was asked for.
@@ -85,7 +88,7 @@ func (f *Fake) call(op string) error {
 	if f.Unavailable {
 		return source.ErrUnavailable
 	}
-	return nil
+	return f.Failing[op]
 }
 
 func (f *Fake) Describe(context.Context) (source.Description, error) {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
+	"github.com/kawasima/chroniclr/internal/filelock"
 	"github.com/kawasima/chroniclr/internal/source"
 )
 
@@ -18,14 +21,25 @@ const FullEvery = 7 * 24 * time.Hour
 // since the catalog's cursor, or everything when a full listing is due,
 // page by page, and writes the observations, the sources listed and the
 // new cursor once the listing is complete. A listing that fails part way
-// changes nothing but the time of the attempt, so no source listed in it
-// is lost behind an advanced cursor. It returns the catalog as written and
-// the sources this listing returned.
-func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d source.Description, now time.Time) (*Catalog, map[string]bool, error) {
+// changes nothing but the attempt and why it failed, so no source listed
+// in it is lost behind an advanced cursor. Listings of one catalog are
+// made one at a time, from reading its cursor to writing it, so a listing
+// that ends late never replaces what a later one found, and each goes on
+// from where the one before ended. It returns the catalog as written and
+// what this listing observed, by source.
+func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d source.Description, now time.Time) (*Catalog, map[string]source.Observation, error) {
 	k := Key{Kind: kind, Account: d.Account, Corpus: a.Corpus, Scopes: ScopesDigest(a.Scopes(kind))}
 	acct := Account{Kind: kind, Name: d.Account}
+	if err := os.MkdirAll(filepath.Dir(s.catalogPath(k)), 0o755); err != nil {
+		return nil, nil, err
+	}
+	release, err := filelock.Lock(s.catalogPath(k) + ".listing")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 	if err := s.UpdateCorpus(a.Corpus, func(c *Corpus) error {
-		c.Catalogs[kind], c.Descriptions[kind] = k, d
+		c.Catalogs[kind] = k
 		return nil
 	}); err != nil {
 		return nil, nil, err
@@ -55,8 +69,8 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d sou
 	if err != nil {
 		return nil, nil, err
 	}
-	failed := func(err error) (*Catalog, map[string]bool, error) {
-		s.UpdateCatalog(k, func(c *Catalog) error { c.LastAttempt = now; return nil })
+	failed := func(err error) (*Catalog, map[string]source.Observation, error) {
+		s.UpdateCatalog(k, func(c *Catalog) error { c.LastAttempt, c.Failure = now, err.Error(); return nil })
 		return nil, nil, err
 	}
 	var seen []source.Observation
@@ -79,11 +93,11 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d sou
 		}
 		cursor = l.Next
 	}
-	listed := map[string]bool{}
+	listed := map[string]source.Observation{}
 	if err := s.UpdateObservations(acct, func(o *Observations) error {
 		for _, ob := range seen {
 			o.Observe(Meta{Observation: ob, Seq: seq, At: now})
-			listed[ob.Source] = true
+			listed[ob.Source] = ob
 		}
 		return nil
 	}); err != nil {
@@ -97,7 +111,7 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d sou
 		for id := range listed {
 			c.Listed[id] = true
 		}
-		c.Cursor, c.LastAttempt, c.LastSuccess = cursor, now, now
+		c.Cursor, c.LastAttempt, c.LastSuccess, c.Failure = cursor, now, now, ""
 		out = c
 		return nil
 	})

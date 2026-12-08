@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/digest"
@@ -67,10 +68,12 @@ type Account struct {
 }
 
 // Observations is what one account has observed of sources of one kind.
-// Each record is a fact, replaced whole and only by one of its sort with
-// a higher Seq: Seq is taken from this file, under its lock, when a
+// Each record is a fact, replaced whole and only by one of its own sort
+// with a higher Seq: Seq is taken from this file, under its lock, when a
 // request is issued, so records are ordered by when they were asked for,
 // whatever the clocks say, and a late answer never replaces a newer one.
+// Records of different sorts establish different facts, so one never
+// replaces or cancels another: Seq orders the attempts at one fact.
 // Whether a source may be imported, and whether it needs examining, is
 // derived from these records when asked, never stored.
 type Observations struct {
@@ -80,16 +83,22 @@ type Observations struct {
 	Resolved map[string]Resolved `json:"resolved"`
 }
 
-// Records are the latest facts observed of one source.
+// Records are the latest facts observed of one source, and the latest
+// failed attempt at each sort of them.
 type Records struct {
 	// Meta is the latest observation without reading: a listing's or a
 	// resolution's.
 	Meta *Meta `json:"meta,omitempty"`
 	// Read is the latest read whole.
 	Read *Read `json:"read,omitempty"`
-	// Failure is the latest attempt to observe or read the source that
-	// failed; it says nothing once a record with a higher Seq exists.
-	Failure *Failure `json:"failure,omitempty"`
+	// MetaFailure is the latest attempt to observe the source that failed:
+	// a resolution, or the first step of a read. It says that what the
+	// source is now is not known, until a Meta or Read with a higher Seq.
+	MetaFailure *Failure `json:"metaFailure,omitempty"`
+	// ReadFailure is the latest attempt to read the source whole that
+	// failed after it was observed. Only a Read with a higher Seq makes its
+	// content known again: an observation says nothing of the content.
+	ReadFailure *Failure `json:"readFailure,omitempty"`
 }
 
 // Meta is an observation of a source without reading it.
@@ -121,12 +130,20 @@ type Failure struct {
 	At     time.Time `json:"at"`
 }
 
-// Resolved is what a locator was found to name: a source, or nothing.
+// Resolved is what a locator was found to name: a source, or nothing; and
+// the latest attempt to resolve it that failed.
 type Resolved struct {
 	Source  string    `json:"source,omitempty"`
 	Missing bool      `json:"missing,omitempty"`
 	Seq     int64     `json:"seq"`
 	At      time.Time `json:"at"`
+	Failure *Failure  `json:"failure,omitempty"`
+}
+
+// Answered reports whether the locator was answered, by a source or as
+// missing, after its latest failed attempt.
+func (r Resolved) Answered() bool {
+	return (r.Source != "" || r.Missing) && (r.Failure == nil || r.Seq > r.Failure.Seq)
 }
 
 func (o *Observations) records(id string) *Records {
@@ -171,22 +188,47 @@ func (o *Observations) PutRead(rd Read, changed time.Time) {
 	r.Read = &rd
 }
 
-// Fail keeps a failed attempt unless a later one is kept.
-func (o *Observations) Fail(id string, f Failure) {
+// FailMeta keeps a failed attempt to observe a source unless a later one
+// is kept.
+func (o *Observations) FailMeta(id string, f Failure) {
 	r := o.records(id)
-	if r.Failure == nil || f.Seq > r.Failure.Seq {
-		r.Failure = &f
+	if r.MetaFailure == nil || f.Seq > r.MetaFailure.Seq {
+		r.MetaFailure = &f
+	}
+}
+
+// FailRead keeps a failed attempt to read a source unless a later one is
+// kept.
+func (o *Observations) FailRead(id string, f Failure) {
+	r := o.records(id)
+	if r.ReadFailure == nil || f.Seq > r.ReadFailure.Seq {
+		r.ReadFailure = &f
 	}
 }
 
 // Resolve keeps what a locator was found to name unless a later answer is
-// kept.
+// kept; the failure kept with it stays.
 func (o *Observations) Resolve(locator string, res Resolved) {
 	if o.Resolved == nil {
 		o.Resolved = map[string]Resolved{}
 	}
-	if old, ok := o.Resolved[locator]; !ok || res.Seq > old.Seq {
+	old, ok := o.Resolved[locator]
+	if !ok || res.Seq > old.Seq {
+		res.Failure = old.Failure
 		o.Resolved[locator] = res
+	}
+}
+
+// FailResolve keeps a failed attempt to resolve a locator unless a later
+// one is kept; what it was found to name before stays.
+func (o *Observations) FailResolve(locator string, f Failure) {
+	if o.Resolved == nil {
+		o.Resolved = map[string]Resolved{}
+	}
+	r := o.Resolved[locator]
+	if r.Failure == nil || f.Seq > r.Failure.Seq {
+		r.Failure = &f
+		o.Resolved[locator] = r
 	}
 }
 
@@ -267,15 +309,21 @@ type Catalog struct {
 	LastSuccess time.Time       `json:"lastSuccess"`
 	LastFull    time.Time       `json:"lastFull"`
 	Listed      map[string]bool `json:"listed"`
+	// Failure says why the last listing failed, empty when it succeeded.
+	Failure string `json:"failure,omitempty"`
 }
 
 // Corpus is what the cache keeps for one corpus: the catalog each kind was
-// last listed into, and the descriptions of its kinds, for finding
-// references offline.
+// last listed into; the latest description of each kind, which names the
+// account it was last observed as and the patterns that find references
+// offline; and whether the latest attempt to describe it failed.
 type Corpus struct {
 	Identity     string                        `json:"identity"`
 	Catalogs     map[string]Key                `json:"catalogs"`
 	Descriptions map[string]source.Description `json:"descriptions"`
+	// Undescribed says, for a kind whose latest attempt to describe it
+	// failed, why: nothing of the kind was observed since.
+	Undescribed map[string]Failure `json:"undescribed,omitempty"`
 }
 
 // Scan is what searching the canonical branch's commit messages found, by
@@ -344,6 +392,9 @@ func (s *Store) Corpus(identity string) (*Corpus, error) {
 	if c.Descriptions == nil {
 		c.Descriptions = map[string]source.Description{}
 	}
+	if c.Undescribed == nil {
+		c.Undescribed = map[string]Failure{}
+	}
 	return c, nil
 }
 
@@ -353,7 +404,7 @@ func (s *Store) UpdateCorpus(identity string, fn func(*Corpus) error) error {
 	return s.update(s.corpusPath(identity), func() (any, error) {
 		c, err := s.Corpus(identity)
 		if errors.Is(err, ErrCorrupt) {
-			c, err = &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{}}, nil
+			c, err = &Corpus{Identity: identity, Catalogs: map[string]Key{}, Descriptions: map[string]source.Description{}, Undescribed: map[string]Failure{}}, nil
 		}
 		if err != nil {
 			return nil, err
@@ -410,39 +461,135 @@ func (s *Store) update(path string, fn func() (any, error)) error {
 	return filelock.WriteAtomic(path, data)
 }
 
-func (s *Store) snapshotPath(id, revision string) string {
+// snapshotDir holds the snapshots of a source at a revision, one file for
+// each scope it was read in: a revision is the content, and what a read
+// made of it in its scope, such as the references its relative links
+// resolve to, is kept beside it, never over another scope's.
+func (s *Store) snapshotDir(id, revision string) string {
 	src, rev := digest.Fields(id), digest.Fields(revision)
-	return filepath.Join(s.dir, "snapshots", hex.EncodeToString(src[:16]), hex.EncodeToString(rev[:16])+".json")
+	return filepath.Join(s.dir, "snapshots", hex.EncodeToString(src[:16]), hex.EncodeToString(rev[:16]))
 }
 
-// PutSnapshot keeps a snapshot, with the scope it was read in.
+func scopeFile(scope string) string {
+	sum := digest.Fields(scope)
+	return hex.EncodeToString(sum[:16]) + ".json"
+}
+
+// PutSnapshot keeps a snapshot under the scope it was read in.
 func (s *Store) PutSnapshot(snap source.Snapshot) error {
-	path := s.snapshotPath(snap.Source, snap.Revision)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := s.snapshotDir(snap.Source, snap.Revision)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return err
 	}
-	return filelock.WriteAtomic(path, data)
+	return filelock.WriteAtomic(filepath.Join(dir, scopeFile(snap.Scope)), data)
 }
 
-// Snapshot returns the snapshot of a source at a revision, if kept. It is
-// the caller's to check that the snapshot's scope may be imported before
-// showing anything of it; source.Access does.
-func (s *Store) Snapshot(id, revision string) (source.Snapshot, bool, error) {
-	var snap source.Snapshot
-	err := readJSON(s.snapshotPath(id, revision), &snap)
-	switch {
-	case err != nil:
-		return snap, false, err
-	case snap.Source == "":
-		return snap, false, nil
-	case snap.Source != id || snap.Revision != revision:
-		return snap, false, fmt.Errorf("the snapshot kept for %s at %s is of another source or revision", id, revision)
+// Snapshots returns every snapshot kept of a source at a revision, one for
+// each scope it was read in, ordered by scope. It is the caller's to check
+// that a snapshot's scope may be imported before showing anything of it;
+// source.Access does.
+func (s *Store) Snapshots(id, revision string) ([]source.Snapshot, error) {
+	dir := s.snapshotDir(id, revision)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
 	}
-	return snap, true, nil
+	if err != nil {
+		return nil, err
+	}
+	var out []source.Snapshot
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		var snap source.Snapshot
+		path := filepath.Join(dir, e.Name())
+		if err := readJSON(path, &snap); err != nil {
+			return nil, err
+		}
+		if snap.Source != id || snap.Revision != revision || scopeFile(snap.Scope) != e.Name() {
+			return nil, fmt.Errorf("the snapshot kept at %s is of another source, revision or scope", path)
+		}
+		out = append(out, snap)
+	}
+	slices.SortFunc(out, func(a, b source.Snapshot) int { return strings.Compare(a.Scope, b.Scope) })
+	return out, nil
+}
+
+// Periods is when each need to examine a source of one corpus began: by
+// source, and by the heads the need is against, their IDs sorted and
+// joined by commas, empty for a source never examined. A need is history,
+// not something the source shows now: an issue edited every day shows only
+// its last edit, and two working trees whose examinations differ need
+// different things of one source. A period ends when its source is
+// examined against the same heads.
+type Periods struct {
+	Identity string                          `json:"identity"`
+	Since    map[string]map[string]time.Time `json:"since"`
+}
+
+// HeadsKey is how Periods names the heads a need is against.
+func HeadsKey(heads []string) string {
+	return strings.Join(slices.Sorted(slices.Values(heads)), ",")
+}
+
+func (s *Store) periodsPath(identity string) string {
+	sum := digest.Fields(identity)
+	return filepath.Join(s.dir, "periods", hex.EncodeToString(sum[:16])+".json")
+}
+
+// Periods reads when the needs of a corpus began.
+func (s *Store) Periods(identity string) (*Periods, error) {
+	p := &Periods{Identity: identity}
+	if err := readJSON(s.periodsPath(identity), p); err != nil {
+		return nil, err
+	}
+	if p.Identity != identity {
+		return nil, fmt.Errorf("the periods at %s are for another corpus", s.periodsPath(identity))
+	}
+	if p.Since == nil {
+		p.Since = map[string]map[string]time.Time{}
+	}
+	return p, nil
+}
+
+// UpdatePeriods applies fn to when the needs of a corpus began, under a
+// lock, and writes the result atomically when fn succeeds.
+func (s *Store) UpdatePeriods(identity string, fn func(*Periods) error) error {
+	return s.update(s.periodsPath(identity), func() (any, error) {
+		p, err := s.Periods(identity)
+		if errors.Is(err, ErrCorrupt) {
+			p, err = &Periods{Identity: identity, Since: map[string]map[string]time.Time{}}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return p, fn(p)
+	})
+}
+
+// Begin keeps that the need of id against heads began at, unless it is
+// known to have begun already.
+func (p *Periods) Begin(id, heads string, at time.Time) {
+	if _, ok := p.Since[id][heads]; ok {
+		return
+	}
+	if p.Since[id] == nil {
+		p.Since[id] = map[string]time.Time{}
+	}
+	p.Since[id][heads] = at
+}
+
+// End forgets the need of id against heads: it was examined.
+func (p *Periods) End(id, heads string) {
+	delete(p.Since[id], heads)
+	if len(p.Since[id]) == 0 {
+		delete(p.Since, id)
+	}
 }
 
 // ErrCorrupt is returned for a cache file that cannot be decoded. The

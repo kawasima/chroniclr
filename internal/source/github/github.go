@@ -27,8 +27,11 @@ const Kind = "github"
 // body. The default runs gh.
 type Runner func(ctx context.Context, host string, body []byte) ([]byte, error)
 
-// Adapter serves the issues, pull requests and discussions of GitHub; it
-// lists those of one repository, its origin.
+// Adapter serves the issues, pull requests and discussions of the GitHub
+// host of one repository, its origin, and lists those of the origin. It
+// observes as the account gh is logged in as on that host, and only there:
+// another host has its own login, under which what it observes would be
+// another account's.
 type Adapter struct {
 	Host, Owner, Repo string
 	Run               Runner
@@ -108,6 +111,8 @@ func (a *Adapter) ask(ctx context.Context, host, q string, vars map[string]any, 
 	return json.Unmarshal(resp.Data, out)
 }
 
+// Describe names the account as host/login: a login names an account only
+// on its host.
 func (a *Adapter) Describe(ctx context.Context) (source.Description, error) {
 	var v struct {
 		Viewer struct{ Login string } `json:"viewer"`
@@ -115,8 +120,11 @@ func (a *Adapter) Describe(ctx context.Context) (source.Description, error) {
 	if err := a.query(ctx, a.Host, `query{viewer{login}}`, nil, &v); err != nil {
 		return source.Description{}, err
 	}
-	return source.Description{Protocol: source.Protocol, Account: v.Viewer.Login, Patterns: Patterns, FoldScopes: true}, nil
+	return source.Description{Protocol: source.Protocol, Account: strings.ToLower(a.Host) + "/" + v.Viewer.Login, Patterns: Patterns, FoldScopes: true}, nil
 }
+
+// served reports whether host is the one this adapter observes.
+func (a *Adapter) served(host string) bool { return a.Host != "" && strings.EqualFold(host, a.Host) }
 
 // Patterns find GitHub locators in text: a URL of an issue, a pull
 // request or a discussion on the corpus's host, owner/repo#N, and #N of
@@ -235,13 +243,18 @@ func (a *Adapter) observation(host string, m meta) source.Observation {
 	}
 }
 
-// Revision resolves locators one query each, and source IDs a host at a
-// time in one query.
+// Revision resolves locators one query each, and source IDs in one query.
+// What is on another host than the origin's is answered as missing: this
+// account cannot see it.
 func (a *Adapter) Revision(ctx context.Context, refs []string) ([]source.Resolution, error) {
 	var out []source.Resolution
 	byHost := map[string][]string{}
 	for _, ref := range refs {
 		if m := locator.FindStringSubmatch(ref); m != nil {
+			if !a.served(m[1]) {
+				out = append(out, source.Resolution{Ref: ref, Missing: true})
+				continue
+			}
 			r, err := a.byNumber(ctx, ref, m)
 			if err != nil {
 				return nil, err
@@ -252,6 +265,10 @@ func (a *Adapter) Revision(ctx context.Context, refs []string) ([]source.Resolut
 		host, _, err := parseID(ref)
 		if err != nil {
 			return nil, err
+		}
+		if !a.served(host) {
+			out = append(out, source.Resolution{Ref: ref, Missing: true})
+			continue
 		}
 		byHost[host] = append(byHost[host], ref)
 	}

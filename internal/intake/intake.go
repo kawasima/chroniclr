@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -264,12 +265,12 @@ func (w *Work) untracked(known map[string]bool, added *strings.Builder) error {
 		if known[f] || strings.HasSuffix(f, "/") {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(top, filepath.FromSlash(f)))
+		data, err := readUntracked(filepath.Join(top, filepath.FromSlash(f)))
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 		case err != nil:
 			skipped = append(skipped, f)
-		case len(data) > untrackedLimit || bytes.IndexByte(data, 0) >= 0:
+		case data == nil || bytes.IndexByte(data, 0) >= 0:
 		default:
 			added.Write(data)
 			added.WriteString("\n")
@@ -279,6 +280,30 @@ func (w *Work) untracked(known map[string]bool, added *strings.Builder) error {
 		return fmt.Errorf("part of the working tree could not be read: %s", strings.Join(places, ", "))
 	}
 	return nil
+}
+
+// readUntracked reads a file Git does not track, if it is a regular file
+// within untrackedLimit: a symbolic link, which may lead out of the
+// working tree, and anything larger are not read, and nil is returned. No
+// more than the limit is read even when the file grows meanwhile.
+func readUntracked(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > untrackedLimit {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fo, err := f.Stat(); err != nil || !os.SameFile(fi, fo) {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, untrackedLimit+1))
+	if err != nil || len(data) > untrackedLimit {
+		return nil, err
+	}
+	return data, nil
 }
 
 // diffNames returns the files a diff of git, run with core.quotePath
@@ -382,11 +407,11 @@ func (w *Work) Scan(limit int, descriptions map[string]source.Description) error
 		if tip == sc.Tip {
 			return nil
 		}
-		span := tip
+		span, whole := tip, true
 		if sc.Tip != "" {
 			// A canonical branch rewritten since is searched again whole.
 			if _, err := w.Git("merge-base", "--is-ancestor", sc.Tip, tip); err == nil {
-				span = sc.Tip + ".." + tip
+				span, whole = sc.Tip+".."+tip, false
 			}
 		}
 		if limit > 0 {
@@ -405,6 +430,11 @@ func (w *Work) Scan(limit int, descriptions map[string]source.Description) error
 		msgs, err := w.Git("log", "--format=%B", span)
 		if err != nil {
 			return err
+		}
+		// What a search of the whole branch did not find is no longer on
+		// it: a rewritten branch drops what only its old commits named.
+		if whole {
+			sc.Found = map[string]source.Reference{}
 		}
 		for _, r := range source.Find(msgs, w.Identity, descriptions) {
 			sc.Found[r.Locator] = r
@@ -498,7 +528,10 @@ type view struct {
 	accounts     map[string]string
 	obs          map[string]*sourcecache.Observations
 	listed       map[string]bool
-	problems     []string
+	// undescribed says, for a kind whose latest attempt to describe it
+	// failed, why: nothing observed of it before is known to hold now.
+	undescribed map[string]string
+	problems    []string
 }
 
 func (v *view) fail(format string, args ...any) {
@@ -511,8 +544,11 @@ func noGrant(kind string) string {
 	return fmt.Sprintf("%s is named in config.yaml, but imports.yaml grants this corpus nothing of %s: its adapter is not run and its references are not searched", kind, kind)
 }
 
+// load reads what the cache holds of the corpus's kinds, each as the
+// account its latest description names: the account sources pending last
+// observed as. A catalog listed as another account is not this account's.
 func (w *Work) load() *view {
-	v := &view{descriptions: map[string]source.Description{}, accounts: map[string]string{}, obs: map[string]*sourcecache.Observations{}, listed: map[string]bool{}}
+	v := &view{descriptions: map[string]source.Description{}, accounts: map[string]string{}, obs: map[string]*sourcecache.Observations{}, listed: map[string]bool{}, undescribed: map[string]string{}}
 	cc, err := w.Store.Corpus(w.Identity)
 	if err != nil {
 		v.fail("the cache of sources cannot be read (%v)", err)
@@ -524,27 +560,42 @@ func (w *Work) load() *view {
 			v.fail("%s", noGrant(kind))
 			continue
 		}
-		k, ok := cc.Catalogs[kind]
+		if f, ok := cc.Undescribed[kind]; ok {
+			v.undescribed[kind] = fmt.Sprintf("%s could not be described on %s, so nothing observed of it before is known to hold: %s", kind, f.At.UTC().Format(time.DateOnly), f.Reason)
+			v.fail("%s", v.undescribed[kind])
+		}
+		d, ok := cc.Descriptions[kind]
 		if !ok {
 			v.fail("%s has never been listed", kind)
 			continue
 		}
-		v.descriptions[kind], v.accounts[kind] = cc.Descriptions[kind], k.Account
-		if k.Scopes != sourcecache.ScopesDigest(scopes) {
-			v.fail("imports.yaml changed since %s was last listed", kind)
-		}
-		o, err := w.Store.Observations(sourcecache.Account{Kind: kind, Name: k.Account})
+		v.descriptions[kind], v.accounts[kind] = d, d.Account
+		o, err := w.Store.Observations(sourcecache.Account{Kind: kind, Name: d.Account})
 		if err != nil {
 			v.fail("what was observed of %s cannot be read (%v)", kind, err)
 			continue
 		}
 		v.obs[kind] = o
+		k, ok := cc.Catalogs[kind]
+		switch {
+		case !ok:
+			v.fail("%s has never been listed", kind)
+			continue
+		case k.Account != d.Account:
+			v.fail("%s has never been listed as %s", kind, d.Account)
+			continue
+		}
+		if k.Scopes != sourcecache.ScopesDigest(scopes) {
+			v.fail("imports.yaml changed since %s was last listed", kind)
+		}
 		cat, err := w.Store.Catalog(k)
 		if err != nil {
 			v.fail("the catalog of %s cannot be read (%v)", kind, err)
 			continue
 		}
 		switch {
+		case cat.Failure != "":
+			v.fail("the last listing of %s failed: %s", kind, cat.Failure)
 		case cat.LastSuccess.IsZero():
 			v.fail("%s has never been listed completely", kind)
 		case w.Now.Sub(cat.LastSuccess) > Stale:
@@ -617,13 +668,29 @@ func (w *Work) tracked(v *view, current []source.Reference, urgent []string) (ma
 		if _, ok := w.Config.Sources[r.Kind]; !ok {
 			continue
 		}
-		if res, ok := v.resolved(l); ok && !res.Missing {
+		// What a reference was found to name is followed only where the
+		// reference may be: a scope known before resolving is checked
+		// before anything learned by resolving.
+		if res, ok := v.resolved(l); ok && res.Source != "" && w.refused(v, r.Kind, r.Scope) == "" {
 			sources[res.Source] = sources[res.Source] || cur[l]
 			continue
 		}
 		unresolved = append(unresolved, r)
 	}
 	return sources, unresolved
+}
+
+// refused says why the corpus may not import from scope of kind, or ""
+// when it may: from a kind it is granted nothing of, never; from an
+// unknown scope, until the scope is known.
+func (w *Work) refused(v *view, kind, scope string) string {
+	switch {
+	case len(w.Policy.Scopes(w.Identity, kind)) == 0:
+		return "imports.yaml grants this corpus nothing of " + kind
+	case scope != "" && !w.Policy.Allows(w.Identity, kind, scope, v.descriptions[kind].FoldScopes):
+		return notPermitted + scope
+	}
+	return ""
 }
 
 // fact is what is derived of one source from what was observed of it.
@@ -633,52 +700,67 @@ type fact struct {
 	// revision is the current revision, "" when not known.
 	revision string
 	// why says why the revision is not known; failed is set when it is
-	// because the latest attempt failed.
+	// because an attempt failed.
 	why    string
 	failed bool
 	// changedAt is when its content last changed, or the hint of a source
-	// never read; createdAt when it was created.
+	// never read, which stands in for it until it is read; createdAt when
+	// it was created.
 	changedAt, createdAt time.Time
 	read                 *sourcecache.Read
 }
 
-// derive derives, in one place, what is known of a source now: its scope
-// is that of the later of its observation and its read; its revision is
-// the read's, unless an attempt failed after both, or an observation
-// after the read moved the hint.
+// derive derives, in one place, what is known of a source now. Its scope
+// is that of the later of its observation and its read. Its revision is
+// the read's, unless the source was not observed by a later attempt (a
+// failed observation after both), its content was not read by a later
+// one (a failed read after the read: an observation since says nothing of
+// the content), or an observation after the read gives another hint. The
+// hint is compared for equality only: it changes whenever the source
+// does, and may go back, as when the latest comment is deleted.
 func derive(r *sourcecache.Records) fact {
 	var f fact
-	if r == nil || (r.Meta == nil && r.Read == nil) {
-		if r != nil && r.Failure != nil {
-			f.why, f.failed = r.Failure.Reason, true
-		}
+	if r == nil {
 		return f
 	}
-	f.observed = true
+	after := func(x *sourcecache.Failure, seq int64) bool { return x != nil && x.Seq > seq }
 	var seq int64
 	if r.Meta != nil {
 		f.scope, seq, f.changedAt, f.createdAt = r.Meta.Scope, r.Meta.Seq, r.Meta.UpdatedAt, r.Meta.CreatedAt
 	}
-	if rd := r.Read; rd != nil {
-		f.read = rd
-		if rd.Seq > seq {
-			f.scope, seq = rd.Scope, rd.Seq
-		}
-		f.createdAt = cmp.Or(f.createdAt, rd.CreatedAt)
-		switch {
-		case r.Failure != nil && r.Failure.Seq > seq:
-			f.why, f.failed = r.Failure.Reason, true
-		case r.Meta != nil && r.Meta.Seq > rd.Seq && r.Meta.UpdatedAt.After(rd.UpdatedAt):
-			f.why = "changed or touched since it was last read"
-		default:
-			f.revision, f.changedAt = rd.Revision, rd.ContentChangedAt
-		}
-		return f
+	rd := r.Read
+	if rd != nil && rd.Seq > seq {
+		f.scope, seq = rd.Scope, rd.Seq
 	}
-	if r.Failure != nil && r.Failure.Seq > seq {
-		f.why, f.failed = r.Failure.Reason, true
-	} else {
+	f.observed = r.Meta != nil || rd != nil
+	switch {
+	case after(r.MetaFailure, seq):
+		f.why, f.failed = r.MetaFailure.Reason, true
+	case rd == nil && r.ReadFailure != nil:
+		f.why, f.failed = r.ReadFailure.Reason, true
+	case rd == nil:
 		f.why = "not read"
+	case after(r.ReadFailure, rd.Seq):
+		f.why, f.failed = r.ReadFailure.Reason, true
+	case r.Meta != nil && r.Meta.Seq > rd.Seq && !r.Meta.UpdatedAt.Equal(rd.UpdatedAt):
+		f.why = "changed or touched since it was last read"
+	default:
+		f.revision, f.changedAt = rd.Revision, rd.ContentChangedAt
+	}
+	if rd != nil {
+		f.read = rd
+		f.createdAt = cmp.Or(f.createdAt, rd.CreatedAt)
+	}
+	return f
+}
+
+// fact derives what is known of a source now, from its records and from
+// whether its kind could be described: when it could not, no revision
+// observed before is known to hold.
+func (v *view) fact(id string) fact {
+	f := derive(v.records(id))
+	if why := v.undescribed[source.KindOf(id)]; why != "" && f.revision != "" {
+		f.revision, f.why, f.failed = "", why, true
 	}
 	return f
 }
@@ -687,7 +769,8 @@ func derive(r *sourcecache.Records) fact {
 // corpus tracks that needs examining or cannot be told, and every
 // reference not resolved or not permitted. current holds the references
 // of current work, and urgent sources the agent asked for by name: both
-// are due at once.
+// are due at once. It keeps when each need it finds began, and forgets
+// those of sources examined since (see sourcecache.Periods).
 func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 	v := w.load()
 	r := Report{Accounts: v.accounts}
@@ -696,25 +779,34 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 	for _, ref := range current {
 		cur[ref.Locator] = true
 	}
-	fold := func(kind string) bool { return v.descriptions[kind].FoldScopes }
 	for _, ref := range unresolved {
 		e := Entry{Kind: ref.Kind, Locator: ref.Locator, Scope: ref.Scope, Current: cur[ref.Locator]}
-		res, asked := v.resolved(ref.Locator)
-		switch {
-		case len(w.Policy.Scopes(w.Identity, ref.Kind)) == 0:
-			e.Status, e.Reason = NotAuthorized, "imports.yaml grants this corpus nothing of "+ref.Kind
-		case ref.Scope != "" && !w.Policy.Allows(w.Identity, ref.Kind, ref.Scope, fold(ref.Kind)):
-			e.Status, e.Reason = NotAuthorized, notPermitted+ref.Scope
-		case asked && res.Missing:
+		res, _ := v.resolved(ref.Locator)
+		switch why := w.refused(v, ref.Kind, ref.Scope); {
+		case why != "":
+			e.Status, e.Reason = NotAuthorized, why
+		case !res.Answered() && res.Failure != nil:
+			e.Status, e.Reason = Unresolved, "could not be resolved: "+res.Failure.Reason
+		case res.Missing:
 			e.Status, e.Reason = Unresolved, "names nothing the adapter can see"
 		default:
 			e.Status, e.Reason = Unresolved, "not yet resolved to a source"
 		}
 		r.Entries = append(r.Entries, e)
 	}
+	periods, err := w.Store.Periods(w.Identity)
+	if err != nil {
+		r.Problems = append(r.Problems, fmt.Sprintf("when sources started needing examination cannot be read (%v)", err))
+		periods = &sourcecache.Periods{Since: map[string]map[string]time.Time{}}
+	}
+	type change struct {
+		id, heads string
+		begin     bool
+	}
+	var changes []change
 	for id, urgent := range sources {
 		kind := source.KindOf(id)
-		f := derive(v.records(id))
+		f := v.fact(id)
 		heads := Heads(w.Corpus, id)
 		e := Entry{Kind: kind, Source: id, Scope: f.scope, Revision: f.revision, Current: urgent}
 		if rec := v.records(id); rec != nil && rec.Meta != nil {
@@ -723,21 +815,31 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 		for _, h := range heads {
 			e.Heads = append(e.Heads, h.ID)
 		}
-		if f.scope != "" && !w.Policy.Allows(w.Identity, kind, f.scope, fold(kind)) {
-			e.Status, e.Reason = NotAuthorized, notPermitted+f.scope
+		if why := w.refused(v, kind, f.scope); why != "" {
+			e.Status, e.Reason = NotAuthorized, why
 			r.Entries = append(r.Entries, e)
 			continue
 		}
+		key := sourcecache.HeadsKey(e.Heads)
+		since, begun := periods.Since[id][key]
 		e.Need = source.Need(f.revision, heads)
-		if e.Need == source.Examined {
+		switch e.Need {
+		case source.Examined:
+			if begun {
+				changes = append(changes, change{id, key, false})
+			}
 			continue
-		}
-		if e.Need == source.Unknown {
+		case source.Unknown:
 			e.Status, e.Reason = Unknown, cmp.Or(f.why, "examined, but not observed since")
 			r.Entries = append(r.Entries, e)
 			continue
+		case source.Unexamined, source.Changed:
+			if !begun {
+				since = w.Now
+				changes = append(changes, change{id, key, true})
+			}
 		}
-		due, at := source.Due(e.Need, f.changedAt, w.since(id, e.Need, f, heads), w.schedule(kind), urgent, w.Now)
+		due, at := source.Due(e.Need, f.changedAt, since, w.schedule(kind), urgent, w.Now)
 		if due {
 			e.Status, e.Reason = Due, reason(e.Need)
 		} else {
@@ -745,42 +847,26 @@ func (w *Work) Survey(current []source.Reference, urgent ...string) Report {
 		}
 		r.Entries = append(r.Entries, e)
 	}
+	if len(changes) > 0 {
+		if err := w.Store.UpdatePeriods(w.Identity, func(p *sourcecache.Periods) error {
+			for _, c := range changes {
+				if c.begin {
+					p.Begin(c.id, c.heads, w.Now)
+				} else {
+					p.End(c.id, c.heads)
+				}
+			}
+			return nil
+		}); err != nil {
+			r.Problems = append(r.Problems, fmt.Sprintf("when sources started needing examination could not be kept, so their longest deferral counts from now (%v)", err))
+		}
+	}
 	slices.SortFunc(r.Entries, func(a, b Entry) int {
 		return cmp.Or(cmp.Compare(rank[a.Status], rank[b.Status]), compareBool(b.Current, a.Current),
 			a.DueAt.Compare(b.DueAt), cmp.Compare(a.Name(), b.Name()), cmp.Compare(a.Source, b.Source))
 	})
-	r.Problems = v.problems
+	r.Problems = append(v.problems, r.Problems...)
 	return r
-}
-
-// since returns when a source started needing examination, derived from
-// the source and the corpus, so that no working tree's examining it and
-// no cache lost moves it: a source never examined since it was created; a
-// changed one since the first change after its head was recorded that its
-// current snapshot shows, or, when it shows none, as after a removal,
-// since its content last changed.
-func (w *Work) since(id string, st source.State, f fact, heads []source.Head) time.Time {
-	switch {
-	case st == source.Unexamined:
-		return f.createdAt
-	case st != source.Changed || len(heads) != 1 || f.read == nil:
-		return f.changedAt
-	}
-	recorded, err := time.Parse(time.RFC3339, w.Corpus.Examinations[heads[0].ID].Recorded.At)
-	if err != nil {
-		return f.changedAt
-	}
-	s, ok, err := w.Store.Snapshot(id, f.read.Revision)
-	if err != nil || !ok {
-		return f.changedAt
-	}
-	var first time.Time
-	for _, it := range s.Items {
-		if it.ChangedAt.After(recorded) && (first.IsZero() || it.ChangedAt.Before(first)) {
-			first = it.ChangedAt
-		}
-	}
-	return cmp.Or(first, f.changedAt)
 }
 
 const notPermitted = "no grant in imports.yaml lets this corpus import from "
@@ -826,6 +912,17 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 			continue
 		}
 		d, err := a.Describe(ctx, kind)
+		if uerr := w.Store.UpdateCorpus(w.Identity, func(c *sourcecache.Corpus) error {
+			if err != nil {
+				c.Undescribed[kind] = sourcecache.Failure{Reason: err.Error(), At: w.Now}
+				return nil
+			}
+			c.Descriptions[kind] = d
+			delete(c.Undescribed, kind)
+			return nil
+		}); uerr != nil {
+			fail("what %s was described as could not be kept: %v", kind, uerr)
+		}
 		if err != nil {
 			fail("%s could not be described: %v", kind, err)
 			continue
@@ -836,53 +933,68 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	if err != nil {
 		fail("current work could not be read: %v", err)
 	}
-	listedNow := map[string]bool{}
+	// What this run observed, by source: a source observed moments ago
+	// needs no second question about its scope before it is read. A source
+	// this run failed to observe is not read.
+	observed := map[string]source.Observation{}
+	failed := map[string]bool{}
 	for _, kind := range slices.Sorted(maps.Keys(described)) {
 		_, listed, err := sourcecache.Refresh(ctx, a, w.Store, kind, described[kind], w.Now)
 		if err != nil {
 			fail("%s could not be listed: %v", kind, err)
 			continue
 		}
-		maps.Copy(listedNow, listed)
+		maps.Copy(observed, listed)
 	}
 	if err := w.Scan(0, descriptions); err != nil {
 		fail("commit messages could not be searched: %v", err)
+	}
+	ask := func(kind string, refs []string, locators bool, what string) {
+		got, err := w.resolve(ctx, a, kind, described[kind].Account, refs, locators)
+		maps.Copy(observed, got)
+		if err != nil {
+			fail("%s %s: %v", what, kind, err)
+		}
+		for _, ref := range refs {
+			if _, ok := got[ref]; !ok {
+				failed[ref] = true
+			}
+		}
 	}
 	v := w.load()
 	_, unresolved := w.tracked(v, current, urgent)
 	byKind := map[string][]string{}
 	for _, r := range unresolved {
-		if r.Scope == "" || a.Allows(r.Kind, r.Scope) {
+		if _, ok := described[r.Kind]; ok && w.refused(v, r.Kind, r.Scope) == "" {
 			byKind[r.Kind] = append(byKind[r.Kind], r.Locator)
 		}
 	}
-	for kind, refs := range byKind {
-		if err := w.resolve(ctx, a, kind, v.accounts[kind], refs, true); err != nil {
-			fail("references to %s could not be resolved: %v", kind, err)
-		}
+	for _, kind := range slices.Sorted(maps.Keys(byKind)) {
+		ask(kind, byKind[kind], true, "references could not be resolved:")
 	}
 	// What the listing did not return is asked about by ID: the sources
 	// found otherwise, and every examined one, whose move or loss no
 	// incremental listing shows.
 	v = w.load()
 	sources, _ := w.tracked(v, current, urgent)
-	again, asked := map[string][]string{}, map[string]bool{}
+	again := map[string][]string{}
 	for _, id := range slices.Sorted(maps.Keys(sources)) {
 		kind := source.KindOf(id)
-		if _, ok := described[kind]; !ok || listedNow[id] {
+		if _, ok := described[kind]; !ok {
 			continue
 		}
-		if f := derive(v.records(id)); f.scope != "" && !a.Allows(kind, f.scope) {
+		if _, ok := observed[id]; ok {
+			continue
+		}
+		if f := v.fact(id); w.refused(v, kind, f.scope) != "" {
 			continue
 		}
 		if len(w.Corpus.ExaminationHeads(id)) > 0 || !v.listed[id] {
-			again[kind], asked[id] = append(again[kind], id), true
+			again[kind] = append(again[kind], id)
 		}
 	}
 	for _, kind := range slices.Sorted(maps.Keys(again)) {
-		if err := w.resolve(ctx, a, kind, v.accounts[kind], again[kind], false); err != nil {
-			fail("%s could not be observed: %v", kind, err)
-		}
+		ask(kind, again[kind], false, "could not observe")
 	}
 	// An examined source whose revision is not known now is read, and so
 	// are a few read longer ago than Recheck.
@@ -891,10 +1003,10 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	readAt := map[string]time.Time{}
 	for _, id := range slices.Sorted(maps.Keys(sources)) {
 		kind := source.KindOf(id)
-		f := derive(v.records(id))
+		f := v.fact(id)
 		switch {
-		case described[kind].Protocol == 0, len(w.Corpus.ExaminationHeads(id)) == 0:
-		case f.scope != "" && !a.Allows(kind, f.scope), f.failed:
+		case described[kind].Protocol == 0, len(w.Corpus.ExaminationHeads(id)) == 0, failed[id]:
+		case w.refused(v, kind, f.scope) != "":
 		case f.revision == "":
 			unknown = append(unknown, id)
 		case w.Now.Sub(f.read.At) >= Recheck:
@@ -903,34 +1015,37 @@ func (w *Work) Refresh(ctx context.Context, a *source.Access, urgent ...string) 
 	}
 	slices.SortStableFunc(stale, func(x, y string) int { return readAt[x].Compare(readAt[y]) })
 	for _, id := range append(unknown, stale[:min(len(stale), recheckPerRun)]...) {
-		// A source this run listed or asked about was observed moments ago,
-		// with a sequence number above any before: its scope needs no
-		// second question before it is read.
-		var observed *source.Observation
-		if m := v.records(id); m != nil && m.Meta != nil && (listedNow[id] || asked[id]) {
-			observed = &m.Meta.Observation
+		var known source.Known
+		if o, ok := observed[id]; ok {
+			known.Observed = &o
 		}
-		if _, err := w.Read(ctx, a, id, observed); err != nil && !errors.Is(err, source.ErrNotAuthorized) {
+		if _, err := w.Read(ctx, a, id, known); err != nil && !errors.Is(err, source.ErrNotAuthorized) {
 			fail("%s could not be read: %v", id, err)
 		}
 	}
 	return current, problems
 }
 
-// resolve asks the adapter of kind, observing as account, about refs and
-// keeps what it answers: observations, and for locators what they name; a
-// source ID that names nothing is a failed attempt.
-func (w *Work) resolve(ctx context.Context, a *source.Access, kind, account string, refs []string, locators bool) error {
+// resolve asks the adapter of kind, observing as account, about refs,
+// keeps what it answers, and returns the observations it answered, by the
+// source each names. Every ref asked is answered or failed: a source ID
+// that names nothing, or is not answered because the request failed, is a
+// failed observation of it; a locator not answered is a failed resolution.
+func (w *Work) resolve(ctx context.Context, a *source.Access, kind, account string, refs []string, locators bool) (map[string]source.Observation, error) {
 	acct := sourcecache.Account{Kind: kind, Name: account}
 	seq, err := w.Store.Begin(acct)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	rs, err := a.Resolve(ctx, kind, refs)
-	if uerr := w.Store.UpdateObservations(acct, func(o *sourcecache.Observations) error {
+	rs, rerr := a.Resolve(ctx, kind, refs)
+	got := map[string]source.Observation{}
+	answered := map[string]bool{}
+	err = w.Store.UpdateObservations(acct, func(o *sourcecache.Observations) error {
 		for _, r := range rs {
+			answered[r.Ref] = true
 			if r.Observation != nil {
 				o.Observe(sourcecache.Meta{Observation: *r.Observation, Seq: seq, At: w.Now})
+				got[r.Observation.Source] = *r.Observation
 			}
 			switch {
 			case locators && r.Observation != nil && r.Observation.Source != r.Ref:
@@ -938,34 +1053,51 @@ func (w *Work) resolve(ctx context.Context, a *source.Access, kind, account stri
 			case locators && r.Missing:
 				o.Resolve(r.Ref, sourcecache.Resolved{Missing: true, Seq: seq, At: w.Now})
 			case r.Missing:
-				o.Fail(r.Ref, sourcecache.Failure{Reason: "the adapter can no longer see it: deleted, or not visible to " + cmp.Or(account, "this account"), Seq: seq, At: w.Now})
+				o.FailMeta(r.Ref, sourcecache.Failure{Reason: "the adapter can no longer see it: deleted, or not visible to " + cmp.Or(account, "this account"), Seq: seq, At: w.Now})
+			}
+		}
+		if rerr == nil {
+			return nil
+		}
+		f := sourcecache.Failure{Reason: rerr.Error(), Seq: seq, At: w.Now}
+		for _, ref := range refs {
+			switch {
+			case answered[ref]:
+			case locators:
+				o.FailResolve(ref, f)
+			default:
+				o.FailMeta(ref, f)
 			}
 		}
 		return nil
-	}); uerr != nil {
-		return uerr
-	}
-	return err
+	})
+	return got, cmp.Or(rerr, err)
 }
 
-// Read reads a source through a, as the account its kind was last
-// listed as, and keeps what came of it: the read, the observation a
-// refusal carries, or the failure. locator, when the source was asked for
-// by one, is kept as resolved to it.
-func (w *Work) Read(ctx context.Context, a *source.Access, ref string, observed *source.Observation) (source.Snapshot, error) {
+// Read reads a source through a, as the account a describes the kind as,
+// and keeps what came of it: the read, the observation a refusal carries,
+// or the failure, of the source if it was observed and of ref if not. A
+// locator, when the source was asked for by one, is kept as resolved to
+// it. A scope known before resolving is checked first: the one known
+// gives, or else the one the reference was found with.
+func (w *Work) Read(ctx context.Context, a *source.Access, ref string, known source.Known) (source.Snapshot, error) {
 	kind := source.KindOf(ref)
-	account, err := w.account(ctx, a, kind)
+	if known.Scope == "" && known.Observed == nil {
+		known.Scope = w.scopeOf(ref)
+	}
+	d, err := a.Describe(ctx, kind)
 	if err != nil {
 		return source.Snapshot{}, err
 	}
-	acct := sourcecache.Account{Kind: kind, Name: account}
+	acct := sourcecache.Account{Kind: kind, Name: d.Account}
 	seq, err := w.Store.Begin(acct)
 	if err != nil {
 		return source.Snapshot{}, err
 	}
-	s, rerr := a.Read(ctx, ref, observed)
+	s, rerr := a.Read(ctx, ref, known)
 	err = w.Store.UpdateObservations(acct, func(o *sourcecache.Observations) error {
 		var na *source.NotAuthorizedError
+		var re *source.ReadError
 		switch {
 		case rerr == nil:
 			o.PutRead(sourcecache.Read{Observation: s.Observation, Revision: s.Revision, Seq: seq, At: w.Now}, source.LastChange(s.Items))
@@ -974,9 +1106,22 @@ func (w *Work) Read(ctx context.Context, a *source.Access, ref string, observed 
 			}
 		case errors.As(rerr, &na) && na.Observation.Source != "":
 			o.Observe(sourcecache.Meta{Observation: na.Observation, Seq: seq, At: w.Now})
-		case errors.As(rerr, &na):
-		default:
-			o.Fail(ref, sourcecache.Failure{Reason: rerr.Error(), Seq: seq, At: w.Now})
+		case errors.As(rerr, &re) && re.Observation != nil:
+			o.Observe(sourcecache.Meta{Observation: *re.Observation, Seq: seq, At: w.Now})
+			o.FailRead(re.Observation.Source, sourcecache.Failure{Reason: rerr.Error(), Seq: seq, At: w.Now})
+			if ref != re.Observation.Source {
+				o.Resolve(ref, sourcecache.Resolved{Source: re.Observation.Source, Seq: seq, At: w.Now})
+			}
+		case errors.As(rerr, &re):
+			f := sourcecache.Failure{Reason: rerr.Error(), Seq: seq, At: w.Now}
+			if res, ok := o.Resolved[ref]; ok {
+				o.FailResolve(ref, f)
+				if res.Source != "" {
+					o.FailMeta(res.Source, f)
+				}
+			} else {
+				o.FailMeta(ref, f)
+			}
 		}
 		return nil
 	})
@@ -986,19 +1131,13 @@ func (w *Work) Read(ctx context.Context, a *source.Access, ref string, observed 
 	return s, err
 }
 
-// account returns the account kind was last listed as, describing the
-// kind when it never was.
-func (w *Work) account(ctx context.Context, a *source.Access, kind string) (string, error) {
-	if cc, err := w.Store.Corpus(w.Identity); err == nil {
-		if k, ok := cc.Catalogs[kind]; ok {
-			return k.Account, nil
-		}
+// scopeOf returns the scope ref was found with, by a scan of the canonical
+// branch or in an examination, if it is a reference found so.
+func (w *Work) scopeOf(ref string) string {
+	if r, ok := w.found(w.descriptions())[ref]; ok {
+		return r.Scope
 	}
-	d, err := a.Describe(ctx, kind)
-	if err != nil {
-		return "", err
-	}
-	return d.Account, nil
+	return ""
 }
 
 // Kept returns the snapshot of a source at a revision, if one was kept
@@ -1006,5 +1145,5 @@ func (w *Work) account(ctx context.Context, a *source.Access, kind string) (stri
 // observed in may be imported.
 func (w *Work) Kept(a *source.Access, id, revision string) (source.Snapshot, bool, error) {
 	v := w.load()
-	return a.Kept(id, revision, derive(v.records(id)).scope)
+	return a.Kept(id, revision, v.fact(id).scope)
 }

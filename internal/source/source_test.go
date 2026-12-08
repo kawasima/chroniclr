@@ -113,7 +113,7 @@ func TestAnExternalAdapterOutsideTheContractIsRefused(t *testing.T) {
 			case "revision":
 				_, err = a.Resolve(ctx, "demo", []string{"demo:1"})
 			case "read":
-				_, err = a.Read(ctx, "demo:1", nil)
+				_, err = a.Read(ctx, "demo:1", Known{})
 			}
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err %v, want %q", err, c.want)

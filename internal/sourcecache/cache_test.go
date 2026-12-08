@@ -221,7 +221,7 @@ func TestAKeptSnapshotIsServedOnlyWherePermitted(t *testing.T) {
 	t.Parallel()
 	f, a, s := setup(t, 0)
 	f.Put("demo:S1", home, t0, items("text"))
-	snap, err := a.Read(ctx, "demo:S1", nil)
+	snap, err := a.Read(ctx, "demo:S1", source.Known{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,5 +235,76 @@ func TestAKeptSnapshotIsServedOnlyWherePermitted(t *testing.T) {
 	other := &source.Access{Corpus: "github.com/other/repo", Adapters: a.Adapters, Snapshots: s}
 	if _, _, err := other.Kept("demo:S1", snap.Revision, ""); err == nil {
 		t.Fatal("served to a corpus that may not import it")
+	}
+}
+
+func TestASnapshotKeepsTheScopeItWasReadIn(t *testing.T) {
+	t.Parallel()
+	_, a, s := setup(t, 0)
+	lib := "demo:github.com/me/lib"
+	a.Policy = source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home, lib}}}}
+	// The same content read before and after it moved: what each read
+	// made of it in its scope stays apart.
+	for _, scope := range []string{home, lib} {
+		snap := source.Snapshot{Observation: source.Observation{Source: "demo:S1", Scope: scope, UpdatedAt: t0, CreatedAt: t0}, Items: items("text"), References: []string{scope + "#2"}}
+		snap.Revision = source.Revise(snap.Items)
+		if err := s.PutSnapshot(snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rev := source.Revise(items("text"))
+	for _, scope := range []string{home, lib} {
+		got, ok, err := a.Kept("demo:S1", rev, scope)
+		if err != nil || !ok || got.Scope != scope || got.References[0] != scope+"#2" {
+			t.Errorf("%s: %+v %v %v", scope, got, ok, err)
+		}
+	}
+	if ss, err := s.Snapshots("demo:S1", rev); err != nil || len(ss) != 2 {
+		t.Fatalf("%d %v", len(ss), err)
+	}
+}
+
+// blocking lists after release is closed, telling when it is asked.
+type blocking struct {
+	*sourcetest.Fake
+	asked   chan string
+	release chan struct{}
+	name    string
+}
+
+func (b *blocking) List(ctx context.Context, scopes []string, cursor string) (source.Listing, error) {
+	b.asked <- b.name
+	<-b.release
+	return b.Fake.List(ctx, scopes, cursor)
+}
+
+func TestListingsOfACatalogAreMadeOneAtATime(t *testing.T) {
+	t.Parallel()
+	f, _, s := setup(t, 1)
+	asked := make(chan string, 2)
+	first, second := &blocking{f, asked, make(chan struct{}), "first"}, &blocking{f, asked, make(chan struct{}), "second"}
+	close(second.release)
+	done := make(chan error, 2)
+	a1 := &source.Access{Corpus: origin, Policy: own, Adapters: map[string]source.Adapter{"demo": first}, Snapshots: s}
+	a2 := &source.Access{Corpus: origin, Policy: own, Adapters: map[string]source.Adapter{"demo": second}, Snapshots: s}
+	go func() { _, _, err := sourcecache.Refresh(ctx, a1, s, "demo", desc, now); done <- err }()
+	if got := <-asked; got != "first" {
+		t.Fatal(got)
+	}
+	go func() { _, _, err := sourcecache.Refresh(ctx, a2, s, "demo", desc, now.Add(time.Hour)); done <- err }()
+	select {
+	case got := <-asked:
+		t.Fatalf("%s listed while the first listing went on", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(first.release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The second listing went on from where the first ended.
+	if c, err := s.Catalog(key()); err != nil || !c.LastSuccess.Equal(now.Add(time.Hour)) || c.Cursor == "" {
+		t.Fatalf("%+v %v", c, err)
 	}
 }

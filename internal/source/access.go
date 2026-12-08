@@ -40,11 +40,16 @@ type Access struct {
 	// Fold says, for each kind, whether its scopes compare without case,
 	// as its adapter's description says.
 	Fold map[string]bool
+	// described is each kind's description, asked once: the account it
+	// names is who every later request of the process observes as.
+	described map[string]Description
 }
 
 // Snapshots keeps snapshots that were read.
 type Snapshots interface {
-	Snapshot(source, revision string) (Snapshot, bool, error)
+	// Snapshots returns the snapshots kept of a source at a revision, one
+	// for each scope it was read in.
+	Snapshots(source, revision string) ([]Snapshot, error)
 	PutSnapshot(Snapshot) error
 }
 
@@ -78,8 +83,14 @@ func (a *Access) adapter(kind string) (Adapter, error) {
 	return ad, nil
 }
 
-// Describe asks the adapter of kind to describe itself.
+// Describe asks the adapter of kind to describe itself, once in the life
+// of a: the account it names is the one every listing, resolution and read
+// of the kind through a observes as, so what they find is kept as that
+// account's, never as an account the cache last saw.
 func (a *Access) Describe(ctx context.Context, kind string) (Description, error) {
+	if d, ok := a.described[kind]; ok {
+		return d, nil
+	}
 	ad, err := a.adapter(kind)
 	if err != nil {
 		return Description{}, err
@@ -94,7 +105,10 @@ func (a *Access) Describe(ctx context.Context, kind string) (Description, error)
 	if a.Fold == nil {
 		a.Fold = map[string]bool{}
 	}
-	a.Fold[kind] = d.FoldScopes
+	if a.described == nil {
+		a.described = map[string]Description{}
+	}
+	a.Fold[kind], a.described[kind] = d.FoldScopes, d
 	return d, nil
 }
 
@@ -158,39 +172,65 @@ func (a *Access) Resolve(ctx context.Context, kind string, refs []string) ([]Res
 // can see: deleted, or not visible to it.
 var ErrMissing = errors.New("it names nothing the adapter can see")
 
-// Read reads a source whole: it checks the scope the source is in now
-// before asking for its content, reads, checks the snapshot's scope again,
-// and computes the revision from the items. observed, when the caller has
-// one, is the observation of ref this adapter gave in the same run, whose
-// scope is checked in place of resolving ref again; nil resolves it. A
-// refusal is a NotAuthorizedError carrying what was observed.
-func (a *Access) Read(ctx context.Context, ref string, observed *Observation) (Snapshot, error) {
+// Known is what the caller knows of a reference before it is read.
+type Known struct {
+	// Scope is the scope the reference was found with, as the pattern that
+	// found it gives; empty when not known.
+	Scope string
+	// Observed is the observation of the reference this adapter gave in
+	// the same run, nil when there is none.
+	Observed *Observation
+}
+
+// ReadError is a read that failed. Observation is what the source was
+// observed to be before the read failed; nil when it failed before the
+// source was observed, so that what is not known is the source itself,
+// not only its content.
+type ReadError struct {
+	Observation *Observation
+	Err         error
+}
+
+func (e *ReadError) Error() string { return e.Err.Error() }
+func (e *ReadError) Unwrap() error { return e.Err }
+
+// Read reads a source whole: it checks a scope known before resolving,
+// then the scope the source is in now, before asking for its content;
+// reads; checks the snapshot's scope again; and computes the revision
+// from the items. The observation of the same run, when known gives one,
+// stands for resolving ref again. A refusal is a NotAuthorizedError
+// carrying what was observed; any other failure is a ReadError.
+func (a *Access) Read(ctx context.Context, ref string, known Known) (Snapshot, error) {
 	kind := KindOf(ref)
+	if known.Scope != "" && !a.Allows(kind, known.Scope) {
+		return Snapshot{}, a.refusal(Observation{Scope: known.Scope}, ref)
+	}
 	var o Observation
-	if observed != nil {
-		o = *observed
+	if known.Observed != nil {
+		o = *known.Observed
 	} else {
 		rs, err := a.Resolve(ctx, kind, []string{ref})
 		if err != nil {
-			return Snapshot{}, err
+			return Snapshot{}, &ReadError{Err: err}
 		}
 		if rs[0].Missing {
-			return Snapshot{}, fmt.Errorf("%w: %s", ErrMissing, ref)
+			return Snapshot{}, &ReadError{Err: fmt.Errorf("%w: %s", ErrMissing, ref)}
 		}
 		o = *rs[0].Observation
 	}
 	if !a.Allows(kind, o.Scope) {
 		return Snapshot{}, a.refusal(o, ref)
 	}
+	failed := func(err error) (Snapshot, error) { return Snapshot{}, &ReadError{Observation: &o, Err: err} }
 	s, err := a.Adapters[kind].Read(ctx, o.Source)
 	if err != nil {
-		return Snapshot{}, err
+		return failed(err)
 	}
 	if err := s.check(kind); err != nil {
-		return Snapshot{}, outside(kind, err)
+		return failed(outside(kind, err))
 	}
 	if s.Source != o.Source {
-		return Snapshot{}, outside(kind, fmt.Errorf("it read %s when asked for %s", s.Source, o.Source))
+		return failed(outside(kind, fmt.Errorf("it read %s when asked for %s", s.Source, o.Source)))
 	}
 	if !a.Allows(kind, s.Scope) {
 		return Snapshot{}, a.refusal(s.Observation, ref)
@@ -204,23 +244,36 @@ func (a *Access) Read(ctx context.Context, ref string, observed *Observation) (S
 	return s, nil
 }
 
-// Kept returns the snapshot of a source at a revision, if one was kept and
-// both the scope it was read in and latest, the scope the source was last
-// observed in, if known, may be imported.
+// Kept returns the snapshot of a source at a revision read in latest, the
+// scope the source was last observed in, if one was kept and latest may be
+// imported. When latest is not known, it returns the one read in the
+// first scope that may be imported.
 func (a *Access) Kept(id, revision, latest string) (Snapshot, bool, error) {
+	kind := KindOf(id)
+	if latest != "" && !a.Allows(kind, latest) {
+		return Snapshot{}, false, a.refusal(Observation{Source: id, Scope: latest}, id)
+	}
 	if a.Snapshots == nil {
 		return Snapshot{}, false, nil
 	}
-	s, ok, err := a.Snapshots.Snapshot(id, revision)
-	if err != nil || !ok {
+	ss, err := a.Snapshots.Snapshots(id, revision)
+	if err != nil {
 		return Snapshot{}, false, err
 	}
-	for _, scope := range []string{s.Scope, latest} {
-		if scope != "" && !a.Allows(KindOf(id), scope) {
-			return Snapshot{}, false, a.refusal(Observation{Source: id, Scope: scope}, id)
+	var refused Snapshot
+	for _, s := range ss {
+		switch {
+		case latest != "" && s.Scope != latest:
+		case a.Allows(kind, s.Scope):
+			return s, true, nil
+		default:
+			refused = s
 		}
 	}
-	return s, true, nil
+	if refused.Source != "" {
+		return Snapshot{}, false, a.refusal(refused.Observation, id)
+	}
+	return Snapshot{}, false, nil
 }
 
 func (a *Access) refusal(o Observation, what string) error {

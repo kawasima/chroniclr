@@ -352,3 +352,46 @@ func TestWithoutGhNothingCanBeObserved(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestTheAccountIsTheLoginOnTheOriginsHostAndOnlyThere(t *testing.T) {
+	t.Parallel()
+	viewer := `{"data":{"viewer":{"login":"me"}}}`
+	for host, want := range map[string]string{"github.com": "github.com/me", "GHE.example": "ghe.example/me"} {
+		a := adapter((&fakeGH{}).on("viewer", viewer))
+		a.Host = host
+		if d, err := a.Describe(ctx); err != nil || d.Account != want {
+			t.Errorf("%s: %q %v", host, d.Account, err)
+		}
+	}
+	// What is on another host is another login's: not asked about.
+	f := &fakeGH{}
+	rs, err := adapter(f).Revision(ctx, []string{"github:ghe.example/me/app#1", "github:ghe.example:I_1"})
+	if err != nil || len(rs) != 2 || !rs[0].Missing || !rs[1].Missing || len(f.queries) != 0 {
+		t.Fatalf("%+v %v %d", rs, err, len(f.queries))
+	}
+	if _, err := adapter(f).Read(ctx, "github:ghe.example:I_1"); err == nil || len(f.queries) != 0 {
+		t.Fatalf("read another host: %v", err)
+	}
+}
+
+func TestASourceMovedWhileItIsReadIsReadAgain(t *testing.T) {
+	t.Parallel()
+	comments := `{"data":{"node":{"comments":{"totalCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}}`
+	issue := func(repo, body string) string {
+		m := strings.Replace(metaJSON("Issue", "I_1", t1), `"nameWithOwner":"Me/App"`, `"nameWithOwner":"`+repo+`"`, 1)
+		return fmt.Sprintf(`{"data":{"node":{%s,"title":"t","body":%q,"author":null,"nComments":{"totalCount":0}}}}`, m, body)
+	}
+	// Moved to another repository while it was read, with nothing else
+	// GitHub shows changing; then its body is edited.
+	f := (&fakeGH{}).on("nComments", issue("Me/App", "b"), issue("Corp/Lib", "b"), issue("Corp/Lib", "b"), issue("Corp/Lib", "c"), issue("Corp/Lib", "c")).on("comments(first", comments)
+	s, err := adapter(f).Read(ctx, "github:github.com:I_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Scope != "github:github.com/corp/lib" || s.Items[1].Text != "c" {
+		t.Fatalf("%s %q", s.Scope, s.Items[1].Text)
+	}
+	if n := len(f.queries); n != 9 {
+		t.Errorf("%d queries, want three reads", n)
+	}
+}

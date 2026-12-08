@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 	"time"
@@ -91,12 +92,15 @@ func (h head) post() post {
 	return post{ID: h.ID, URL: h.URL, Body: h.Body, Author: h.Author, CreatedAt: h.CreatedAt, LastEditedAt: h.LastEditedAt}
 }
 
-// fingerprint is what a read compares before and after: the change hint
-// and how many posts each list holds. GitHub reads no source at one
-// moment, so a read is kept only when nothing it can see moved while it
-// read.
+// fingerprint is what a read compares before and after: the node and the
+// repository it is in, its title and body, the change hint and how many
+// posts each list holds. GitHub reads no source at one moment, so a read
+// is kept only when nothing it can see moved while it read; a source moved
+// to another repository while it was read, whose scope the content would
+// be kept under, is read again and checked against the policy again.
 func (h head) fingerprint() string {
-	f := h.hint().UTC().Format(time.RFC3339Nano)
+	sum := sha256.Sum256([]byte(h.Title + "\x00" + h.Body))
+	f := fmt.Sprintf("%s %s %x %s", h.ID, strings.ToLower(h.Repository.NameWithOwner), sum, h.hint().UTC().Format(time.RFC3339Nano))
 	if h.NComments != nil {
 		f += fmt.Sprintf(" comments:%d", h.NComments.TotalCount)
 	}
@@ -113,6 +117,9 @@ func (a *Adapter) Read(ctx context.Context, src string) (source.Snapshot, error)
 	host, node, err := parseID(src)
 	if err != nil {
 		return source.Snapshot{}, err
+	}
+	if !a.served(host) {
+		return source.Snapshot{}, fmt.Errorf("%w: %s is on another host than %s, which this adapter observes", source.ErrMissing, src, a.Host)
 	}
 	for range readAttempts {
 		before, err := a.head(ctx, host, node)

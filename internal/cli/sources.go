@@ -161,7 +161,7 @@ func runSourcesRead(env Env, args []string) error {
 			return fmt.Errorf("no snapshot of %s at %s is kept; read it again without --revision", ref, *revision)
 		}
 	} else {
-		if s, err = w.Read(context.Background(), a, ref, nil); err != nil {
+		if s, err = w.Read(context.Background(), a, ref, source.Known{}); err != nil {
 			return err
 		}
 	}
@@ -212,7 +212,7 @@ func snapshotText(c *corpus.Corpus, a *source.Access, s source.Snapshot) string 
 			fmt.Fprintf(&b, "Since %s: nothing changed.\n", h.ID)
 			continue
 		}
-		old, ok, err := a.Kept(s.Source, h.Revision, s.Scope)
+		old, ok, err := a.Kept(s.Source, h.Revision, "")
 		if err != nil || !ok {
 			fmt.Fprintf(&b, "Since %s: the snapshot it examined is not kept, so what changed cannot be shown.\n", h.ID)
 			continue
