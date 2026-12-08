@@ -57,6 +57,8 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("CHRONICLR_STATE_DIR", state)
+	os.Setenv("CHRONICLR_CACHE_DIR", filepath.Join(state, "cache"))
+	os.Setenv("CHRONICLR_CONFIG_DIR", filepath.Join(state, "config"))
 	code := m.Run()
 	os.RemoveAll(state)
 	if gitTemplate.dir != "" {

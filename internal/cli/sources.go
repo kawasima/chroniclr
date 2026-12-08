@@ -11,12 +11,10 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
-	"github.com/kawasima/chroniclr/internal/gitcmd"
 	"github.com/kawasima/chroniclr/internal/intake"
 	"github.com/kawasima/chroniclr/internal/plain"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/source"
-	"github.com/kawasima/chroniclr/internal/sourcecache"
 )
 
 // work gathers what intake needs of the corpus the command works on.
@@ -25,46 +23,7 @@ func work(env Env) (*intake.Work, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := corpus.ReadConfig(root)
-	if err != nil {
-		return nil, err
-	}
-	policy, err := source.LoadPolicy()
-	if err != nil {
-		return nil, err
-	}
-	store, err := sourcecache.Open()
-	if err != nil {
-		return nil, err
-	}
-	identity, _ := source.Origin(root)
-	return &intake.Work{
-		Corpus:   corpus.Load(root),
-		Identity: identity,
-		Config:   cfg,
-		Policy:   policy,
-		Store:    store,
-		Git:      Git(root),
-		Now:      env.Now(),
-	}, nil
-}
-
-// Git returns a function running git in dir, with its output trimmed of
-// the final line break and its stderr in the error.
-func Git(dir string) func(args ...string) (string, error) {
-	return func(args ...string) (string, error) {
-		cmd := gitcmd.Command(dir, args...)
-		var stderr strings.Builder
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			if msg := strings.TrimSpace(stderr.String()); msg != "" {
-				return "", fmt.Errorf("%v: %s", err, msg)
-			}
-			return "", err
-		}
-		return strings.TrimSuffix(string(out), "\n"), nil
-	}
+	return intake.Open(corpus.Load(root), env.Now())
 }
 
 func runSources(env Env, args []string) error {

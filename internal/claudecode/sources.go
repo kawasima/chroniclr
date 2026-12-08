@@ -1,0 +1,121 @@
+package claudecode
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/intake"
+	"github.com/kawasima/chroniclr/internal/plain"
+	"github.com/kawasima/chroniclr/internal/render"
+	"github.com/kawasima/chroniclr/internal/session"
+	"github.com/kawasima/chroniclr/internal/source"
+)
+
+// scanLimit is the most commits of the canonical branch a hook searches
+// for references; more wait for sources pending.
+const scanLimit = 500
+
+// survey surveys the sources of the corpus c from the cache alone: hooks
+// never run adapters. It returns nil when the corpus uses no source, and
+// what it could not see among the report's problems.
+func survey(c *corpus.Corpus) *intake.Report {
+	// A corpus that uses no source is not surveyed, so nothing outside it,
+	// the user's imports.yaml included, can trouble its hooks.
+	cfg, err := corpus.ReadConfig(c.Root)
+	if err != nil {
+		return &intake.Report{Problems: []string{fmt.Sprintf("its configuration cannot be read: %v", err)}}
+	}
+	if len(cfg.Sources) == 0 && len(c.Examinations) == 0 {
+		return nil
+	}
+	w, err := intake.Open(c, time.Now())
+	if err != nil {
+		return &intake.Report{Problems: []string{fmt.Sprintf("its sources cannot be surveyed: %v", err)}}
+	}
+	if !w.InUse() {
+		return nil
+	}
+	var problems []string
+	switch err := w.Scan(scanLimit); {
+	case errors.Is(err, intake.ErrTooMuchHistory):
+		problems = append(problems, fmt.Sprintf("more than %d commits of the canonical branch wait to be searched for references", scanLimit))
+	case err != nil:
+		problems = append(problems, fmt.Sprintf("the commit history could not be read: %v", err))
+	}
+	var descriptions map[string]source.Description
+	if cc, err := w.Store.Corpus(w.Identity); err == nil {
+		descriptions = cc.Descriptions
+	}
+	current, err := w.CurrentWork(descriptions)
+	if err != nil {
+		problems = append(problems, fmt.Sprintf("current work could not be read: %v", err))
+	}
+	r := w.Survey(current)
+	r.Problems = append(problems, r.Problems...)
+	return &r
+}
+
+// appendSources tells, at the start of a session, how many outside
+// sources need examining and what the survey could not see.
+func appendSources(n *notice, c *corpus.Corpus, inv render.Invocation) {
+	r := survey(c)
+	if r == nil {
+		return
+	}
+	waiting := r.Count(intake.Due) + r.Count(intake.Unresolved) + r.Count(intake.Unknown)
+	if waiting == 0 && r.Count(intake.Deferred) == 0 && len(r.Problems) == 0 {
+		return
+	}
+	head := fmt.Sprintf("Chroniclr: outside sources%s: %d pending, %d unresolved, %d unknown, %d deferred.",
+		inCorpus(c.Root, inv, false), r.Count(intake.Due), r.Count(intake.Unresolved), r.Count(intake.Unknown), r.Count(intake.Deferred))
+	trailer := fmt.Sprintf("Run `%s` to bring them up to date and list them, and examine what is pending (see the chroniclr skill).", inv.Cmd("sources", "pending"))
+	if len(r.Problems) == 0 {
+		n.add(head + " " + trailer)
+		return
+	}
+	var ls []string
+	for _, p := range r.Problems {
+		ls = append(ls, "- "+plain.OneLine(p))
+	}
+	n.list(head+" The survey is incomplete:", ls, nil, "", trailer)
+}
+
+// appendCurrentSources tells, at the end of a turn, the outside sources
+// current work refers to that need examining and that the agent was not
+// told of as they are now.
+func appendCurrentSources(n *notice, ctx *session.Context, c *corpus.Corpus, inv render.Invocation) {
+	r := survey(c)
+	if r == nil {
+		return
+	}
+	var entries []intake.Entry
+	var ls []string
+	for _, e := range r.Entries {
+		if !e.Current || e.Status == intake.NotAuthorized || e.Status == intake.Deferred {
+			continue
+		}
+		if ctx.ToldSource(c.Root, e.Name(), toldOf(e)) {
+			continue
+		}
+		entries = append(entries, e)
+		ls = append(ls, "- "+plain.Line(e.Name())+": "+string(e.Status)+", "+plain.Line(e.Reason))
+	}
+	if len(ls) == 0 {
+		return
+	}
+	shown, _ := n.list(fmt.Sprintf("Chroniclr: the current work refers to outside sources that need examining%s:", inCorpus(c.Root, inv, false)), ls, nil,
+		inv.Cmd("sources", "pending"),
+		fmt.Sprintf("Read each with `%s <source>` and record what came of it with `%s` before the work is merged.", inv.Cmd("sources", "read"), inv.Cmd("examine")))
+	for _, e := range entries[:shown] {
+		ctx.TellSource(c.Root, e.Name(), toldOf(e))
+	}
+}
+
+// toldOf is what the agent is told of an entry; it is told again when
+// this changes.
+func toldOf(e intake.Entry) string {
+	return strings.Join([]string{string(e.Status), e.Revision, strings.Join(e.Heads, ",")}, "\x00")
+}

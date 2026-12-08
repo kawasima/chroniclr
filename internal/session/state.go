@@ -500,6 +500,28 @@ type Context struct {
 	// Problems holds, per corpus root, how far each problem the agent was
 	// told of in this context reached it, by fingerprint (see Fingerprint).
 	Problems map[string]map[string]Reach `json:"problems,omitempty"`
+	// Sources holds, per corpus root, the outside sources current work
+	// refers to that the agent was told need examining, each with what it
+	// was told of it, so that it is told again only when that changes.
+	Sources map[string]map[string]string `json:"sources,omitempty"`
+}
+
+// ToldSource reports whether the agent was told what of the source name
+// in the corpus at root.
+func (c *Context) ToldSource(root, name, what string) bool {
+	return c.Sources[root][name] == what
+}
+
+// TellSource records that the agent was told what of the source name in
+// the corpus at root.
+func (c *Context) TellSource(root, name, what string) {
+	if c.Sources == nil {
+		c.Sources = map[string]map[string]string{}
+	}
+	if c.Sources[root] == nil {
+		c.Sources[root] = map[string]string{}
+	}
+	c.Sources[root][name] = what
 }
 
 // State is the stored state of one session.

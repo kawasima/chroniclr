@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/gitcmd"
 	"github.com/kawasima/chroniclr/internal/source"
 	"github.com/kawasima/chroniclr/internal/source/github"
 	"github.com/kawasima/chroniclr/internal/sourcecache"
@@ -43,6 +44,44 @@ type Work struct {
 	// output without the final line break.
 	Git func(args ...string) (string, error)
 	Now time.Time
+}
+
+// Open returns the work of the corpus c as the user's machine has it: its
+// configuration, the user's imports.yaml, the cache of sources and the
+// repository's origin.
+func Open(c *corpus.Corpus, now time.Time) (*Work, error) {
+	cfg, err := corpus.ReadConfig(c.Root)
+	if err != nil {
+		return nil, err
+	}
+	policy, err := source.LoadPolicy()
+	if err != nil {
+		return nil, err
+	}
+	store, err := sourcecache.Open()
+	if err != nil {
+		return nil, err
+	}
+	identity, _ := source.Origin(c.Root)
+	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(c.Root), Now: now}, nil
+}
+
+// git returns a function running git in dir, with its output trimmed of
+// the final line break and its stderr in the error.
+func git(dir string) func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
+		cmd := gitcmd.Command(dir, args...)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return "", fmt.Errorf("%v: %s", err, msg)
+			}
+			return "", err
+		}
+		return strings.TrimSuffix(string(out), "\n"), nil
+	}
 }
 
 // Kinds returns the kinds of source in use: those the configuration names.
