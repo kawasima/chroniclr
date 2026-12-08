@@ -12,14 +12,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kawasima/chroniclr/internal/corpus"
 )
-
-// kindName is what a kind of source may be called: a plain name, so that
-// it can name nothing but the executable chroniclr-source-<kind>.
-var kindName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
-
-// ValidKind reports whether kind is a plain name a kind of source may have.
-func ValidKind(kind string) bool { return kindName.MatchString(kind) }
 
 const (
 	// externalTimeout bounds one call of an external adapter.
@@ -41,7 +36,7 @@ type External struct {
 // plain name is refused, and an executable found through a relative entry
 // of PATH is not run.
 func FindExternal(kind string) (*External, error) {
-	if !ValidKind(kind) {
+	if !corpus.ValidSourceKind(kind) {
 		return nil, fmt.Errorf("%q is not a kind of source: a kind is a lowercase name of letters, digits and hyphens", kind)
 	}
 	path, err := exec.LookPath("chroniclr-source-" + kind)

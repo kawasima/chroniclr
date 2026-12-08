@@ -34,8 +34,12 @@ var configSchema = sync.OnceValues(func() (*schema, error) {
 	return c.compile("config.schema.json", "")
 })
 
-// kindOfSource is what a kind of source may be called.
+// kindOfSource is what a kind of source may be called: a plain name, so
+// that it can name nothing but its adapter.
 var kindOfSource = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
+// ValidSourceKind reports whether kind may name a kind of source.
+func ValidSourceKind(kind string) bool { return kindOfSource.MatchString(kind) }
 
 // ReadConfig reads the configuration of the corpus at root. A corpus with
 // no configuration file has the default one.
@@ -68,7 +72,7 @@ func ReadConfig(root string) (Config, error) {
 		return cfg, fmt.Errorf("%s: %v", path, err)
 	}
 	for kind := range cfg.Sources {
-		if !kindOfSource.MatchString(kind) {
+		if !ValidSourceKind(kind) {
 			return cfg, fmt.Errorf("%s: %q is not a kind of source: a kind is a lowercase name of letters, digits and hyphens", path, kind)
 		}
 	}
