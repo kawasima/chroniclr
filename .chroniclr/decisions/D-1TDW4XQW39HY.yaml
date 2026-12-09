@@ -1,0 +1,77 @@
+id: D-1TDW4XQW39HY
+question: Q-SKSHWW0FD2TD
+statement: A context reset (SessionStart with source compact or clear) and a subagent's end (SubagentStop) are each recorded first, by the hook that tells it, in a file of its own beside the session's state, written atomically without the session's lock. Every update of the session's state applies, before anything else, the events recorded for the session when it reads the state, in the order they happened, and removes their files once the state is saved. A hook that could not record its event applies it in its own update; one that could do neither says so as a failure. A subagent's end applied later counts what it held only for the trees not settled since it ended. Every other fact a hook fails to record errs toward telling the agent again, and stays with that hook.
+rationale: 'A reset and a subagent''s end are what no later hook can tell happened, and losing them leaves the state taking a context to hold what it no longer holds: an agent whose context was compacted could edit under a required decision it read only before. Every other fact a failed hook leaves out, a reading, a telling, an observation, makes a later hook tell or observe again, which is safe. Recording the event apart before the update needs no lock, so a held lock or a state that cannot be saved does not lose it, and applying it in whichever update comes next keeps one writer of the state. Applying an event twice forgets more than needed and asks for reading again, never less, so an event left behind by a hook stopped after it saved the state is safe to apply again. A subagent''s reading counts for the changes made while it held it; a tree settled after it ended was not changed by it, so its end applied late counts for the trees not settled since.'
+force: precedent
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+context: 'A review of dc76458 on PR #27 found that SessionStart pruned old sessions before it updated the state, within the same 10 seconds for the lock, so pruning that waited for another session''s lock made the update fail; the reset that update carried was lost, and the edit hook, which goes by what the state says was read, let an agent edit under a required decision it had read only before the reset. The hook said it failed, but a later hook did not know a reset had happened. The review asked that pruning not spend those seconds, which D-W60106C089Y8''s successor does, and that a reset whose hook fails be recovered. The same holds for a subagent''s end, which forgets its context.'
+options:
+- id: O1
+  text: Record the event apart before the update, apply every recorded event in the next update that saves the state
+  chosen: true
+- id: O2
+  text: Only keep pruning from spending the seconds for the lock
+  chosen: false
+  rejectedBecause: Another hook of the session may hold the lock for all 10 seconds, or the state may fail to save, and the reset is still lost.
+- id: O3
+  text: Tell a context's generation from the hook input, and check it at each hook
+  chosen: false
+  rejectedBecause: The hook input carries no field naming which generation of a context a hook comes from.
+- id: O4
+  text: Retry the update on its own after the hook's time for the lock
+  chosen: false
+  rejectedBecause: A lock held for longer, or a state that cannot be saved, still loses the event, and the hook's time is bounded.
+claims:
+- id: C1
+  text: 'A review of dc76458 on PR #27 found that pruning at SessionStart shared the hook''s 10 seconds for the lock with its update, so a reset could be lost and an agent count as having read what it had not since.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of dc76458 (PR #27, "包括的再レビュー") pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: TestAResetAHookCouldNotSaveIsAppliedByTheNext fails when the reset is not recorded apart, and TestAnEventOfAContextIsAppliedByTheNextUpdate fails when the events are not applied, when they are left after the update, or when a late end counts for a tree settled since.
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/session ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:dc76458
+- id: C3
+  text: Claude Code's hook input carries no field that tells which generation of an agent's context a hook comes from.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Read the hook input of SessionStart and PostToolUse before and after a compaction in an acceptance scenario.
+consequences:
+  expected:
+  - A context reset or a subagent's end whose hook cannot update the state is applied by the next hook of the session that does.
+  - An agent is not counted as having read what it read before its context was reset, whichever hook fails.
+  acceptedTradeoffs:
+  - A hook that started before an event and updates the state after it records what it found as after the event.
+  - An event left behind is applied again, forgetting more than needed.
+  - Events of a session no hook updates again stay until pruning removes them by age.
+  - Until a later hook applies an event neither recorded nor applied, what the agent read before still counts; the hook says so.
+  reversal: Undoing it would take the event files out of the session package and the hooks that record them, and their tests; nothing else is built on it.
+reconsiderWhen:
+- text: Claude Code's hook input comes to name a context's generation.
+  claims:
+  - C3
+- text: Another fact appears that a failed hook loses and no later hook can tell.
+recorded:
+  at: '2026-12-09T13:28:10Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: dc764589c40fc17f255edc2026bbb32c0f74e49e

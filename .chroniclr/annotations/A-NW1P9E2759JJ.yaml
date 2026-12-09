@@ -1,0 +1,15 @@
+id: A-NW1P9E2759JJ
+target:
+  decision: D-D6MWVVN5RBKS
+text: 'A review of dc76458 on PR #27 found three places short of this decision, fixed without changing it. The test of names stopped at every selector, so exec.Command(...).Run() and os.Open(...).Close() went unseen; it now walks the left side of a selector that is not a package''s name, and TestUsesFindsEveryNameAPackageHas holds both forms. worktree.Stored passed fsread.Open a FileInfo from Lstat, whose identity Windows reads from the path only when first compared; every FileInfo the worktree package hands fsread.Open now comes from Snapshot.examined, which resolves the path and describes it from one handle. On Windows a reparse point that is not a name surrogate, opened again following it, could be a link to the same file put there in between; the path must now still name that file itself once it is open again, so only a link put there and taken away while it is opened again goes unseen.'
+provenance:
+  source: code:internal/boundary/boundary_test.go, internal/worktree/worktree.go and internal/fsread/open_windows.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:dc76458
+recorded:
+  at: '2026-12-09T13:28:16Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: dc764589c40fc17f255edc2026bbb32c0f74e49e
