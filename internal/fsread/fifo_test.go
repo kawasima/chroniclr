@@ -3,6 +3,7 @@
 package fsread
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -39,5 +40,33 @@ func TestAFIFOIsRefusedWithoutWaiting(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s waits on a FIFO", name)
 		}
+	}
+}
+
+// Review of PR #27: a link put where a file was examined is not that
+// file, even when it leads to it, as after renaming the file and linking
+// its old name to it.
+func TestALinkToTheFileExaminedIsRefused(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path, moved := filepath.Join(dir, "p"), filepath.Join(dir, "q")
+	os.WriteFile(path, []byte("f"), 0o644)
+	examined, _ := os.Lstat(path)
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, path); err != nil {
+		t.Skipf("no link here: %v", err)
+	}
+	if f, err := Open(path, examined); !errors.Is(err, ErrReplaced) {
+		if err == nil {
+			f.Close()
+		}
+		t.Fatalf("a link to the file examined was opened as the file: %v", err)
+	}
+	if f, err := Open(moved, examined); err != nil {
+		t.Errorf("the file under its new name: %v", err)
+	} else {
+		f.Close()
 	}
 }

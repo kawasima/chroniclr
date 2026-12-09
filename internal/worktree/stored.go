@@ -3,6 +3,7 @@ package worktree
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"github.com/kawasima/chroniclr/internal/fsread"
@@ -58,16 +59,17 @@ type Change struct {
 // holds, which Git freshens when it stores one again: the index is a copy,
 // and the objects Git stores are put in a temporary directory, which sees
 // the repository's.
-func Stored(dir, base string, limit int) ([]Change, error) {
+func Stored(ctx context.Context, dir, base string, limit int) ([]Change, error) {
 	top, _, err := locate(dir)
 	if err != nil {
 		return nil, err
 	}
-	s, err := take(top, "", nil)
+	s, err := take(ctx, top, "", nil)
 	if err != nil {
 		return nil, err
 	}
 	changes, err := s.stored(base, limit)
+	s.over()
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +103,7 @@ func (s *Snapshot) stored(base string, limit int) ([]Change, error) {
 	}
 	env := []string{"GIT_INDEX_FILE=" + index, "GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + alternate(own)}
 	run := func(stdin string, args ...string) ([]byte, error) {
-		return gitWith(s.Top, env, strings.NewReader(stdin), args...)
+		return s.gitWith(env, strings.NewReader(stdin), args...)
 	}
 	// The status tells a file changed by its stat data, without reading
 	// it, so a dirty file Git is to store is first opened: one that cannot
@@ -288,7 +290,7 @@ func read(run func(string, ...string) ([]byte, error), ids []string, limit int) 
 // would use it, asked for alone: a path may hold a line break, so Git's
 // answer is one path and its last line break.
 func (s *Snapshot) gitPath(name string) (string, error) {
-	out, err := git(s.Top, "rev-parse", "--path-format=absolute", "--git-path", name)
+	out, err := s.git("rev-parse", "--path-format=absolute", "--git-path", name)
 	if err != nil {
 		return "", err
 	}

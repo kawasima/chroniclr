@@ -13,6 +13,7 @@ package session
 
 import (
 	"cmp"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -211,10 +212,10 @@ const EndOfTurn = "end of turn"
 // what changed between turns without being observed, such as the user's
 // own edits, is not the work's. Changes not settled, and what was read and
 // told about them, stay.
-func (w *Work) Restart() {
+func (w *Work) Restart(ctx context.Context) {
 	for root, tree := range w.Trees {
 		tree.Met = false
-		w.Meet(root)
+		w.Meet(ctx, root)
 	}
 }
 
@@ -247,7 +248,7 @@ func (w *Work) Settle(root string) {
 // the next time. A record taken after a failure leaves a Gap: the work
 // until then was not observed, as does a tree that was in Git and no
 // longer is.
-func (w *Work) Meet(root string) {
+func (w *Work) Meet(ctx context.Context, root string) {
 	tree := w.Trees[root]
 	switch {
 	case tree != nil && tree.Met:
@@ -263,7 +264,7 @@ func (w *Work) Meet(root string) {
 		}
 		w.Trees[root] = tree
 	}
-	snap, err := worktree.Take(root, tree.Last)
+	snap, err := worktree.Take(ctx, root, tree.Last)
 	_, incomplete := errors.AsType[*worktree.Incomplete](err)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) && !incomplete {
 		tree.Failed = err.Error()
@@ -293,13 +294,13 @@ var ErrNotMet = errors.New("working tree not recorded")
 // succeeded moves the last observation on. A tree outside Git has nothing
 // to observe. A tree that could not be recorded is recorded now, if it can
 // be, so that it is compared from now on, whatever hook comes next.
-func (w *Work) Observe(root string) error {
+func (w *Work) Observe(ctx context.Context, root string) error {
 	tree := w.Trees[root]
 	switch {
 	case tree == nil:
 		return ErrNotMet
 	case !tree.Met:
-		w.Meet(root)
+		w.Meet(ctx, root)
 		return ErrNotMet
 	case tree.lost:
 		tree.Failed = gone(root)
@@ -308,7 +309,7 @@ func (w *Work) Observe(root string) error {
 		tree.Failed = ""
 		return nil
 	}
-	changed, now, err := worktree.Since(root, tree.Last)
+	changed, now, err := worktree.Since(ctx, root, tree.Last)
 	// What an observation found holds even when it could not find all:
 	// the changes are kept, and what it could not see is a gap.
 	if _, incomplete := errors.AsType[*worktree.Incomplete](err); incomplete {
@@ -340,10 +341,10 @@ func (t *Tree) change(rels []string) {
 }
 
 // ObserveAll observes every tree and returns the roots of those observed.
-func (w *Work) ObserveAll() map[string]bool {
+func (w *Work) ObserveAll(ctx context.Context) map[string]bool {
 	observed := map[string]bool{}
 	for root := range w.Trees {
-		observed[root] = w.Observe(root) == nil
+		observed[root] = w.Observe(ctx, root) == nil
 	}
 	return observed
 }
@@ -803,10 +804,12 @@ func Dir() (string, error) {
 }
 
 // Update loads the state of a session under an exclusive lock, applies fn
-// and stores the result atomically. Concurrent hooks are serialized. When
+// and stores the result atomically. Concurrent hooks are serialized; one
+// that does not have the lock once ctx is done fails without reading or
+// storing anything. ctx bounds the wait alone, never fn or the storing. When
 // create is false and the session has no state yet, fn is not called: a
 // session that never met a corpus has nothing to track.
-func Update(sessionID string, create bool, fn func(*State) error) error {
+func Update(ctx context.Context, sessionID string, create bool, fn func(*State) error) error {
 	if !safeID.MatchString(sessionID) {
 		return fmt.Errorf("unusable session id %q", sessionID)
 	}
@@ -823,7 +826,7 @@ func Update(sessionID string, create bool, fn func(*State) error) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	release, err := filelock.Lock(filepath.Join(dir, sessionID+".lock"))
+	release, err := filelock.Lock(ctx, filepath.Join(dir, sessionID+".lock"))
 	if err != nil {
 		return err
 	}
@@ -855,8 +858,9 @@ var ErrLost = errors.New("the session's state could not be read and was started 
 // longer than age. Each session is removed under its own lock, after
 // checking its age again, and the lock file goes last while still held;
 // filelock.Lock notices a removed lock file, so a hook that was waiting for
-// it locks a fresh one instead.
-func Prune(age time.Duration) {
+// it locks a fresh one instead. A session whose lock is not had within ctx
+// is left for a later prune.
+func Prune(ctx context.Context, age time.Duration) {
 	dir, err := Dir()
 	if err != nil {
 		return
@@ -886,7 +890,7 @@ func Prune(age time.Duration) {
 			}
 			lockPath := filepath.Join(dir, sid+".lock")
 			pruneLocking(sid)
-			release, err := filelock.Lock(lockPath)
+			release, err := filelock.Lock(ctx, lockPath)
 			if err != nil {
 				continue
 			}

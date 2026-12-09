@@ -23,7 +23,7 @@ func work(env Env) (*intake.Work, error) {
 	if err != nil {
 		return nil, err
 	}
-	return intake.Open(corpus.Load(root), env.Now())
+	return intake.Open(context.Background(), corpus.Load(root), env.Now())
 }
 
 func runSources(env Env, args []string) error {

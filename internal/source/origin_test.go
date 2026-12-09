@@ -39,7 +39,7 @@ func TestTheOriginIsTheRepositorys(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	if got, ok := Origin(repo); got != "github.com/me/app" || !ok {
+	if got, ok := Origin(t.Context(), repo); got != "github.com/me/app" || !ok {
 		t.Fatalf("got %q %v", got, ok)
 	}
 }

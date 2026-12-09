@@ -3,19 +3,23 @@
 package filelock
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/unix"
 )
 
-// fcntl record locks exist on every Unix, unlike flock.
-func lock(f *os.File) error {
+// tryLock takes an fcntl record lock on f, which every Unix has, unlike
+// flock, and reports false without waiting where another process holds it.
+func tryLock(f *os.File) (bool, error) {
 	lk := unix.Flock_t{Type: unix.F_WRLCK, Whence: 0}
-	for {
-		err := unix.FcntlFlock(f.Fd(), unix.F_SETLKW, &lk)
-		if err != unix.EINTR {
-			return err
-		}
+	switch err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, unix.EAGAIN), errors.Is(err, unix.EACCES), errors.Is(err, unix.EINTR):
+		return false, nil
+	default:
+		return false, err
 	}
 }
 

@@ -3,7 +3,12 @@
 // so that a FIFO put where a file or a directory was examined opens at
 // once, and reads it only as the kind of thing the caller reads there, a
 // regular file or a directory, and, where the caller examined one, only
-// as that file.
+// as that file, still held by that name.
+//
+// It tells what is there when it is opened, never that it stays so: a
+// caller that needs what it read to be what the path held checks the path
+// again afterwards. A directory on the way to the path is followed as the
+// system follows it, so one replaced by a link meanwhile leads elsewhere.
 package fsread
 
 import (
@@ -25,10 +30,15 @@ var ErrReplaced = errors.New("not the file examined there")
 
 // Open opens the regular file at path and, where examined is not nil, only
 // when it is the file examined describes, as an earlier Lstat of path gave
-// it: a link there now is not the file examined.
+// it, and the path names it itself: a link there now, even one to that
+// file, is not the file examined, and on Unix fails to open.
 func Open(path string, examined fs.FileInfo) (*os.File, error) {
-	f, err := open(path)
+	f, err := open(path, examined != nil)
 	if err != nil {
+		// Systems say a link failed to open in errors of their own.
+		if fi, lerr := os.Lstat(path); examined != nil && lerr == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			err = &fs.PathError{Op: "open", Path: path, Err: ErrReplaced}
+		}
 		return nil, err
 	}
 	fi, err := f.Stat()
@@ -49,7 +59,7 @@ func Open(path string, examined fs.FileInfo) (*os.File, error) {
 // File reads the regular file at path, as os.ReadFile does, following
 // links.
 func File(path string) ([]byte, error) {
-	f, err := open(path)
+	f, err := open(path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +75,7 @@ func File(path string) ([]byte, error) {
 // Dir reads the directory at path, as os.ReadDir does, following links;
 // what is not a directory cannot be read as one.
 func Dir(path string) ([]os.DirEntry, error) {
-	f, err := open(path)
+	f, err := open(path, false)
 	if err != nil {
 		return nil, err
 	}

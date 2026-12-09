@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -164,7 +165,7 @@ func (env Env) git(dir string, args ...string) string {
 }
 
 func gitOutput(dir string, args ...string) string {
-	out, err := gitcmd.Command(dir, args...).Output()
+	out, err := gitcmd.Command(context.Background(), dir, args...).Output()
 	if err != nil {
 		return ""
 	}

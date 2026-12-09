@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -24,7 +25,7 @@ const scanLimit = 500
 // survey surveys the sources of the corpus c from the cache alone: hooks
 // never run adapters. It returns nil when the corpus uses no source, and
 // what it could not see among the report's problems.
-func survey(c *corpus.Corpus) *intake.Report {
+func survey(ctx context.Context, c *corpus.Corpus) *intake.Report {
 	// A corpus that uses no source is not surveyed, so nothing outside it,
 	// the user's imports.yaml included, can trouble its hooks.
 	cfg, err := corpus.ReadConfig(c.Root)
@@ -34,7 +35,7 @@ func survey(c *corpus.Corpus) *intake.Report {
 	if len(cfg.Sources) == 0 && len(c.Examinations) == 0 {
 		return nil
 	}
-	w, err := intake.Open(c, time.Now())
+	w, err := intake.Open(ctx, c, time.Now())
 	if err != nil {
 		return &intake.Report{Problems: []string{fmt.Sprintf("its sources cannot be surveyed: %v", err)}}
 	}

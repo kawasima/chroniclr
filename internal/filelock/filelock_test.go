@@ -1,6 +1,8 @@
 package filelock
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,7 +129,7 @@ func child(t *testing.T) bool {
 	if os.Getenv("FILELOCK_ROLE") == "wait" {
 		os.WriteFile(filepath.Join(dir, name+".ready"), nil, 0o644)
 	}
-	unlock, err := Lock(path)
+	unlock, err := Lock(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +170,7 @@ func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := Lock(path)
+			release, err := Lock(t.Context(), path)
 			if err != nil {
 				t.Error(err)
 				return
@@ -187,5 +189,40 @@ func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {
 	wg.Wait()
 	if most != 1 {
 		t.Fatalf("%d holders at once", most)
+	}
+}
+
+// Design review of PR #27: a waiter gives up once its context is done,
+// whether another process or another goroutine holds the lock, and the
+// holder keeps it.
+func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
+	if child(t) {
+		return
+	}
+	l := newLocks(t)
+	l.holder(false)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if release, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
+		if err == nil {
+			release()
+		}
+		t.Fatalf("took a lock another process holds: %v", err)
+	}
+	l.release()
+	l.check(1)
+
+	release, err := Lock(t.Context(), l.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if again, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
+		if err == nil {
+			again()
+		}
+		t.Fatalf("took a lock this process holds: %v", err)
 	}
 }

@@ -129,7 +129,7 @@ func TestAStateOfTheFormerFormIsStartedOverAndTold(t *testing.T) {
 			os.WriteFile(filepath.Join(dir, "s1.json"), []byte(`{"context":{"decisions":{}},"work":{"trees":{"/r":`+c.tree+`}}}`), 0o644)
 			var told bool
 			var at uint64
-			err := Update("s1", false, func(s *State) error {
+			err := Update(t.Context(), "s1", false, func(s *State) error {
 				told, at = s.Work.ToldOf("/r", "", "D-1", "h", "x"), s.Work.LastTold("/r", "", "D-1", "h")
 				return nil
 			})

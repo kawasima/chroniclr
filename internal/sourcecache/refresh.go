@@ -33,7 +33,7 @@ func Refresh(ctx context.Context, a *source.Access, s *Store, kind string, d sou
 	if err := os.MkdirAll(filepath.Dir(s.catalogPath(k)), 0o755); err != nil {
 		return nil, nil, err
 	}
-	release, err := filelock.Lock(s.catalogPath(k) + ".listing")
+	release, err := filelock.Lock(ctx, s.catalogPath(k)+".listing")
 	if err != nil {
 		return nil, nil, err
 	}

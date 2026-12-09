@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,13 +28,29 @@ var editTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, 
 // sessionsKept is how long the state of an inactive session is kept.
 const sessionsKept = 30 * 24 * time.Hour
 
+// A hook runs within bounds counted from when it starts, which leave it
+// the time to save what it found and answer before Claude Code stops it at
+// hookTimeout, the timeout hooks.json gives every hook: it waits for a
+// session's lock until lockBy, and runs Git, and waits for any other
+// lock, until workBy. Reading files and saving the session's state are
+// not bounded: a file system that stops answering stops the hook.
+const (
+	hookTimeout = 60 * time.Second
+	lockBy      = 10 * time.Second
+	workBy      = 45 * time.Second
+)
+
 // maxListed is the most decisions or problems one list in a notice names;
 // the rest are counted, with the command that lists them.
 const maxListed = 10
 
 // Handle processes one hook event read from in and writes the hook output to out.
 // The returned error is for diagnostics only; callers must still exit 0.
-func Handle(in io.Reader, out io.Writer) error {
+func Handle(in io.Reader, out io.Writer) error { return handle(in, out, time.Now()) }
+
+// handle is Handle for a hook that started at start, from which its bounds
+// are counted (lockBy, workBy).
+func handle(in io.Reader, out io.Writer, start time.Time) error {
 	var input Input
 	var result *output
 	err := json.NewDecoder(in).Decode(&input)
@@ -48,7 +65,11 @@ func Handle(in io.Reader, out io.Writer) error {
 		// (session.State.Agent).
 		return nil
 	default:
-		h := &handler{input: &input}
+		locking, cancelLock := context.WithDeadline(context.Background(), start.Add(lockBy))
+		defer cancelLock()
+		work, cancelWork := context.WithDeadline(context.Background(), start.Add(workBy))
+		defer cancelWork()
+		h := &handler{input: &input, locking: locking, work: work}
 		if filepath.IsAbs(input.Cwd) {
 			// Claude Code gives the directory as the session spelled it,
 			// which can go through links; the system, and Git, resolve
@@ -104,6 +125,9 @@ func failed(out *output, event string, err error) *output {
 
 type handler struct {
 	input *Input
+	// locking bounds the wait for a session's lock, and work the Git
+	// commands of the hook and its wait for any other lock (workBy).
+	locking, work context.Context
 	// corpora are the corpora this hook has loaded, by root: one hook reads
 	// each at most once.
 	corpora map[string]*corpus.Corpus
@@ -154,7 +178,7 @@ func (h *handler) ctx(s *session.State) *session.Context { return s.Agent(h.inpu
 // over is not one (handler.lost).
 func (h *handler) update(create bool, fn func(*session.State) *output) *output {
 	var result *output
-	err := session.Update(h.input.SessionID, create, func(s *session.State) error {
+	err := session.Update(h.locking, h.input.SessionID, create, func(s *session.State) error {
 		result = fn(s)
 		return nil
 	})
@@ -181,9 +205,9 @@ var events = map[string]func(*handler) *output{
 		root, found := h.findRoot(h.input.Cwd)
 		out := h.update(false, func(s *session.State) *output {
 			s.Turn = session.Turn{}
-			s.Work.Restart()
+			s.Work.Restart(h.work)
 			if found {
-				s.Work.Meet(s.Root(root))
+				s.Work.Meet(h.work, s.Root(root))
 			}
 			n := newNotice()
 			person, _ := unobserved(n, &s.Work)
@@ -196,7 +220,7 @@ var events = map[string]func(*handler) *output{
 		// What the subagent changed is observed before its context goes, so
 		// that it is the turn's even if the turn already ended.
 		return h.update(false, func(s *session.State) *output {
-			s.Work.ObserveAll()
+			s.Work.ObserveAll(h.work)
 			if h.input.AgentID != "" {
 				s.EndAgent(h.input.AgentID)
 			}
@@ -288,7 +312,7 @@ func (h *handler) withFile(fn func(*session.State, fileTarget, *notice) bool) *o
 		for _, p := range keyed(s, places) {
 			t := h.target(p)
 			s.Loaded(t.corpus)
-			s.Work.Meet(t.corpus.Root)
+			s.Work.Meet(h.work, t.corpus.Root)
 			switch {
 			case len(t.rels) > 0:
 				stop = fn(s, t, n) || stop
@@ -377,7 +401,7 @@ func (h *handler) findRoot(start string) (string, bool) {
 }
 
 func (h *handler) sessionStart() *output {
-	session.Prune(sessionsKept)
+	session.Prune(h.locking, sessionsKept)
 	// A context that was reset is reset whether or not a corpus is found.
 	root, found := h.findRoot(h.input.Cwd)
 	return h.update(found, func(s *session.State) *output {
@@ -415,7 +439,7 @@ func (h *handler) sessionStart() *output {
 		shown, reached := n.list("Required decisions that apply to the whole repository:", lines(repoWide), nil, inv.Cmd("resolve", "--path")+" <file>", "")
 		delivered(ctx, repoWide, shown, reached)
 		appendProblems(n, ctx, c, inv)
-		appendSources(n, c.Root, survey(c), inv)
+		appendSources(n, c.Root, survey(h.work, c), inv)
 		return addContext("SessionStart", n.String())
 	})
 }
@@ -572,7 +596,7 @@ const StopChangeHeading = "Chroniclr: files observed to change fall under decisi
 // covered to the end are settled; the others stay, and the end of the next
 // turn checks them again.
 func (h *handler) beforeStop(s *session.State) *output {
-	observed := s.Work.ObserveAll()
+	observed := s.Work.ObserveAll(h.work)
 	// Only the checklist has room kept for it; everything that grows with
 	// the work goes through the notice and its budget. What could not be
 	// observed is told first, whatever else the end of the turn does,
@@ -613,7 +637,7 @@ func (h *handler) beforeStop(s *session.State) *output {
 	// The outside sources current work refers to come after the decisions,
 	// which bind the changes, and before where records belong.
 	for _, root := range s.Turn.Roots {
-		appendCurrentSources(n, &s.Context, root, survey(h.corpus(root)), h.invocationFor(root))
+		appendCurrentSources(n, &s.Context, root, survey(h.work, h.corpus(root)), h.invocationFor(root))
 	}
 	// Where records of a corpus are written comes after the decisions: it is
 	// told at every end of a turn that edited code, and the changes it would
@@ -671,7 +695,7 @@ func (p pendingDecision) line() string {
 }
 
 func (h *handler) afterRead(s *session.State, t fileTarget, n *notice) bool {
-	meetFile(n, s, h.ctx(s), t, explainHint(t.inv))
+	h.meetFile(n, s, h.ctx(s), t, explainHint(t.inv))
 	return false
 }
 
@@ -681,9 +705,9 @@ func (h *handler) afterRead(s *session.State, t fileTarget, n *notice) bool {
 // shown and the record files that could not be read, and tell the corpus's
 // problems. hint goes with the list of decisions. It reports whether it
 // listed a decision.
-func meetFile(n *notice, s *session.State, c *session.Context, t fileTarget, hint string) bool {
+func (h *handler) meetFile(n *notice, s *session.State, c *session.Context, t fileTarget, hint string) bool {
 	s.Loaded(t.corpus)
-	s.Work.Meet(t.corpus.Root)
+	s.Work.Meet(h.work, t.corpus.Root)
 	shown := tellCovering(n, c, t, hint)
 	appendProblems(n, c, t.corpus, t.inv)
 	return shown
@@ -881,7 +905,7 @@ func (h *handler) beforeBash() *output {
 	}
 	return h.update(true, func(s *session.State) *output {
 		for _, root := range roots {
-			s.Work.Meet(s.Root(root))
+			s.Work.Meet(h.work, s.Root(root))
 		}
 		return nil
 	})
@@ -910,9 +934,9 @@ func (h *handler) afterBash(succeeded bool) *output {
 			c.Receive(r.DecisionID, r.ContentHash)
 		}
 		for _, root := range roots {
-			s.Work.Meet(s.Root(root)) // first met here: compared from now on
+			s.Work.Meet(h.work, s.Root(root)) // first met here: compared from now on
 		}
-		observed := s.Work.ObserveAll()
+		observed := s.Work.ObserveAll(h.work)
 		n := newNotice()
 		person, _ := unobserved(n, &s.Work)
 		// The files the command names are told as when read.
@@ -927,7 +951,7 @@ func (h *handler) afterBash(succeeded bool) *output {
 				if !hinted[p.Root] {
 					hint = explainHint(target.inv)
 				}
-				if meetFile(n, s, c, target, hint) {
+				if h.meetFile(n, s, c, target, hint) {
 					hinted[p.Root] = true
 				}
 			}

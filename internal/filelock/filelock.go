@@ -4,10 +4,13 @@
 package filelock
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 // ErrUnsupported is returned on platforms without file locking.
@@ -17,30 +20,35 @@ var ErrUnsupported = errors.New("file locking is not supported on this platform"
 // the process, so they do not exclude two goroutines of the same one.
 var inProcess sync.Map // absolute path -> *sync.Mutex
 
-// Lock blocks until it holds an exclusive lock on path, creating the file if
-// needed, and returns the function that releases it. The lock excludes
-// other processes and other goroutines of this process.
+// Lock waits until it holds an exclusive lock on path, creating the file
+// if needed, and returns the function that releases it, or fails once ctx
+// is done. The lock excludes other processes and other goroutines of this
+// process. A process that holds the lock and stops answering keeps it; a
+// waiter is bounded by ctx alone.
 //
 // A lock file may be removed by its holder (see session.Prune). A waiter
 // that then acquires the lock on the removed file would hold a lock nobody
 // else sees, so after locking, Lock checks that the file it locked is still
 // the one at path, and starts over if not.
-func Lock(path string) (release func(), err error) {
+func Lock(ctx context.Context, path string) (release func(), err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	mu, _ := inProcess.LoadOrStore(abs, new(sync.Mutex))
-	mu.(*sync.Mutex).Lock()
+	v, _ := inProcess.LoadOrStore(abs, new(sync.Mutex))
+	mu := v.(*sync.Mutex)
+	if err := wait(ctx, abs, func() (bool, error) { return mu.TryLock(), nil }); err != nil {
+		return nil, err
+	}
 	for {
 		f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o644)
 		if err == nil {
-			if err = lock(f); err != nil {
+			if err = wait(ctx, abs, func() (bool, error) { return tryLock(f) }); err != nil {
 				f.Close()
 			}
 		}
 		if err != nil {
-			mu.(*sync.Mutex).Unlock()
+			mu.Unlock()
 			return nil, err
 		}
 		held, err1 := f.Stat()
@@ -49,11 +57,34 @@ func Lock(path string) (release func(), err error) {
 			return func() {
 				unlock(f)
 				f.Close()
-				mu.(*sync.Mutex).Unlock()
+				mu.Unlock()
 			}, nil
 		}
 		unlock(f)
 		f.Close()
+	}
+}
+
+// maxPause is the longest a waiter sleeps between two tries.
+const maxPause = 50 * time.Millisecond
+
+// wait tries until try holds the lock or fails, sleeping a little longer
+// between tries, up to maxPause, and fails once ctx is done.
+func wait(ctx context.Context, path string, try func() (bool, error)) error {
+	pause := time.Millisecond
+	for {
+		held, err := try()
+		if err != nil || held {
+			return err
+		}
+		t := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Errorf("%s is held by another process: %w", path, ctx.Err())
+		case <-t.C:
+		}
+		pause = min(2*pause, maxPause)
 	}
 }
 

@@ -22,7 +22,7 @@ func stateDir(t *testing.T) string {
 func load(t *testing.T, sid string) *State {
 	t.Helper()
 	var got *State
-	if err := Update(sid, true, func(s *State) error { got = s; return nil }); err != nil {
+	if err := Update(t.Context(), sid, true, func(s *State) error { got = s; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got
@@ -30,7 +30,7 @@ func load(t *testing.T, sid string) *State {
 
 func TestExplainedIsTiedToContent(t *testing.T) {
 	stateDir(t)
-	Update("s1", true, func(s *State) error {
+	Update(t.Context(), "s1", true, func(s *State) error {
 		s.Receive("D-1", "h1")
 		s.Notify("D-1", "h1") // must not lower what was received
 		return nil
@@ -39,7 +39,7 @@ func TestExplainedIsTiedToContent(t *testing.T) {
 	if !s.Explained("D-1", "h1") || s.Explained("D-1", "h2") {
 		t.Fatal("explained state does not follow the content hash")
 	}
-	Update("s1", true, func(s *State) error { s.NextEpoch(""); return nil })
+	Update(t.Context(), "s1", true, func(s *State) error { s.NextEpoch(""); return nil })
 	if s := load(t, "s1"); s.Notified("D-1", "h1") || s.Epoch != 1 {
 		t.Fatal("epoch reset did not forget deliveries")
 	}
@@ -122,7 +122,7 @@ func TestCountedIsNotShown(t *testing.T) {
 func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 	dir := stateDir(t)
 	for _, sid := range []string{"idle", "zbusy"} {
-		Update(sid, true, func(s *State) error { return nil })
+		Update(t.Context(), sid, true, func(s *State) error { return nil })
 		old := time.Now().Add(-48 * time.Hour)
 		os.Chtimes(filepath.Join(dir, sid+".json"), old, old)
 		// Taking a lock does not touch its file, so a long-lived
@@ -138,10 +138,10 @@ func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 	defer func() { pruneLocking = func(string) {} }()
 	go func() {
 		<-entered
-		Prune(24 * time.Hour)
+		Prune(t.Context(), 24*time.Hour)
 		close(pruned)
 	}()
-	Update("zbusy", true, func(s *State) error {
+	Update(t.Context(), "zbusy", true, func(s *State) error {
 		close(entered)
 		<-locking // Prune found the session idle and waits for its lock
 		s.Turn.Edited = true
@@ -162,7 +162,7 @@ func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 func TestUpdateWithoutCreateLeavesUnknownSessionsAlone(t *testing.T) {
 	dir := stateDir(t)
 	called := false
-	if err := Update("s1", false, func(*State) error { called = true; return nil }); err != nil || called {
+	if err := Update(t.Context(), "s1", false, func(*State) error { called = true; return nil }); err != nil || called {
 		t.Fatalf("called=%v err=%v", called, err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -177,7 +177,7 @@ func TestConcurrentUpdatesAreNotLost(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := Update("s1", true, func(s *State) error {
+			if err := Update(t.Context(), "s1", true, func(s *State) error {
 				s.Notify(fmt.Sprintf("D-%d", i), "h")
 				return nil
 			}); err != nil {
@@ -193,7 +193,7 @@ func TestConcurrentUpdatesAreNotLost(t *testing.T) {
 
 func TestRejectsUnsafeSessionID(t *testing.T) {
 	dir := stateDir(t)
-	if err := Update("../evil", true, func(*State) error { return nil }); err == nil {
+	if err := Update(t.Context(), "../evil", true, func(*State) error { return nil }); err == nil {
 		t.Fatal("accepted path traversal in session id")
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "evil.json")); err == nil {
@@ -262,12 +262,12 @@ func TestWhatAnEndedAgentHeldCountsWheneverTheTreeWasMet(t *testing.T) {
 func TestANewTurnKeepsEveryTree(t *testing.T) {
 	clean := t.TempDir() // outside Git: recorded with nothing to compare
 	w := Work{Trees: map[string]*Tree{clean: {Met: true}}}
-	w.Restart()
+	w.Restart(t.Context())
 	if tree := w.Trees[clean]; tree == nil || !tree.Met {
 		t.Fatal("a tree without changes stopped being watched")
 	}
 	w.Trees["kept"] = &Tree{Changed: map[string]uint64{"x": 1}} // as left by a failed record
-	if err := w.Observe("kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
+	if err := w.Observe(t.Context(), "kept"); err != ErrNotMet || len(w.Changed("kept")) != 1 {
 		t.Fatalf("observed %v, changes %v", err, w.Changed("kept"))
 	}
 }
@@ -278,10 +278,10 @@ func TestAnUnreadableStateIsStartedOverAndTold(t *testing.T) {
 	dir := stateDir(t)
 	os.WriteFile(filepath.Join(dir, "s1.json"), []byte("{"), 0o644)
 	called := false
-	if err := Update("s1", false, func(*State) error { called = true; return nil }); !errors.Is(err, ErrLost) || !called {
+	if err := Update(t.Context(), "s1", false, func(*State) error { called = true; return nil }); !errors.Is(err, ErrLost) || !called {
 		t.Fatalf("called=%v err=%v", called, err)
 	}
-	if err := Update("s1", false, func(*State) error { return nil }); err != nil {
+	if err := Update(t.Context(), "s1", false, func(*State) error { return nil }); err != nil {
 		t.Fatalf("told again: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package corpus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -63,7 +64,7 @@ func Publish(root string, k decision.Kind, build func(c *Corpus, id string) (Rec
 	if err := os.MkdirAll(local, 0o755); err != nil {
 		return "", "", err
 	}
-	release, err := filelock.Lock(filepath.Join(local, "write.lock"))
+	release, err := filelock.Lock(context.Background(), filepath.Join(local, "write.lock"))
 	if err != nil {
 		return "", "", fmt.Errorf("lock the corpus: %w", err)
 	}

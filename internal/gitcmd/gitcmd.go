@@ -14,9 +14,11 @@
 package gitcmd
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // installed are the Git variables kept: where Git's programs are, and which
@@ -78,12 +80,26 @@ var settings = []string{
 // Command returns a command running git with args in dir, or the current
 // directory when dir is "", in the environment and with the settings
 // described above.
-func Command(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append(append([]string{}, settings...), args...)...)
+//
+// Git may wait without end: on a FIFO where it reads a file, such as
+// .gitignore, or on a filter that does not answer. The command is killed
+// when ctx is done, on Unix with every process of the group it starts,
+// its filters included, and waited for no longer than waitDelay after
+// that, so that a process that left its group, or one Windows does not
+// kill with Git, does not keep the caller waiting by holding Git's
+// output open. Such a process may outlive the command.
+func Command(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append(append([]string{}, settings...), args...)...)
 	cmd.Dir = dir
 	cmd.Env = Environ(os.Environ())
+	cmd.WaitDelay = waitDelay
+	group(cmd)
 	return cmd
 }
+
+// waitDelay bounds how long a command killed, or one that exited, is
+// waited for to close its output.
+const waitDelay = time.Second
 
 // Environ returns inherited without the Git variables a command must not
 // inherit, followed by those every command runs with.

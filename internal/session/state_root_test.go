@@ -21,7 +21,7 @@ func TestRootIsTheDirectoryNotItsSpelling(t *testing.T) {
 	os.Mkdir(repo, 0o755)
 	os.Mkdir(other, 0o755)
 	var s State
-	s.Work.Meet(repo)
+	s.Work.Meet(t.Context(), repo)
 	spellings := []string{repo}
 	if err := os.Symlink(repo, filepath.Join(dir, "link")); err == nil {
 		spellings = append(spellings, filepath.Join(dir, "link"))
@@ -61,7 +61,7 @@ func TestRootOutlivesTheLinkItWasMetThrough(t *testing.T) {
 	}
 	var s State
 	key := s.Root(link)
-	s.Work.Meet(key)
+	s.Work.Meet(t.Context(), key)
 	if key != a {
 		t.Fatalf("met through the link, kept under %s, want %s", key, a)
 	}

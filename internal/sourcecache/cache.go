@@ -9,6 +9,8 @@
 package sourcecache
 
 import (
+	"cmp"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -41,16 +43,20 @@ func Dir() (string, error) {
 	return filepath.Join(d, "chroniclr", "sources"), nil
 }
 
-// Store is the cache at one directory.
-type Store struct{ dir string }
+// Store is the cache at one directory. ctx bounds the wait for its locks,
+// none when it is nil.
+type Store struct {
+	dir string
+	ctx context.Context
+}
 
-// Open returns the store at Dir.
-func Open() (*Store, error) {
+// Open returns the store at Dir, whose locks are waited for within ctx.
+func Open(ctx context.Context) (*Store, error) {
 	d, err := Dir()
 	if err != nil {
 		return nil, err
 	}
-	return &Store{dir: d}, nil
+	return &Store{dir: d, ctx: ctx}, nil
 }
 
 // Dir returns the directory of the store.
@@ -486,7 +492,7 @@ func (s *Store) update(path string, fn func() (any, error)) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	release, err := filelock.Lock(path + ".lock")
+	release, err := filelock.Lock(cmp.Or(s.ctx, context.Background()), path+".lock")
 	if err != nil {
 		return err
 	}
