@@ -1,0 +1,114 @@
+id: D-D6MWVVN5RBKS
+question: Q-VCFQH5MP175V
+statement: 'Every file and directory that the worktree and corpus packages read, all of them paths of the user''s working tree or Git directory, is opened through internal/fsread, without waiting: on Unix with O_NONBLOCK, so that a FIFO opens at once, and, where the caller examined the path, the path''s last name itself, so that a symbolic link put there, even one to the file examined, is refused: with O_NOFOLLOW on Unix, and on Windows with FILE_FLAG_OPEN_REPARSE_POINT, refusing a link or a junction and opening any other reparse point again, following it, only as the same file. Once open, a file is read only when it is a regular file, and, where the caller examined it earlier, only when it is the file examined, whose identity the caller read when it examined it; a directory is read only as a directory. Anything else is an error, which the caller reads again or takes as a place that cannot be read. Only the functions a test lists, each with why it may, use a name that opens a file, reads a directory or starts a process: the test reads the syntax of every file under internal/ and cmd/ but tests, through the name each package is imported under, and lists every package they import with its names that do, so that a package is looked at before it is used.'
+rationale: Opening a FIFO to read waits for a writer, and a path examined as a file or a directory may hold a FIFO by the time it is opened, so any open of a path of the tree could make a hook wait without end. Hashing a file whose time had not settled made that open part of every observation on Linux and macOS, but the reads of directories, of the corpus's records and of the files Stored checks before Git stores them had the same open. Opening without waiting, then checking the open file's kind and identity, refuses another file put at the path; a link to the file examined opens the file itself, which passes both checks, though the path no longer holds the file but a link, so only a flag refusing to follow it tells. Windows follows a link at the path unless told to open the reparse point itself; a link or a junction stands for another name, while a deduplicated file or one a cloud service keeps is read through its filter, so only the first is refused, and the second opened again and compared with the first handle. A test matching the source text of opens let through os.OpenFile, a package imported under another name and system calls; reading the syntax, with what each import names, finds every use of a name it lists, but a package nobody listed, archive/zip or a template's ParseFiles, opens through names it never heard of, so every package imported is listed, each with what in it opens, and a package added fails the test until it is. Allowing a file let any function of it open anything, so the list names functions, each with why it may. Chroniclr's own files, the session's state and the plugin's manifest, are outside the tree and not read through it.
+force: precedent
+scope:
+  include:
+  - internal/fsread/**
+  - internal/worktree/**
+  - internal/corpus/**
+  - internal/boundary/**
+  exclude:
+  - '**/*_test.go'
+context: 'A review of PR #27, pasted into the session without an author, reproduced on Linux that os.Open waits when a FIFO replaces a regular file after Lstat, and that a link put there opens another file than the one examined. The person asked that a finding''s cause be found, the same cause looked for elsewhere, and the fix leave nothing to come back to. A comprehensive review of 91f131f on PR #27 found that a link to the file examined, put at its path, was read as the file, which the identity check could not tell and O_NOFOLLOW, rejected before as making no difference, would have refused, and that the test of who opens paths matched text an alias or os.OpenFile passed. A design review the person pasted asked for O_NOFOLLOW and a check of the syntax with an explicit list of the files allowed. A review of 938aa1c on PR #27 found that Windows opened a path examined following a link put there, so a link to the file examined passed, and that the test of who opens files knew only the functions it listed and allowed whole files; looking for the same cause found that the FileInfo the check of identity compared with read its identity from the path when first compared, and that exec.Cmd and exec.LookPath were outside the list.'
+options:
+- id: O1
+  text: One package opens every path of the tree without waiting, refusing a link at a path examined on every system, and checks the open file's kind and identity; a test of the syntax lists every package imported with its names that open, and keeps every function but those listed from using them
+  chosen: true
+- id: O2
+  text: Guard only the hash of a dirty file
+  chosen: false
+  rejectedBecause: The reads of directories, records and the files Stored checks open paths of the tree the same way, and the next open written would not be guarded.
+- id: O3
+  text: Refuse a link only by the open file's kind and identity, without O_NOFOLLOW
+  chosen: false
+  rejectedBecause: A link to the file examined opens that file, which passes both checks, so a link put at its path is read as the file.
+- id: O4
+  text: Give up on a read that takes too long
+  chosen: false
+  rejectedBecause: The read that waits stays blocked in its goroutine, and how long is too long depends on the file.
+- id: O5
+  text: Keep the callers of fsread by a test matching the source text of opens
+  chosen: false
+  rejectedBecause: os.OpenFile, a package imported under another name and system calls opening files pass it.
+- id: O6
+  text: On Windows, refuse every reparse point at a path examined
+  chosen: false
+  rejectedBecause: Deduplicated files and files a cloud service keeps are reparse points too, and a working tree there would be unknown whole.
+- id: O7
+  text: Find what opens files by what a function does with them, through their types and calls
+  chosen: false
+  rejectedBecause: It takes type checking of every package for what a list of names and a list of packages already keep, at Chroniclr's size.
+claims:
+- id: C1
+  text: TestAFIFOIsRefusedWithoutWaiting fails after five seconds when open drops O_NONBLOCK, and TestEachReadReadsOnlyWhatItReadsThere fails without the check of a file's kind or of its identity.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/fsread and mutation runs of go test ./internal/fsread ./internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:56fdb7a
+- id: C2
+  text: On Linux, os.Open of a path where a FIFO replaced a regular file after Lstat waits for a writer.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of PR #27 pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: TestALinkToTheFileExaminedIsRefused fails when the open follows links, or when the error of a link refused is not fsread.ErrReplaced.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/fsread/fifo_test.go and mutation runs of go test ./internal/fsread ./internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d6a5bc2
+- id: C4
+  text: TestOnlyTheBoundedPlacesOpenFilesOrStartProcesses fails when the function a use is in, or a method's receiver, is not taken into account, and TestUsesFindsEveryNameAPackageHas finds an open through a renamed import, a dot import, a function value and a type of a package whose every name opens, and a package imported that is not listed.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/boundary/boundary_test.go and mutation runs of go test ./internal/boundary
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ac0db00
+- id: C5
+  text: TestAFileReplacedByALinkToItIsNotTheFileExamined renames the file examined and puts a link to it at its path, and expects fsread.ErrReplaced; on Unix it fails when open follows links.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/fsread/fsread_test.go and a mutation run of go test ./internal/fsread
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:ac0db00
+consequences:
+  expected:
+  - No hook waits on a FIFO or another file put in the tree while it reads.
+  - A link put at a path examined is not read as the file it leads to.
+  acceptedTradeoffs:
+  - A file replaced between its examination and its reading is read again, and not known when it is replaced at every reading.
+  - 'Directories on the way to a path are followed whatever they are: only its last name is refused as a link.'
+  - A new function that opens a file or starts a process, and a new package imported, has to be listed, with why, in the test.
+  - The test keeps the direct use of the names it lists, not what a function does with a file once open, nor names of a listed package it does not know.
+  reversal: Undoing it would put the opens back in each caller and drop the list of files allowed; little else is built on it.
+reconsiderWhen:
+- text: A platform Chroniclr supports lets something that waits when opened stand in a directory, as Unix's FIFOs do.
+- text: A link put in place of a directory on the way to a path of the tree is found to make a hook read another file.
+- text: Go gains a way to open or start that the test's list of functions does not name.
+- text: Windows gains a reparse point that stands for another name without the surrogate bit, or one read through a filter that cannot be opened twice.
+supersedes:
+- D-RF90P0E1ECW4
+recorded:
+  at: '2026-12-09T12:55:05Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: ac0db004b53e85978aefa2c21326a57093e8fef7
