@@ -32,19 +32,36 @@ var inProcess sync.Map // absolute path -> *sync.Mutex
 // else sees, so after locking, Lock checks that the file it locked is still
 // the one at path, and starts over if not.
 func Lock(ctx context.Context, path string) (release func(), err error) {
+	return acquire(path, func(try func() (bool, error)) error { return wait(ctx, try) })
+}
+
+// TryLock takes the lock on path as Lock does, but tries once and does not
+// wait: a lock another holder has fails with ErrHeld at once.
+func TryLock(path string) (release func(), err error) {
+	return acquire(path, func(try func() (bool, error)) error {
+		held, err := try()
+		if err == nil && !held {
+			err = ErrHeld
+		}
+		return err
+	})
+}
+
+// acquire takes the lock on path, trying each lock it needs by take.
+func acquire(path string, take func(try func() (bool, error)) error) (release func(), err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
 	v, _ := inProcess.LoadOrStore(abs, new(sync.Mutex))
 	mu := v.(*sync.Mutex)
-	if err := wait(ctx, func() (bool, error) { return mu.TryLock(), nil }); err != nil {
+	if err := take(func() (bool, error) { return mu.TryLock(), nil }); err != nil {
 		return nil, err
 	}
 	for {
 		f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o644)
 		if err == nil {
-			if err = wait(ctx, func() (bool, error) { return tryLock(f) }); err != nil {
+			if err = take(func() (bool, error) { return tryLock(f) }); err != nil {
 				f.Close()
 			}
 		}

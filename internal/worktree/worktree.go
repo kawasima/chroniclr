@@ -717,7 +717,7 @@ func (s *Snapshot) gather(before *Snapshot) (*comparison, error) {
 // which it takes to hold what the index does, nor into a submodule's
 // directory, which may hold a repository, files, or nothing.
 func take(ctx context.Context, top, prefix string, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Top: top, ctx: ctx, start: time.Now(), Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, untracked: map[string]bool{}, tags: map[string]string{}}
+	s := &Snapshot{Top: top, ctx: ctx, start: began(ctx), Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, untracked: map[string]bool{}, tags: map[string]string{}}
 	// Where the directory above top holds the separator of a list of paths,
 	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
 	// which top it found.
@@ -1091,6 +1091,20 @@ func (s *Snapshot) file(rel string) (File, error) {
 	return f, err
 }
 
+// beganKey is the key of a context's value that tests give take for when
+// the snapshot began, so that whether a file's time settled before it does
+// not hang on how long the test took to get there.
+type beganKey struct{}
+
+// began returns when a snapshot taken with ctx begins: now, unless a test
+// says otherwise (beganKey).
+func began(ctx context.Context) time.Time {
+	if t, ok := ctx.Value(beganKey{}).(time.Time); ok {
+		return t
+	}
+	return time.Now()
+}
+
 // attempts bounds how often identify looks at a path that held something
 // else after it was read than when it was examined: enough to see past a
 // file replaced once, as an editor saving it does, and few enough that a
@@ -1130,17 +1144,12 @@ func (s *Snapshot) identify(rel string, hashed bool) (File, string, error) {
 // another file, or the same file otherwise, after it was read.
 func (s *Snapshot) examine(rel string, hashed bool, attempt int) (File, string, bool, error) {
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
-	fi, err := s.stat(rel)
+	fi, meta, changed, err := s.examined(rel)
 	switch {
+	case errors.Is(err, errVanished):
+		return File{}, "", false, nil
 	case absent(err):
 		return File{Sum: "absent"}, "absent", true, nil
-	case err != nil:
-		return File{}, "", true, err
-	}
-	fi, meta, changed, err := describe(path, fi)
-	switch {
-	case absent(err):
-		return File{}, "", false, nil
 	case err != nil:
 		return File{}, "", true, err
 	case fi.IsDir():
@@ -1180,14 +1189,30 @@ func (s *Snapshot) examine(rel string, hashed bool, attempt int) (File, string, 
 // are read they hold the identity, mode, size and times, compared again
 // here for a system that reads none.
 func (s *Snapshot) still(rel string, fi fs.FileInfo, meta string) bool {
-	now, err := s.stat(rel)
-	if err != nil {
-		return false
-	}
-	now, m, _, err := describe(filepath.Join(s.Top, filepath.FromSlash(rel)), now)
+	now, m, _, err := s.examined(rel)
 	return err == nil && os.SameFile(fi, now) && now.Mode() == fi.Mode() && now.Size() == fi.Size() &&
 		now.ModTime().Equal(fi.ModTime()) && m == meta
 }
+
+// examined returns what the path at rel holds, resolved as Git does
+// (stat), as describe tells it: what it returns is what fsread.Open takes
+// for the file examined, whose identity it holds. A path whose file went
+// between the two fails with errVanished.
+func (s *Snapshot) examined(rel string) (fs.FileInfo, string, time.Time, error) {
+	fi, err := s.stat(rel)
+	if err != nil {
+		return nil, "", time.Time{}, err
+	}
+	fi, meta, changed, err := describe(filepath.Join(s.Top, filepath.FromSlash(rel)), fi)
+	if absent(err) {
+		err = errVanished
+	}
+	return fi, meta, changed, err
+}
+
+// errVanished is the error for a path whose file went while it was
+// examined.
+var errVanished = errors.New("gone while it was examined")
 
 // hash returns the hash of what the file at path, of which fi tells, holds:
 // a regular file's bytes, a symbolic link's target, and the mode.

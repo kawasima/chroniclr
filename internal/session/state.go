@@ -14,6 +14,7 @@ package session
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -153,6 +154,10 @@ type Tree struct {
 	// made before then, so what they held counts for the tree's changes
 	// whenever they read it and whenever the tree was met.
 	Ended map[string]Hashes `json:"ended,omitempty"`
+	// Settled is when the tree's changes were last settled, or zero: an
+	// agent whose end is applied later (event) held nothing for changes
+	// settled after it ended.
+	Settled time.Time `json:"settled,omitzero"`
 	// Told holds, per agent ID or EndOfTurn and per decision, which changes
 	// of this tree it was told the decision covers: what a check asks of a
 	// decision, to judge whether it bears on what changed, concerns those
@@ -226,6 +231,7 @@ func (w *Work) Restart(ctx context.Context) {
 func (w *Work) Settle(root string) {
 	if tree := w.Trees[root]; tree != nil {
 		tree.Changed, tree.Ended, tree.Gap = nil, nil, ""
+		tree.Settled = time.Now()
 		// The changes told are settled, but not when each decision was
 		// told (Told.At): it orders what comes first after the tree is
 		// settled too, or a tree settled at each end of a turn would put its
@@ -593,9 +599,17 @@ func (s *State) Agent(id string) *Context {
 
 // EndAgent forgets the context of a subagent that finished. What it held
 // still counts for the changes of every tree until they are settled.
-func (s *State) EndAgent(id string) {
+func (s *State) EndAgent(id string) { s.endAgent(id, time.Now()) }
+
+// endAgent forgets the context of a subagent that ended at the time at.
+// What it held counts for the changes of each tree not settled since: the
+// changes settled after it ended, and those found after, were not its.
+func (s *State) endAgent(id string, at time.Time) {
 	if c := s.Agents[id]; c != nil {
 		for _, tree := range s.Work.Trees {
+			if tree.Settled.After(at) {
+				continue
+			}
 			for d, seen := range c.Decisions {
 				for _, h := range seen.Explained {
 					if tree.Ended == nil {
@@ -838,16 +852,125 @@ func Update(ctx context.Context, sessionID string, create bool, fn func(*State) 
 		return err
 	}
 	s.Work.verify()
+	happened, files, err := events(dir, sessionID)
+	if err != nil {
+		return err
+	}
+	for _, e := range happened {
+		s.apply(e)
+	}
 	if err := fn(s); err != nil {
 		return err
 	}
 	if err := write(data, s); err != nil {
 		return err
 	}
+	// An event left behind is applied again by the next update, which
+	// forgets more than it need, never less.
+	for _, f := range files {
+		os.Remove(f)
+	}
 	if lost {
-		return err
+		return ErrLost
 	}
 	return nil
+}
+
+// An event is what happened to a context whose loss would leave the state
+// taking it to hold what it may no longer hold: a context reset, after
+// which it forgets what it read, and a subagent's end, after which its
+// context is gone. Every other fact a hook fails to record errs toward
+// telling the agent again. A hook records an event in a file of its own,
+// written without the session's lock, before it updates the state, so a
+// hook that cannot have the lock or save the state leaves it to the next
+// update, which applies every event recorded before it read the state.
+type event struct {
+	// Kind is "reset" or "end".
+	Kind string `json:"kind"`
+	// Agent is the agent whose context it concerns, "" for the main agent.
+	Agent string `json:"agent"`
+	// At is when it happened.
+	At time.Time `json:"at"`
+}
+
+// eventInfix is between a session's ID and what tells its event files
+// apart.
+const eventInfix = ".event."
+
+// Reset records that the context of agent ("" for the main agent) was
+// reset, as by compaction: the next update of the session's state forgets
+// what it received (NextEpoch).
+func Reset(sessionID, agent string) error {
+	return record(sessionID, event{Kind: "reset", Agent: agent, At: time.Now()})
+}
+
+// End records that the subagent agent ended: the next update of the
+// session's state forgets its context (EndAgent).
+func End(sessionID, agent string) error {
+	return record(sessionID, event{Kind: "end", Agent: agent, At: time.Now()})
+}
+
+func record(sessionID string, e event) error {
+	if !safeID.MatchString(sessionID) {
+		return fmt.Errorf("unusable session id %q", sessionID)
+	}
+	dir, err := Dir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	var id [8]byte
+	rand.Read(id[:])
+	return filelock.WriteAtomic(filepath.Join(dir, sessionID+eventInfix+hex.EncodeToString(id[:])), raw)
+}
+
+// events returns the events recorded for the session, in the order they
+// happened, with their files. One that cannot be read fails: whether a
+// context was reset would not be known.
+func events(dir, sessionID string) ([]event, []string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out []event
+	var files []string
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), sessionID+eventInfix) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		raw, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // applied by another update meanwhile
+		}
+		var ev event
+		if err == nil {
+			err = json.Unmarshal(raw, &ev)
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("an event of the session, %s: %w", render.PathWord(path), err)
+		}
+		out = append(out, ev)
+		files = append(files, path)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, files, nil
+}
+
+// apply applies to s what happened in e.
+func (s *State) apply(e event) {
+	switch e.Kind {
+	case "reset":
+		s.NextEpoch(e.Agent)
+	case "end":
+		s.endAgent(e.Agent, e.At)
+	}
 }
 
 // ErrLost says the state could not be read and was started over. The hook
@@ -856,12 +979,13 @@ func Update(ctx context.Context, sessionID string, create bool, fn func(*State) 
 var ErrLost = errors.New("the session's state could not be read and was started over, so changes observed earlier in this session are no longer known")
 
 // Prune removes the state of sessions whose state file has not changed for
-// longer than age. Each session is removed under its own lock, after
-// checking its age again, and the lock file goes last while still held;
-// filelock.Lock notices a removed lock file, so a hook that was waiting for
-// it locks a fresh one instead. A session whose lock is not had within ctx
-// is left for a later prune.
-func Prune(ctx context.Context, age time.Duration) {
+// longer than age, and their events. Each session is removed under its own
+// lock, after checking its age again, and the lock file goes last while
+// still held; filelock.Lock notices a removed lock file, so a hook that was
+// waiting for it locks a fresh one instead. Pruning is upkeep, which can be
+// done at any later start: it waits for no lock, and a session whose lock
+// another holds is left for a later prune.
+func Prune(age time.Duration) {
 	dir, err := Dir()
 	if err != nil {
 		return
@@ -878,9 +1002,10 @@ func Prune(ctx context.Context, age time.Duration) {
 		name := e.Name()
 		path := filepath.Join(dir, name)
 		switch {
-		case strings.HasPrefix(name, filelock.TempPrefix), strings.HasPrefix(name, ".state-"):
-			// A temporary file left by a hook that died mid-write; .state-
-			// is the prefix earlier releases wrote.
+		case strings.HasPrefix(name, filelock.TempPrefix), strings.HasPrefix(name, ".state-"), strings.Contains(name, eventInfix):
+			// A temporary file left by a hook that died mid-write, .state-
+			// being the prefix earlier releases wrote, or an event of a
+			// session no update has come for since.
 			if old(path) {
 				os.Remove(path)
 			}
@@ -891,7 +1016,7 @@ func Prune(ctx context.Context, age time.Duration) {
 			}
 			lockPath := filepath.Join(dir, sid+".lock")
 			pruneLocking(sid)
-			release, err := filelock.Lock(ctx, lockPath)
+			release, err := filelock.TryLock(lockPath)
 			if err != nil {
 				continue
 			}

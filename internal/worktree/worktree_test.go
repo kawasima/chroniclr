@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -396,7 +397,10 @@ func TestAFileNotKnownForWantOfReadingIsChangedOnceRead(t *testing.T) {
 	path := filepath.Join(top, "unreadable")
 	put(t, path, "x")
 	os.Chmod(path, 0)
-	then, err := Take(t.Context(), top, nil)
+	// The observation begins when the file was last changed, whenever the
+	// test gets there: its time has not settled.
+	ctx := context.WithValue(t.Context(), beganKey{}, changedAt(t, &Snapshot{Top: top}, "unreadable"))
+	then, err := Take(ctx, top, nil)
 	var inc *Incomplete
 	if !errors.As(err, &inc) || inc.Unknown["unreadable"] == "" {
 		t.Fatalf("a file not read was known: %v", err)

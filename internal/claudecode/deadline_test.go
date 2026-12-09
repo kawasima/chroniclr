@@ -78,3 +78,35 @@ func TestAHookEndsWithinItsTimeout(t *testing.T) {
 		t.Fatalf("lock by %s, work by %s, timeout %s", lockBy, workBy, hookTimeout)
 	}
 }
+
+// Review of dc76458 on PR #27: a context reset is not lost with the hook
+// that tells it. A hook that cannot have the session's lock leaves the
+// reset recorded apart, and the next hook forgets what the context read
+// before it, so an edit asks for the reading again.
+func TestAResetAHookCouldNotSaveIsAppliedByTheNext(t *testing.T) {
+	t.Parallel()
+	root := fixture(t)
+	id := binding(t, root, 1)[0]
+	bash(t, root, summary(t, root, id))
+	if denied(edit(t, root, "src/hot/A.java")) {
+		t.Fatal("refused after reading")
+	}
+	dir, err := session.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := testenv.SessionID(t, "")
+	release, err := filelock.Lock(t.Context(), filepath.Join(dir, sid+".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"session_id": sid, "cwd": root, "hook_event_name": "SessionStart", "source": "compact"})
+	var out bytes.Buffer
+	if err := handle(bytes.NewReader(raw), &out, time.Now().Add(50*time.Millisecond-lockBy)); err == nil {
+		t.Fatalf("the hook did not fail: %s", out.String())
+	}
+	release()
+	if !denied(edit(t, root, "src/hot/A.java")) {
+		t.Fatal("what the context read before it was reset still counts")
+	}
+}

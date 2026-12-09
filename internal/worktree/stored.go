@@ -109,7 +109,7 @@ func (s *Snapshot) stored(base string, limit int) ([]Change, error) {
 	// it, so a dirty file Git is to store is first opened: one that cannot
 	// be read is unknown, and the rest of the tree is stored.
 	for rel := range s.Dirty {
-		if fi, err := s.stat(rel); err == nil && fi.Mode().IsRegular() && !s.unknown(rel) {
+		if fi, _, _, err := s.examined(rel); err == nil && fi.Mode().IsRegular() && !s.unknown(rel) {
 			f, err := fsread.Open(filepath.Join(s.Top, filepath.FromSlash(rel)), fi)
 			if err != nil {
 				s.hide(rel, err)

@@ -177,6 +177,12 @@ func (h *handler) ctx(s *session.State) *session.Context { return s.Agent(h.inpu
 // returned even when saving failed, which is a failure. A state started
 // over is not one (handler.lost).
 func (h *handler) update(create bool, fn func(*session.State) *output) *output {
+	out, _ := h.saved(create, fn)
+	return out
+}
+
+// saved is update, and reports whether the state was saved.
+func (h *handler) saved(create bool, fn func(*session.State) *output) (*output, bool) {
 	var result *output
 	err := session.Update(h.locking, h.input.SessionID, create, func(s *session.State) error {
 		result = fn(s)
@@ -186,7 +192,26 @@ func (h *handler) update(create bool, fn func(*session.State) *output) *output {
 		h.lost, err = true, nil
 	}
 	h.fail(err)
-	return result
+	return result, err == nil
+}
+
+// happened updates the state as update does for a hook that tells of an
+// event of the agent's context (session.Reset, session.End), which it
+// recorded apart first, failing with recorded. When it could not, the
+// update applies the event itself by apply; when neither could, the state
+// takes the context to hold what it may no longer hold until a later hook
+// applies it, which the hook tells as a failure.
+func (h *handler) happened(recorded error, create bool, apply func(*session.State), fn func(*session.State) *output) *output {
+	out, ok := h.saved(create, func(s *session.State) *output {
+		if recorded != nil {
+			apply(s)
+		}
+		return fn(s)
+	})
+	if recorded != nil && !ok {
+		h.fail(fmt.Errorf("what happened to the agent's context could not be recorded, so what it read before may still be counted: %w", recorded))
+	}
+	return out
 }
 
 // events maps each hook event the plugin registers to what handles it.
@@ -217,13 +242,20 @@ var events = map[string]func(*handler) *output{
 	},
 	"Stop": func(h *handler) *output { return h.update(false, h.beforeStop) },
 	"SubagentStop": func(h *handler) *output {
-		// What the subagent changed is observed before its context goes, so
-		// that it is the turn's even if the turn already ended.
-		return h.update(false, func(s *session.State) *output {
-			s.Work.ObserveAll(h.work)
+		// What the subagent changed is observed at its end, so that it is
+		// the turn's even if the turn already ended; what it held counts
+		// for the changes of every tree not settled since it ended.
+		var recorded error
+		if h.input.AgentID != "" {
+			recorded = session.End(h.input.SessionID, h.input.AgentID)
+		}
+		end := func(s *session.State) {
 			if h.input.AgentID != "" {
 				s.EndAgent(h.input.AgentID)
 			}
+		}
+		return h.happened(recorded, false, end, func(s *session.State) *output {
+			s.Work.ObserveAll(h.work)
 			n := newNotice()
 			person, _ := unobserved(n, &s.Work)
 			return told("SubagentStop", nil, n, person)
@@ -401,13 +433,22 @@ func (h *handler) findRoot(start string) (string, bool) {
 }
 
 func (h *handler) sessionStart() *output {
-	session.Prune(h.locking, sessionsKept)
-	// A context that was reset is reset whether or not a corpus is found.
+	// A context that was reset is reset whether or not a corpus is found,
+	// and whether or not this hook can update the state (session.Reset).
+	reset := h.input.Source == "compact" || h.input.Source == "clear"
+	var recorded error
+	if reset {
+		recorded = session.Reset(h.input.SessionID, h.input.AgentID)
+	}
 	root, found := h.findRoot(h.input.Cwd)
-	return h.update(found, func(s *session.State) *output {
-		if h.input.Source == "compact" || h.input.Source == "clear" {
-			s.NextEpoch(h.input.AgentID)
-		}
+	// Pruning other sessions comes after this one's state, which it must
+	// not keep waiting.
+	defer session.Prune(sessionsKept)
+	forget := func(*session.State) {}
+	if reset {
+		forget = func(s *session.State) { s.NextEpoch(h.input.AgentID) }
+	}
+	return h.happened(recorded, found, forget, func(s *session.State) *output {
 		if !found {
 			return nil
 		}

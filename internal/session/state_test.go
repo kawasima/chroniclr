@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/filelock"
 )
 
 func stateDir(t *testing.T) string {
@@ -117,8 +119,8 @@ func TestCountedIsNotShown(t *testing.T) {
 }
 
 // Review P2-5 (second round): pruning never takes a session's lock from
-// under a hook that uses it, and spares a session that becomes active while
-// it waits.
+// under a hook that uses it, and spares a session that became active since
+// it found it idle.
 func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 	dir := stateDir(t)
 	for _, sid := range []string{"idle", "zbusy"} {
@@ -138,7 +140,7 @@ func TestPruneRemovesOnlyIdleSessionsUnderTheirLock(t *testing.T) {
 	defer func() { pruneLocking = func(string) {} }()
 	go func() {
 		<-entered
-		Prune(t.Context(), 24*time.Hour)
+		Prune(24 * time.Hour)
 		close(pruned)
 	}()
 	Update(t.Context(), "zbusy", true, func(s *State) error {
@@ -304,5 +306,81 @@ func TestFingerprintKeepsFieldsApart(t *testing.T) {
 	c := corpus.Diagnostic{Code: "c", Subjects: []string{"a"}, Violations: []string{""}}
 	if Fingerprint(a) == Fingerprint(b) || Fingerprint(b) == Fingerprint(c) {
 		t.Fatal("two diagnostics have one fingerprint")
+	}
+}
+
+// Review of dc76458 on PR #27: what happens to a context is applied by the
+// next update that saves the state, whichever hook makes it: a reset
+// forgets what the context received, and a subagent's end forgets its
+// context, what it held counting only for the trees not settled since it
+// ended. An event is applied once.
+func TestAnEventOfAContextIsAppliedByTheNextUpdate(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// record records the event, before or after the tree is settled.
+		record      func(sid string) error
+		settledThen bool
+		main, sub   bool // whose reading counts after
+		ended       bool // whether the tree holds the subagent's reading
+	}{
+		{"reset of the main agent", func(sid string) error { return Reset(sid, "") }, false, false, true, false},
+		{"reset of a subagent", func(sid string) error { return Reset(sid, "a1") }, false, true, false, false},
+		{"end, tree not settled since", func(sid string) error { return End(sid, "a1") }, false, true, false, true},
+		{"end, tree settled since", func(sid string) error { return End(sid, "a1") }, true, true, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := stateDir(t)
+			if err := Update(t.Context(), "s", true, func(s *State) error {
+				s.Work.Trees = map[string]*Tree{"/r": {}}
+				s.Receive("D-1", "h")
+				s.Agent("a1").Receive("D-1", "h")
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.record("s"); err != nil {
+				t.Fatal(err)
+			}
+			if c.settledThen {
+				// The tree is settled after the event, by an update that
+				// does not apply it, as one whose events were listed first.
+				raw, _ := os.ReadFile(filepath.Join(dir, "s.json"))
+				var s State
+				json.Unmarshal(raw, &s)
+				s.Work.Settle("/r")
+				raw, _ = json.Marshal(&s)
+				os.WriteFile(filepath.Join(dir, "s.json"), raw, 0o644)
+			}
+			s := load(t, "s")
+			_, sub := s.Agents["a1"]
+			if s.Explained("D-1", "h") != c.main || sub != c.sub || (s.Work.Trees["/r"].Ended["D-1"] != nil) != c.ended {
+				t.Fatalf("main %v, subagent %v, ended %v", s.Explained("D-1", "h"), sub, s.Work.Trees["/r"].Ended)
+			}
+			if events, _ := filepath.Glob(filepath.Join(dir, "s"+eventInfix+"*")); len(events) != 0 {
+				t.Fatalf("events left: %v", events)
+			}
+		})
+	}
+}
+
+// Pruning waits for no lock: a session whose lock another holds is left
+// as it is, at once.
+func TestPruningWaitsForNoLock(t *testing.T) {
+	dir := stateDir(t)
+	Update(t.Context(), "old", true, func(s *State) error { return nil })
+	old := time.Now().Add(-48 * time.Hour)
+	os.Chtimes(filepath.Join(dir, "old.json"), old, old)
+	release, err := filelock.Lock(t.Context(), filepath.Join(dir, "old.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	began := time.Now()
+	Prune(24 * time.Hour)
+	if d := time.Since(began); d > time.Second {
+		t.Fatalf("took %s", d)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old.json")); err != nil {
+		t.Fatal("a session whose lock is held was pruned")
 	}
 }

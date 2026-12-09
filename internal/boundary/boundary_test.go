@@ -79,6 +79,7 @@ const module = "github.com/kawasima/chroniclr"
 var allowed = map[string]string{
 	"internal/fsread/open_unix.go:open":             "opens a path of the tree without waiting",
 	"internal/fsread/open_windows.go:open":          "opens a path of the tree, the link at it itself",
+	"internal/fsread/open_windows.go:itself":        "opens a path of the tree, the reparse point at it itself",
 	"internal/fsread/open_other.go:open":            "opens a path of the tree where no FIFO stands",
 	"internal/worktree/meta_windows.go:describe":    "opens a path of the tree for its attributes alone, where no FIFO stands",
 	"internal/gitcmd/gitcmd.go:Command":             "runs Git, bounded by its context",
@@ -86,10 +87,11 @@ var allowed = map[string]string{
 	"internal/gitcmd/group_other.go:group":          "leaves Git's process as it is",
 	"internal/source/exec.go:Exec":                  "runs an adapter, bounded by its timeout",
 	"internal/source/external.go:FindExternal":      "looks for an adapter's program on PATH, which runs nothing",
-	"internal/filelock/filelock.go:Lock":            "opens and creates lock files in Chroniclr's own directories",
+	"internal/filelock/filelock.go:acquire":         "opens and creates lock files in Chroniclr's own directories",
 	"internal/filelock/filelock.go:WriteAtomic":     "creates a temporary file beside the file it replaces",
 	"internal/session/state.go:Prune":               "lists the sessions' states, in Chroniclr's own directory",
 	"internal/session/state.go:read":                "reads the session's state, in Chroniclr's own directory",
+	"internal/session/state.go:events":              "reads the events of the session's contexts, in Chroniclr's own directory",
 	"internal/sourcecache/cache.go:Store.Snapshots": "lists the cache of sources, in Chroniclr's own directory",
 	"internal/sourcecache/cache.go:readJSON":        "reads the cache of sources, in Chroniclr's own directory",
 	"internal/source/policy.go:LoadPolicy":          "reads the user's imports.yaml, in Chroniclr's own directory",
@@ -213,14 +215,23 @@ func uses(f *ast.File) []use {
 				fn = receiver(d.Recv.List[0].Type) + "." + fn
 			}
 		}
-		ast.Inspect(decl, func(n ast.Node) bool {
+		var visit func(ast.Node) bool
+		visit = func(n ast.Node) bool {
 			switch x := n.(type) {
 			case *ast.SelectorExpr:
+				// A name selected from a package is that package's; what
+				// is selected from anything else is a field or a method,
+				// whose left side, as exec.Command(...) in
+				// exec.Command(...).Run(), is walked on its own.
 				if id, ok := x.X.(*ast.Ident); ok {
-					if p, ok := names[id.Name]; ok && opens(p, x.Sel.Name) {
-						out = append(out, use{x.Pos(), p + "." + x.Sel.Name, fn})
+					if p, ok := names[id.Name]; ok {
+						if opens(p, x.Sel.Name) {
+							out = append(out, use{x.Pos(), p + "." + x.Sel.Name, fn})
+						}
+						return false
 					}
 				}
+				ast.Inspect(x.X, visit)
 				return false
 			case *ast.Ident:
 				for _, p := range dotted {
@@ -230,7 +241,8 @@ func uses(f *ast.File) []use {
 				}
 			}
 			return true
-		})
+		}
+		ast.Inspect(decl, visit)
 	}
 	// Which names a dot import of a package whose every name opens brings
 	// in cannot be told from the syntax: the import is their use.
@@ -266,6 +278,7 @@ func TestUsesFindsEveryNameAPackageHas(t *testing.T) {
 import (
 	xos "os"
 	. "os/exec"
+	ex "os/exec"
 	u "golang.org/x/sys/unix"
 	"path/filepath"
 	"archive/zip"
@@ -276,6 +289,10 @@ func f() {
 	u.Openat(0, "", 0, 0)
 	filepath.Join("a")
 	xos.Getenv("A")
+	xos.Open("f").Close()
+	ex.Command("git", "status").Run()
+	ex.CommandContext(ctx, "git").CombinedOutput()
+	g().Open.Name()
 }
 func (*T[K]) m() { filepath.WalkDir(".", nil) }`
 	f, err := parser.ParseFile(token.NewFileSet(), "p.go", src, 0)
@@ -286,7 +303,7 @@ func (*T[K]) m() { filepath.WalkDir(".", nil) }`
 	for _, u := range uses(f) {
 		got = append(got, u.name+" in "+u.fn)
 	}
-	want := []string{"os.OpenFile in ", "golang.org/x/sys/unix.Openat in f", "path/filepath.WalkDir in T.m", "os/exec imported with a dot in "}
+	want := []string{"os.OpenFile in ", "golang.org/x/sys/unix.Openat in f", "os.Open in f", "os/exec.Command in f", "os/exec.CommandContext in f", "path/filepath.WalkDir in T.m", "os/exec imported with a dot in "}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
