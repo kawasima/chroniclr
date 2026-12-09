@@ -5,9 +5,10 @@ package fsread
 import (
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Review of PR #27: a FIFO put where a file or a directory was examined
@@ -20,7 +21,7 @@ func TestAFIFOIsRefusedWithoutWaiting(t *testing.T) {
 	os.WriteFile(path, []byte("f"), 0o644)
 	examined, _ := os.Lstat(path)
 	os.Remove(path)
-	if err := syscall.Mkfifo(path, 0o644); err != nil {
+	if err := unix.Mkfifo(path, 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
 	for name, read := range map[string]func() error{
