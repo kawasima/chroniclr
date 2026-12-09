@@ -58,9 +58,14 @@ func TestOnlyTheBoundedPlacesOpenFilesOrStartProcesses(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		rel := filepath.ToSlash(strings.TrimPrefix(p, root+string(filepath.Separator)))
+		r, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(r)
 		if d.IsDir() {
-			if rel != root && !strings.HasPrefix(rel, "internal") && !strings.HasPrefix(rel, "cmd") || strings.HasPrefix(d.Name(), ".") && rel != root {
+			top, _, _ := strings.Cut(rel, "/")
+			if rel != "." && (top != "internal" && top != "cmd" || strings.HasPrefix(d.Name(), ".")) {
 				return filepath.SkipDir
 			}
 			return nil

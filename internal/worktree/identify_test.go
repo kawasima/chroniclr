@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,8 +47,11 @@ func TestAFileChangedWhileReadIsExaminedAgain(t *testing.T) {
 				}
 			}
 		}, "four"},
+		// Each write changes the size: one within the step of the file
+		// system's times that leaves it may leave the metadata as they
+		// were, which tells nothing.
 		{"written each time", func(t *testing.T, path string, attempt int) {
-			os.WriteFile(path, []byte(string(rune('a'+attempt))+"-each"), 0o644)
+			os.WriteFile(path, []byte(strings.Repeat("x", 10+attempt)), 0o644)
 		}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
