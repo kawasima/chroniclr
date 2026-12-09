@@ -13,7 +13,6 @@ import (
 	"github.com/kawasima/chroniclr/internal/session"
 	"github.com/kawasima/chroniclr/internal/source"
 	"github.com/kawasima/chroniclr/internal/sourcecache"
-	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 func TestTheNoticesTellWhatTheSurveyFound(t *testing.T) {
@@ -93,7 +92,7 @@ func TestAHookSurveysWithoutRunningAnAdapter(t *testing.T) {
 
 	// The hook has observed the tree: a file not yet added names me/hooked#7.
 	write(t, root, "notes.md", "see me/hooked#7\n")
-	r := survey(corpus.Load(root), &worktree.Snapshot{Top: root, Dirty: map[string]worktree.File{"notes.md": {}}})
+	r := survey(corpus.Load(root))
 	var got []string
 	for _, e := range r.Entries {
 		got = append(got, e.Name()+" "+string(e.Status))
@@ -115,7 +114,7 @@ func TestACorpusWithoutSourcesIsNotSurveyed(t *testing.T) {
 	// Even an unreadable imports.yaml does not reach a corpus that uses no
 	// source.
 	t.Setenv("CHRONICLR_CONFIG_DIR", "relative")
-	if r := survey(corpus.Load(root), nil); r != nil {
+	if r := survey(corpus.Load(root)); r != nil {
 		t.Fatalf("%+v", r)
 	}
 }

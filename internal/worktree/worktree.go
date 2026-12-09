@@ -93,9 +93,10 @@ type Snapshot struct {
 	// this HEAD.
 	differs map[string]bool
 	// tracked holds the paths the index holds under the directory observed
-	// (holds), and indexed every path it holds, as it spells them. They are
-	// not kept.
-	tracked, indexed map[string]bool
+	// (holds), indexed every path it holds, as it spells them, and sparse
+	// those it marks to be skipped in the working tree, as a sparse checkout
+	// leaves them out. They are not kept.
+	tracked, indexed, sparse map[string]bool
 	// dirs caches which paths, relative to Top, are directories of the
 	// tree (stat).
 	dirs map[string]bool
@@ -580,7 +581,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // which it takes to hold what the index does, nor into a submodule's
 // directory, which may hold a repository, files, or nothing.
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, sparse: map[string]bool{}}
 	// Where the directory above top holds the separator of a list of paths,
 	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
 	// which top it found.
@@ -688,6 +689,7 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		}
 		s.tracked[rel], s.headed[rel] = true, true
 		f := strings.Fields(meta)
+		s.sparse[rel] = strings.ToUpper(f[0]) == "S"
 		if f[1] == gitlink || f[0] == "S" || strings.ToUpper(f[0]) != f[0] {
 			name(rel, f[1] == gitlink)
 		}
@@ -1103,22 +1105,6 @@ func (s *Snapshot) entry(dir, name string) (string, bool) {
 	return found, found != ""
 }
 
-// Untracked returns, in order, the paths of Dirty that the index holds
-// under none of their names, as the file system says (others): the files
-// Git does not track, one that is no longer there among them. It is known
-// of a snapshot taken in this process, which read the index; of one read
-// back, every path of Dirty is returned.
-func (s *Snapshot) Untracked() []string {
-	var out []string
-	for rel := range s.Dirty {
-		if !s.indexed[rel] && len(others(s, s, "indexed", s.indexed, rel)) == 0 {
-			out = append(out, rel)
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
 // namedOtherwise reports whether HEAD may hold the file at rel under
 // another name: whether one in the index or staged to be removed from it
 // leads to the same file.
@@ -1213,11 +1199,18 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), "update-index", "-z", "--index-info"); err != nil {
 		return nil, err
 	}
-	diff, said, err := gitWarned(s.Top, []string{index}, nil, "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")
+	// The index holds no stat data, so Git compares every file it holds
+	// once it is refreshed, and only then; it reads the files of rules in
+	// the working tree to compare.
+	_, said, err := gitWarned(s.Top, []string{index}, nil, "update-index", "-q", "--ignore-submodules", "--refresh")
 	if err != nil {
 		return nil, err
 	}
-	// Git reads the files of rules in the working tree to compare.
+	s.account(said)
+	diff, said, err := gitWarned(s.Top, []string{index}, nil, "diff-files", "--name-only", "-z", "--ignore-submodules=all")
+	if err != nil {
+		return nil, err
+	}
 	s.account(said)
 	for _, k := range strings.Split(string(diff), "\x00") {
 		if rels, ok := asked[k]; ok {
@@ -1282,7 +1275,7 @@ func (s *Snapshot) between(from string) ([]string, error) {
 			}
 		}
 	default:
-		out, err := git(s.Top, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", from, to)
+		out, err := git(s.Top, "diff-tree", "-r", "-z", "--no-abbrev", from, to)
 		if err != nil {
 			return nil, err
 		}

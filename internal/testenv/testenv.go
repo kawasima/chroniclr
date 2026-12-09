@@ -19,10 +19,12 @@ import (
 // Git sets up the Git every process of the test binary runs, the tests'
 // own standing for the person's and Chroniclr's alike, and returns a
 // function that removes it. No Git variable the binary was started with
-// but those gitcmd keeps is passed on, and Git reads neither the system's
-// settings nor the user's, which would make a test pass for one person and
-// fail for another: it reads a file of settings a person may have that
-// change nothing Chroniclr finds, whatever form they make Git answer in.
+// but those gitcmd keeps is passed on, and Git reads none of the system's
+// or the user's settings, attributes or rules of files to ignore, which
+// would make a test pass for one person and fail for another: it reads a
+// file of settings a person may have that change nothing Chroniclr finds,
+// whatever form they make Git answer in, and names files of attributes
+// and rules that are not there.
 // Their hooks append their name to the file hooks-ran of the repository's
 // Git directory, so that one run by Chroniclr's Git changes it.
 //
@@ -44,6 +46,8 @@ func Git() func() {
 	config := filepath.Join(dir, "config")
 	settings := fmt.Sprintf(`[core]
 	hooksPath = %s
+	attributesFile = %s
+	excludesFile = %s
 	quotePath = true
 [status]
 	showUntrackedFiles = no
@@ -60,7 +64,7 @@ func Git() func() {
 	logOutputEncoding = ISO-8859-1
 [color]
 	ui = always
-`, filepath.ToSlash(hooks))
+`, filepath.ToSlash(hooks), filepath.ToSlash(filepath.Join(dir, "attributes")), filepath.ToSlash(filepath.Join(dir, "ignore")))
 	if err := os.WriteFile(config, []byte(settings), 0o644); err != nil {
 		panic(err)
 	}
@@ -76,6 +80,7 @@ func Git() func() {
 	}
 	os.Setenv("GIT_CONFIG_GLOBAL", config)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Setenv("GIT_ATTR_NOSYSTEM", "1")
 	return func() { os.RemoveAll(dir) }
 }
 

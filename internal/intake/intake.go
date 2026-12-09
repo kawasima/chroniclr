@@ -12,10 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,8 +39,9 @@ const Recheck = 7 * 24 * time.Hour
 
 const recheckPerRun = 20
 
-// untrackedLimit bounds how much of an untracked file is searched.
-const untrackedLimit = 1 << 20
+// textLimit is the largest file searched for references, as Git stores
+// it.
+const textLimit = 1 << 20
 
 // Canonical is the canonical branch as the local repository knows it.
 const Canonical = "refs/remotes/origin/HEAD"
@@ -60,11 +58,10 @@ type Work struct {
 	// Git runs git at the corpus's directory and returns its output
 	// without the final line break.
 	Git func(args ...string) (string, error)
-	// Dirty returns the top of the working tree, the files Git does not
-	// track (worktree Snapshot.Untracked), relative to it, and the places
-	// that could not be read.
-	Dirty func() (top string, untracked []string, unknown []string, err error)
-	Now   time.Time
+	// Stored returns where the working tree, as Git would store its files
+	// now, holds something else than the commit base (worktree Stored).
+	Stored func(base string) ([]worktree.Change, error)
+	Now    time.Time
 	// repo is the repository's common directory, once asked (commonDir).
 	repo string
 }
@@ -99,7 +96,7 @@ func Open(c *corpus.Corpus, now time.Time) (*Work, error) {
 		return nil, err
 	}
 	identity, _ := source.Origin(c.Root)
-	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(c.Root), Dirty: dirty(c.Root), Now: now}, nil
+	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(c.Root), Stored: stored(c.Root), Now: now}, nil
 }
 
 // git returns a function running git in dir, with its output trimmed of
@@ -120,26 +117,11 @@ func git(dir string) func(args ...string) (string, error) {
 	}
 }
 
-// dirty observes the working tree as the hooks do, with worktree.
-func dirty(dir string) func() (string, []string, []string, error) {
-	return func() (string, []string, []string, error) {
-		s, err := worktree.Take(dir, nil)
-		var inc *worktree.Incomplete
-		if err != nil && !errors.As(err, &inc) {
-			return "", nil, nil, err
-		}
-		if s == nil {
-			return "", nil, slices.Sorted(maps.Keys(inc.Unknown)), nil
-		}
-		return Observed(s)()
-	}
-}
-
-// Observed gives Dirty from a snapshot already taken, as a hook that has
-// just observed the working tree has one.
-func Observed(s *worktree.Snapshot) func() (string, []string, []string, error) {
-	return func() (string, []string, []string, error) {
-		return s.Top, s.Untracked(), slices.Sorted(maps.Keys(s.Unknown)), nil
+// stored compares the whole working tree dir is in with a commit, with
+// worktree.
+func stored(dir string) func(string) ([]worktree.Change, error) {
+	return func(base string) ([]worktree.Change, error) {
+		return worktree.Stored(dir, base, textLimit)
 	}
 }
 
@@ -216,11 +198,16 @@ func RecordsOf(c *corpus.Corpus, id string) []string {
 // CurrentWork returns the references in the current work: everything
 // HEAD and the working tree hold that the canonical branch does not. The
 // messages of the commits after the two parted are searched with every
-// pattern; the text added since, the lines the diff adds and the whole of
-// each file Git does not track, only with the patterns that find a reference
-// written whole, since in code #333 is as often a colour as an issue. It
-// fails, with what it found, when part of the working tree could not be
-// read.
+// pattern. The files of the whole working tree are searched as Git would
+// store them now, each a regular file within textLimit with no NUL byte,
+// only with the patterns that find a reference written whole, since in
+// code #333 is as often a colour as an issue: a reference counts when
+// more files hold it than at the commit where the two parted, so one
+// already there counts again only where another file comes to hold it,
+// and no rename, move, edit around it or change to the index makes it
+// count. It fails, with what it found, when part of the working tree or
+// an object of a file there could not be read: a file not read may hold
+// a reference found elsewhere, so what it found is provisional.
 func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source.Reference, error) {
 	base, err := w.Git("merge-base", Canonical, "HEAD")
 	if err != nil {
@@ -230,89 +217,43 @@ func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source
 	if err != nil {
 		return nil, err
 	}
-	// The diff is plumbing's, which no setting of how a diff is shown
-	// changes, and shows a file as text as the repository's attributes
-	// say, with no program converting it (textconv): a moved file is moved,
-	// not added.
-	diff, err := w.Git("diff-index", "-p", "-U0", "-M", base)
-	if err != nil {
-		return nil, err
+	refs := source.Find(msgs, w.Identity, descriptions)
+	changes, err := w.Stored(base)
+	var incomplete *worktree.Incomplete
+	if err != nil && !errors.As(err, &incomplete) {
+		return refs, fmt.Errorf("the working tree could not be observed: %v", err)
 	}
-	var added strings.Builder
-	hunk := false
-	for line := range strings.Lines(diff) {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			hunk = false
-		case strings.HasPrefix(line, "@@"):
-			hunk = true
-		case hunk && strings.HasPrefix(line, "+"):
-			added.WriteString(line[1:])
+	patterns := whole(descriptions)
+	found := map[string][]source.Reference{} // by object
+	in := func(t worktree.Text) []source.Reference {
+		if t.Data == nil || bytes.IndexByte(t.Data, 0) >= 0 {
+			return nil
+		}
+		if _, ok := found[t.ID]; !ok {
+			found[t.ID] = source.Find(string(t.Data), w.Identity, patterns)
+		}
+		return found[t.ID]
+	}
+	held := map[source.Reference]int{}
+	var order []source.Reference
+	for _, c := range changes {
+		for _, r := range in(c.Before) {
+			held[r]--
+		}
+		for _, r := range in(c.After) {
+			held[r]++
+			order = append(order, r)
 		}
 	}
-	var incomplete error
-	if w.Dirty != nil {
-		incomplete = w.untracked(&added)
-	}
-	refs := source.Find(msgs, w.Identity, descriptions)
-	for _, r := range source.Find(added.String(), w.Identity, whole(descriptions)) {
-		if !slices.Contains(refs, r) {
+	for _, r := range order {
+		if held[r] > 0 && !slices.Contains(refs, r) {
 			refs = append(refs, r)
 		}
 	}
-	return refs, incomplete
-}
-
-// untracked adds to added the whole text of each file Git does not track.
-func (w *Work) untracked(added *strings.Builder) error {
-	top, files, unknown, err := w.Dirty()
-	if err != nil {
-		return fmt.Errorf("the working tree could not be observed: %v", err)
+	if incomplete != nil {
+		return refs, incomplete
 	}
-	var skipped []string
-	for _, f := range files {
-		if strings.HasSuffix(f, "/") {
-			continue
-		}
-		data, err := readUntracked(filepath.Join(top, filepath.FromSlash(f)))
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-		case err != nil:
-			skipped = append(skipped, f)
-		case data == nil || bytes.IndexByte(data, 0) >= 0:
-		default:
-			added.Write(data)
-			added.WriteString("\n")
-		}
-	}
-	if places := append(unknown, skipped...); len(places) > 0 {
-		return fmt.Errorf("part of the working tree could not be read: %s", strings.Join(places, ", "))
-	}
-	return nil
-}
-
-// readUntracked reads a file Git does not track, if it is a regular file
-// within untrackedLimit: a symbolic link, which may lead out of the
-// working tree, and anything larger are not read, and nil is returned. No
-// more than the limit is read even when the file grows meanwhile.
-func readUntracked(path string) ([]byte, error) {
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > untrackedLimit {
-		return nil, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if fo, err := f.Stat(); err != nil || !os.SameFile(fi, fo) {
-		return nil, err
-	}
-	data, err := io.ReadAll(io.LimitReader(f, untrackedLimit+1))
-	if err != nil || len(data) > untrackedLimit {
-		return nil, err
-	}
-	return data, nil
+	return refs, nil
 }
 
 // whole keeps the patterns that find a reference written whole, leaving

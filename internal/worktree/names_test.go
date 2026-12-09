@@ -809,17 +809,21 @@ func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
 	}
 }
 
-// Review of PR #26: a file Git does not track is one the index holds under
-// none of its names, as the file system says, whatever name Git gives it.
-func TestUntrackedIsWhatTheIndexHoldsUnderNoName(t *testing.T) {
+// Review of PR #26: what the working tree holds, as Git would store it,
+// is what its files hold, under the name the directory stores, whatever
+// the index says of them, and is found without writing to the repository.
+// Each case lists the files that hold what HEAD held under no name; one
+// that changes no file finds no change at all.
+func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 	t.Parallel()
-	nfc, nfd := "sub/é", "sub/é"
-	// respell removes the file at from and writes it again at to, and
-	// skips the case where the file system takes the two names apart.
+	nfc, nfd := "sub/\u00e9", "sub/e\u0301"
+	// respell removes the file at from and writes it again, as it was, at
+	// to, and skips the case where the file system takes them apart.
 	respell := func(from, to string) func(*testing.T, string) {
 		return func(t *testing.T, top string) {
+			data, _ := os.ReadFile(filepath.Join(top, from))
 			os.Remove(filepath.Join(top, from))
-			put(t, filepath.Join(top, to), "x\n")
+			put(t, filepath.Join(top, to), string(data))
 			x, err1 := os.Stat(filepath.Join(top, from))
 			y, err2 := os.Stat(filepath.Join(top, to))
 			if err1 != nil || err2 != nil || !os.SameFile(x, y) {
@@ -827,16 +831,71 @@ func TestUntrackedIsWhatTheIndexHoldsUnderNoName(t *testing.T) {
 			}
 		}
 	}
+	edit := func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "a"), "a\nb\n") }
+	upper := func(t *testing.T, top string) {
+		run(t, top, "config", "filter.up.clean", "tr a-z A-Z")
+		put(t, filepath.Join(top, ".gitattributes"), "sub/a filter=up\n")
+		run(t, top, "add", ".gitattributes")
+		run(t, top, "add", "--renormalize", "sub/a")
+		run(t, top, "commit", "-qm", "up")
+	}
 	for _, c := range []struct {
 		name string
 		do   func(*testing.T, string)
-		want []string
+		want map[string]string
 	}{
-		{"a new file", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, []string{"sub/n"}},
-		{"an edit", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "a"), "x\n") }, nil},
-		{"removed from the index", func(t *testing.T, top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, []string{"sub/a"}},
+		{"a new file", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, map[string]string{"sub/n": "n\n"}},
+		{"a new file named with a line break", func(t *testing.T, top string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("no line break in a name here")
+			}
+			put(t, filepath.Join(top, "sub", "n\nx"), "n\n")
+		}, map[string]string{"sub/n\nx": "n\n"}},
+		{"a new file larger than the limit", func(t *testing.T, top string) {
+			put(t, filepath.Join(top, "sub", "n"), strings.Repeat("n", 1<<20+1))
+		}, map[string]string{"sub/n": ""}},
+		{"an edit", edit, map[string]string{"sub/a": "a\nb\n"}},
+		{"an edit staged", func(t *testing.T, top string) { edit(t, top); run(t, top, "add", "sub/a") }, map[string]string{"sub/a": "a\nb\n"}},
+		{"removed from the index", func(t *testing.T, top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, map[string]string{}},
+		{"an edit to a file assumed unchanged", func(t *testing.T, top string) {
+			run(t, top, "update-index", "--assume-unchanged", "sub/a")
+			edit(t, top)
+		}, map[string]string{"sub/a": "a\nb\n"}},
+		{"an edit to a file skipped in the working tree", func(t *testing.T, top string) {
+			run(t, top, "update-index", "--skip-worktree", "sub/a")
+			edit(t, top)
+		}, map[string]string{"sub/a": "a\nb\n"}},
+		{"a file a sparse checkout leaves out", func(t *testing.T, top string) {
+			run(t, top, "update-index", "--skip-worktree", "sub/a")
+			os.Remove(filepath.Join(top, "sub", "a"))
+		}, map[string]string{}},
 		{"written again in another case", respell("sub/a", "sub/A"), nil},
 		{"written again in another normalization", respell(nfc, nfd), nil},
+		{"a file replaced by a directory", func(t *testing.T, top string) {
+			os.Remove(filepath.Join(top, "sub", "a"))
+			put(t, filepath.Join(top, "sub", "a", "x"), "x\n")
+		}, map[string]string{"sub/a/x": "x\n"}},
+		{"a directory replaced by a file", func(t *testing.T, top string) {
+			os.RemoveAll(filepath.Join(top, "sub"))
+			put(t, filepath.Join(top, "sub"), "s\n")
+		}, map[string]string{"sub": "s\n"}},
+		{"a directory replaced by a link out of the tree", func(t *testing.T, top string) {
+			outside := t.TempDir()
+			put(t, filepath.Join(outside, "a"), "outside\n")
+			os.RemoveAll(filepath.Join(top, "sub"))
+			if err := os.Symlink(outside, filepath.Join(top, "sub")); err != nil {
+				t.Skip("no symbolic links here:", err)
+			}
+		}, nil},
+		{"a file stored through a filter, edited to store the same", func(t *testing.T, top string) {
+			upper(t, top)
+			put(t, filepath.Join(top, "sub", "a"), "A\n")
+		}, map[string]string{}},
+		{"an edit after the rules of its filter are removed", func(t *testing.T, top string) {
+			upper(t, top)
+			os.Remove(filepath.Join(top, ".gitattributes"))
+			edit(t, top)
+		}, map[string]string{"sub/a": "a\nb\n"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -845,13 +904,80 @@ func TestUntrackedIsWhatTheIndexHoldsUnderNoName(t *testing.T) {
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "e")
 			c.do(t, top)
-			s, err := Take(top, nil)
+			state := gitState(t, top)
+			changes, err := Stored(top, "HEAD", 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := s.Untracked(); !slices.Equal(got, c.want) {
+			if now := gitState(t, top); now != state {
+				t.Fatalf("the Git directory changed:\n%s\n%s", state, now)
+			}
+			held := map[string]int{}
+			for _, ch := range changes {
+				held[ch.Before.ID]--
+				held[ch.After.ID]++
+			}
+			got := map[string]string{}
+			for _, ch := range changes {
+				if ch.After.ID != "" && held[ch.After.ID] > 0 {
+					got[ch.Path] = string(ch.After.Data)
+				}
+			}
+			if !maps.Equal(got, c.want) && len(got)+len(c.want) > 0 {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
+			if c.want != nil && len(c.want) == 0 && len(changes) > 0 {
+				t.Fatalf("no file changed, and Git found %+v", changes)
+			}
 		})
+	}
+}
+
+// Review of PR #26: an object the repository lacks, as a partial clone
+// lacks what it did not fetch, leaves what is there unknown, not empty,
+// and is not fetched; a linked working tree finds the objects its
+// repository shares.
+func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "sub", "a"), "a2\n")
+	run(t, top, "commit", "-qam", "2")
+	run(t, top, "config", "uploadpack.allowFilter", "true")
+	url := filepath.ToSlash(top)
+	if !strings.HasPrefix(url, "/") {
+		url = "/" + url
+	}
+	clone := filepath.Join(t.TempDir(), "clone")
+	run(t, top, "clone", "-q", "--filter=blob:none", "file://"+url, clone)
+	put(t, filepath.Join(clone, "sub", "a"), "a3\n")
+	state := gitState(t, clone)
+	changes, err := Stored(clone, "HEAD~1", 1<<20)
+	var inc *Incomplete
+	if !errors.As(err, &inc) || len(inc.Unknown) != 1 || inc.Unknown["sub/a"] == "" {
+		t.Fatalf("what the clone lacks: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Before.Data != nil || string(changes[0].After.Data) != "a3\n" {
+		t.Fatalf("%+v", changes)
+	}
+	if now := gitState(t, clone); now != state {
+		t.Fatalf("the Git directory changed: %s", lineDiff(state, now))
+	}
+
+	// A filter that fails leaves the file not stored: an error, not
+	// nothing there.
+	run(t, top, "config", "filter.fail.clean", "false")
+	run(t, top, "config", "filter.fail.required", "true")
+	put(t, filepath.Join(top, ".gitattributes"), "sub/a filter=fail\n")
+	if _, err := Stored(top, "HEAD", 1<<20); err == nil || errors.As(err, &inc) {
+		t.Fatalf("a filter that failed: %v", err)
+	}
+	os.Remove(filepath.Join(top, ".gitattributes"))
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	run(t, top, "worktree", "add", "-q", linked)
+	put(t, filepath.Join(linked, "sub", "a"), "a4\n")
+	changes, err = Stored(linked, "HEAD~1", 1<<20)
+	if err != nil || len(changes) != 1 || string(changes[0].Before.Data) != "a\n" || string(changes[0].After.Data) != "a4\n" {
+		t.Fatalf("a linked working tree: %+v %v", changes, err)
 	}
 }

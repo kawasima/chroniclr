@@ -138,7 +138,7 @@ imports:
 
 `from` holds scopes, each starting with its kind and a colon, where `*` matches within one path segment. A kind that no grant names, `github` apart, is never run for the corpus, and `sources pending` says so. A reference to a source the corpus may not import is reported as not authorized and never read. When a reference does not show its scope, as those an examination lists, Chroniclr asks the adapter where it is, without reading it; a source refused is not asked about again until `imports.yaml` permits its scope.
 
-In the lines current work adds, and in files not yet added to Git, only references written whole count, such as `owner/repo#12` or a URL: in code, `#12` is as often a colour or an anchor. Commit messages count in full. The lines are read as Git stores the files, with no textconv: a file your attributes mark as binary adds none.
+In the files of the working tree, only references written whole count, such as `owner/repo#12` or a URL: in code, `#12` is as often a colour or an anchor. Commit messages count in full. A reference in the files counts when the repository holds it in more files than it did where the branch left the canonical one, whether or not the files were added to Git, so moving or rewording a line that holds one adds nothing. The files are read as Git would store them now, with no textconv; a file larger than 1 MiB, or holding a NUL byte, is not searched, on the side where it is so.
 
 Migrating ADR files is a one-time job and needs none of this: have the agent record each ADR as a question and a decision, then delete the files.
 
