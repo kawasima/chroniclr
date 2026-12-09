@@ -826,9 +826,10 @@ func Update(ctx context.Context, sessionID string, create bool, fn func(*State) 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	release, err := filelock.Lock(ctx, filepath.Join(dir, sessionID+".lock"))
+	lockPath := filepath.Join(dir, sessionID+".lock")
+	release, err := filelock.Lock(ctx, lockPath)
 	if err != nil {
-		return err
+		return fmt.Errorf("the session's lock %s: %w", render.PathWord(lockPath), err)
 	}
 	defer release()
 	s, err := read(data)

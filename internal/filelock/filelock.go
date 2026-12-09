@@ -37,13 +37,13 @@ func Lock(ctx context.Context, path string) (release func(), err error) {
 	}
 	v, _ := inProcess.LoadOrStore(abs, new(sync.Mutex))
 	mu := v.(*sync.Mutex)
-	if err := wait(ctx, abs, func() (bool, error) { return mu.TryLock(), nil }); err != nil {
+	if err := wait(ctx, func() (bool, error) { return mu.TryLock(), nil }); err != nil {
 		return nil, err
 	}
 	for {
 		f, err := os.OpenFile(abs, os.O_CREATE|os.O_RDWR, 0o644)
 		if err == nil {
-			if err = wait(ctx, abs, func() (bool, error) { return tryLock(f) }); err != nil {
+			if err = wait(ctx, func() (bool, error) { return tryLock(f) }); err != nil {
 				f.Close()
 			}
 		}
@@ -70,7 +70,11 @@ const maxPause = 50 * time.Millisecond
 
 // wait tries until try holds the lock or fails, sleeping a little longer
 // between tries, up to maxPause, and fails once ctx is done.
-func wait(ctx context.Context, path string, try func() (bool, error)) error {
+// ErrHeld says that a lock was held by another holder until the context
+// to take it was done. The caller names the lock, as it shows names.
+var ErrHeld = errors.New("held by another process")
+
+func wait(ctx context.Context, try func() (bool, error)) error {
 	pause := time.Millisecond
 	for {
 		held, err := try()
@@ -81,7 +85,7 @@ func wait(ctx context.Context, path string, try func() (bool, error)) error {
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return fmt.Errorf("%s is held by another process: %w", path, ctx.Err())
+			return fmt.Errorf("%w: %w", ErrHeld, ctx.Err())
 		case <-t.C:
 		}
 		pause = min(2*pause, maxPause)
