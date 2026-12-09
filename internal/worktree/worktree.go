@@ -1101,11 +1101,14 @@ const attempts = 3
 var errChanging = errors.New("it changed each time it was read")
 
 // identify returns what rel holds, as it is kept, and the hash of what it
-// holds, or "" where it was not read: with hashed, it is read whatever its
-// change time, and a file that cannot be read then fails, since its hash
-// is what it is compared by and its metadata cannot stand for it. Only a
-// file whose change time had not settled keeps its hash: one taken for a
-// comparison alone is not kept, so a settled file is not read again.
+// holds, or "" where it was not read. A file is read when its metadata do
+// not tell what it holds: with hashed, since its hash is what it is
+// compared by, and while its change time has not settled, since a write
+// within the file system's step leaves them as they were. Such a file that
+// cannot be read fails, as one that cannot be examined does: its metadata
+// cannot stand for what was not read. Only a file whose change time had
+// not settled keeps its hash: one taken for a comparison alone is not
+// kept, so a settled file is not read again.
 //
 // What was read counts only when the path holds afterwards the file it
 // held when examined, with the same metadata: otherwise the path is
@@ -1133,15 +1136,15 @@ func (s *Snapshot) examine(rel string, hashed bool, attempt int) (File, string, 
 		return File{Sum: "absent"}, "absent", true, nil
 	case err != nil:
 		return File{}, "", true, err
-	case fi.IsDir():
-		return File{Sum: "absent"}, "absent", true, nil
 	}
-	meta, changed, err := metadata(path, fi)
+	fi, meta, changed, err := describe(path, fi)
 	switch {
 	case absent(err):
 		return File{}, "", false, nil
 	case err != nil:
 		return File{}, "", true, err
+	case fi.IsDir():
+		return File{Sum: "absent"}, "absent", true, nil
 	}
 	unsettled := meta == "" || !changed.Before(s.start.Add(-settled))
 	if !hashed && !unsettled {
@@ -1161,10 +1164,6 @@ func (s *Snapshot) examine(rel string, hashed bool, attempt int) (File, string, 
 			f.Sum = sum
 		}
 		return f, sum, true, nil
-	// A file that cannot be read is told by its metadata alone, as it
-	// would be once they settle, unless its hash was asked for.
-	case errors.Is(err, fs.ErrPermission) && meta != "" && !hashed:
-		return File{Meta: meta}, "", true, nil
 	// What was opened was not the file examined, though the path held it
 	// again by the time it was looked at.
 	case absent(err), errors.Is(err, fsread.ErrKind), errors.Is(err, fsread.ErrReplaced):
@@ -1175,16 +1174,19 @@ func (s *Snapshot) examine(rel string, hashed bool, attempt int) (File, string, 
 }
 
 // still reports whether the path at rel holds the file fi described when
-// it was examined, with the metadata meta it had then. A file open while
-// it was read is the file the path holds when they are one (os.SameFile),
-// so this tells what the open file would.
+// it was examined (describe), with the metadata meta it had then. A file
+// open while it was read is the file the path holds when they are one
+// (os.SameFile), so this tells what the open file would. Where metadata
+// are read they hold the identity, mode, size and times, compared again
+// here for a system that reads none.
 func (s *Snapshot) still(rel string, fi fs.FileInfo, meta string) bool {
 	now, err := s.stat(rel)
-	if err != nil || !os.SameFile(fi, now) || now.Mode() != fi.Mode() || now.Size() != fi.Size() || !now.ModTime().Equal(fi.ModTime()) {
+	if err != nil {
 		return false
 	}
-	m, _, err := metadata(filepath.Join(s.Top, filepath.FromSlash(rel)), now)
-	return err == nil && m == meta
+	now, m, _, err := describe(filepath.Join(s.Top, filepath.FromSlash(rel)), now)
+	return err == nil && os.SameFile(fi, now) && now.Mode() == fi.Mode() && now.Size() == fi.Size() &&
+		now.ModTime().Equal(fi.ModTime()) && m == meta
 }
 
 // hash returns the hash of what the file at path, of which fi tells, holds:

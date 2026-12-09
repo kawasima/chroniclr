@@ -100,3 +100,25 @@ func TestAFileReplacedByALinkToItIsTheLink(t *testing.T) {
 		t.Fatalf("identified %v %s, the link is %v %s", f, sum, want, wsum)
 	}
 }
+
+// What describe tells is of the file it examined: once another file is
+// renamed over its path, the path holds another file, though Windows would
+// read a FileInfo's identity from the path only when asked.
+func TestADescriptionKeepsTheIdentityOfTheFileExamined(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path, other := filepath.Join(dir, "f"), filepath.Join(dir, "o")
+	put(t, path, "f")
+	put(t, other, "o")
+	then, _, _, err := describe(path, mustStat(t, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	now, _, _, err := describe(path, mustStat(t, path))
+	if err != nil || os.SameFile(then, now) {
+		t.Fatalf("the file renamed over it is the one examined: %v", err)
+	}
+}

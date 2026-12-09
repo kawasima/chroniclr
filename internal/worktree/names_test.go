@@ -391,13 +391,14 @@ func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
 	}
 }
 
-// A file Git cannot read in the directory watched is no gap, whatever
-// else in the tree Git could not read and in whichever form the index
-// names it: Git takes it for one that differs and says nothing, and its
-// metadata tells whether it changed, as for a file the status asked about
-// the directory leaves out, where the index names it in another form than
-// the directory stores, as on macOS, where git add may write an index name
-// in NFC for a name stored in NFD.
+// A file Git cannot read in the directory watched is no gap of Git's,
+// whatever else in the tree Git could not read and in whichever form the
+// index names it: Git takes it for one that differs and says nothing, as
+// for a file the status asked about the directory leaves out, where the
+// index names it in another form than the directory stores, as on macOS,
+// where git add may write an index name in NFC for a name stored in NFD.
+// Its mode changed just now, so its metadata do not tell what it holds and
+// it is not known itself, which is a change.
 func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -427,8 +428,14 @@ func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 				t.Cleanup(func() { os.Chmod(locked, 0o644) })
 				put(t, filepath.Join(dir, "a"), "changed\n")
 				changed, _, err := Since(t.Context(), dir, before)
-				if err != nil || !slices.Equal(changed, []string{"a", "locked"}) {
-					t.Errorf("got %q, %v, want a and locked, whose mode changed, and no gap", changed, err)
+				var inc *Incomplete
+				if !errors.As(err, &inc) || len(inc.Unknown) != 1 || !slices.Equal(changed, []string{"a", "locked"}) {
+					t.Fatalf("got %q, %v, want a and locked, and only locked unknown", changed, err)
+				}
+				for rel := range inc.Unknown {
+					if !strings.HasSuffix(rel, "/locked") {
+						t.Errorf("unknown: %v", inc.Unknown)
+					}
 				}
 			})
 		}

@@ -53,3 +53,29 @@ func TestEachReadReadsOnlyWhatItReadsThere(t *testing.T) {
 		}
 	}
 }
+
+// A file examined and then replaced by a link to it, under another name,
+// is not opened as the file examined: the path holds a link now.
+func TestAFileReplacedByALinkToItIsNotTheFileExamined(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file, moved := filepath.Join(dir, "f"), filepath.Join(dir, "m")
+	os.WriteFile(file, []byte("f"), 0o644)
+	examined, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.SameFile(examined, examined) // the identity is read now, on Windows too
+	if err := os.Rename(file, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, file); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+	if f, err := Open(file, examined); !errors.Is(err, ErrReplaced) {
+		if err == nil {
+			f.Close()
+		}
+		t.Fatalf("a link to the file examined: %v", err)
+	}
+}

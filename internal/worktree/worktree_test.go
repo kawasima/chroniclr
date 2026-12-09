@@ -231,7 +231,7 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 func changedAt(t *testing.T, s *Snapshot, rel string) time.Time {
 	t.Helper()
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
-	m, changed, err := metadata(path, mustStat(t, path))
+	_, m, changed, err := describe(path, mustStat(t, path))
 	if err != nil || m == "" {
 		t.Skipf("no change time on this file system: %v", err)
 	}
@@ -258,7 +258,7 @@ func identified(t *testing.T, s *Snapshot, rel string, settledThen bool) File {
 // step of its last write may keep its metadata: a file whose change time
 // had not settled when a snapshot began is compared by what it holds,
 // whether it has settled at the next snapshot or not; one gone by then is
-// gone, and one that cannot be read is told by its metadata alone.
+// gone, and one that cannot be read then is not known.
 func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -286,13 +286,6 @@ func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T)
 			top := repo(t)
 			path := filepath.Join(top, "n")
 			put(t, path, "n1\n")
-			if c.unreadable {
-				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-					t.Skip("permissions do not keep a file from being read here")
-				}
-				os.Chmod(path, 0)
-				t.Cleanup(func() { os.Chmod(path, 0o644) })
-			}
 			then, err := Take(t.Context(), top, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -302,6 +295,13 @@ func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T)
 				f = c.then(f)
 			}
 			then.Dirty = map[string]File{"n": f}
+			if c.unreadable {
+				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+					t.Skip("permissions do not keep a file from being read here")
+				}
+				os.Chmod(path, 0)
+				t.Cleanup(func() { os.Chmod(path, 0o644) })
+			}
 			now, err := take(t.Context(), top, "", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -354,9 +354,10 @@ func TestAFileWhoseTimeSettledIsNotRead(t *testing.T) {
 	}
 }
 
-// Where the file system keeps a change time, a file that cannot be read is
-// recorded by its metadata, though they have not settled.
-func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
+// A file's metadata tell what it holds only once its change time has
+// settled and no hash of it is asked for: a file that cannot be read is
+// known then, by its metadata, and not known otherwise.
+func TestAFileThatCannotBeReadIsKnownOnlyByMetadataThatTellWhatItHolds(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("permissions do not keep a file from being read here")
@@ -366,16 +367,47 @@ func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	put(t, path, "x")
 	os.Chmod(path, 0)
 	defer os.Chmod(path, 0o644)
-	if m, _, _ := metadata(path, mustStat(t, path)); m == "" {
-		t.Skip("no change time on this file system")
+	s := &Snapshot{Top: top}
+	changed := changedAt(t, s, "unreadable")
+	for _, c := range []struct{ settled, hashed, known bool }{
+		{false, false, false},
+		{true, false, true},
+		{true, true, false},
+	} {
+		s.start = changed
+		if c.settled {
+			s.start = changed.Add(settled + time.Second)
+		}
+		f, _, err := s.identify("unreadable", c.hashed)
+		if (err == nil) != c.known || c.known && (f.Meta == "" || f.Sum != "") {
+			t.Fatalf("%+v: %+v %v", c, f, err)
+		}
 	}
-	s, err := Take(t.Context(), top, nil)
+}
+
+// A file written just before an observation that could not read it is not
+// known there, and is reported as changed once it can be read.
+func TestAFileNotKnownForWantOfReadingIsChangedOnceRead(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read here")
+	}
+	top := repo(t)
+	path := filepath.Join(top, "unreadable")
+	put(t, path, "x")
+	os.Chmod(path, 0)
+	then, err := Take(t.Context(), top, nil)
+	var inc *Incomplete
+	if !errors.As(err, &inc) || inc.Unknown["unreadable"] == "" {
+		t.Fatalf("a file not read was known: %v", err)
+	}
+	os.Chmod(path, 0o644)
+	now, err := take(t.Context(), top, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := s.Dirty["unreadable"]
-	if f.Meta == "" || f.Sum != "" {
-		t.Fatalf("file was read: %+v", f)
+	if changed, err := compared(now, then); err != nil || !changed["unreadable"] {
+		t.Fatalf("%v %v", changed, err)
 	}
 }
 

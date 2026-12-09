@@ -3,6 +3,7 @@ package filelock
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -224,5 +225,28 @@ func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
 			again()
 		}
 		t.Fatalf("took a lock this process holds: %v", err)
+	}
+}
+
+// A lock is not taken once the time to take it is over, though nobody
+// holds it, and no lock file is made for it.
+func TestALockIsNeverTakenOnceItsContextIsDone(t *testing.T) {
+	t.Parallel()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"canceled": canceled, "expired": expired} {
+		path := filepath.Join(t.TempDir(), "lock")
+		release, err := Lock(ctx, path)
+		if err == nil {
+			release()
+		}
+		if !errors.Is(err, ctx.Err()) || errors.Is(err, ErrHeld) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: a lock file was made: %v", name, err)
+		}
 	}
 }

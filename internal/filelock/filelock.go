@@ -22,9 +22,10 @@ var inProcess sync.Map // absolute path -> *sync.Mutex
 
 // Lock waits until it holds an exclusive lock on path, creating the file
 // if needed, and returns the function that releases it, or fails once ctx
-// is done. The lock excludes other processes and other goroutines of this
-// process. A process that holds the lock and stops answering keeps it; a
-// waiter is bounded by ctx alone.
+// is done, which it checks before each try: a lock is never taken after
+// the time to take it. The lock excludes other processes and other
+// goroutines of this process. A process that holds the lock and stops
+// answering keeps it; a waiter is bounded by ctx alone.
 //
 // A lock file may be removed by its holder (see session.Prune). A waiter
 // that then acquires the lock on the removed file would hold a lock nobody
@@ -68,15 +69,26 @@ func Lock(ctx context.Context, path string) (release func(), err error) {
 // maxPause is the longest a waiter sleeps between two tries.
 const maxPause = 50 * time.Millisecond
 
-// wait tries until try holds the lock or fails, sleeping a little longer
-// between tries, up to maxPause, and fails once ctx is done.
 // ErrHeld says that a lock was held by another holder until the context
 // to take it was done. The caller names the lock, as it shows names.
 var ErrHeld = errors.New("held by another process")
 
+// errLate says that the context to take a lock was done before it was
+// tried: whether another holder had it is not known.
+var errLate = errors.New("not tried: the time to take it was over")
+
+// wait tries until try holds the lock or fails, sleeping a little longer
+// between tries, up to maxPause. It never tries once ctx is done, so a
+// lock free after the time to take it is not taken either.
 func wait(ctx context.Context, try func() (bool, error)) error {
 	pause := time.Millisecond
-	for {
+	for tried := false; ; tried = true {
+		if err := ctx.Err(); err != nil {
+			if tried {
+				return fmt.Errorf("%w: %w", ErrHeld, err)
+			}
+			return fmt.Errorf("%w: %w", errLate, err)
+		}
 		held, err := try()
 		if err != nil || held {
 			return err
@@ -85,7 +97,6 @@ func wait(ctx context.Context, try func() (bool, error)) error {
 		select {
 		case <-ctx.Done():
 			t.Stop()
-			return fmt.Errorf("%w: %w", ErrHeld, ctx.Err())
 		case <-t.C:
 		}
 		pause = min(2*pause, maxPause)

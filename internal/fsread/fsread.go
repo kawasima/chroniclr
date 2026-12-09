@@ -29,9 +29,11 @@ var ErrKind = errors.New("not the kind of file read there")
 var ErrReplaced = errors.New("not the file examined there")
 
 // Open opens the regular file at path and, where examined is not nil, only
-// when it is the file examined describes, as an earlier Lstat of path gave
-// it, and the path names it itself: a link there now, even one to that
-// file, is not the file examined, and on Unix fails to open.
+// when it is the file examined describes and the path names it itself: a
+// link there now, even one to that file, is not the file examined, and
+// fails to open. examined must hold the identity of the file when it was
+// examined: on Windows a FileInfo from Lstat reads it from the path only
+// when os.SameFile first asks, so one from a handle stands there.
 func Open(path string, examined fs.FileInfo) (*os.File, error) {
 	f, err := open(path, examined != nil)
 	if err != nil {
