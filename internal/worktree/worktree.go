@@ -66,6 +66,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/gitcmd"
@@ -122,6 +123,8 @@ type Snapshot struct {
 	// (under). They are not kept.
 	prefix string
 	in     func(string) (string, bool)
+	// start is when the snapshot began to be taken (file). It is not kept.
+	start time.Time
 }
 
 // Incomplete is the error of an observation that could not read part of
@@ -239,15 +242,37 @@ func (s *Snapshot) unsure(before *Snapshot, changed map[string]bool) {
 	}
 }
 
-// File identifies what a file held when a snapshot was taken. Two Files
-// are the same content exactly when they are equal.
+// File identifies what a file held when a snapshot was taken (holds).
 type File struct {
 	// Meta is the file's metadata with its change time, where the file
 	// system keeps one.
 	Meta string `json:"meta,omitempty"`
-	// Sum, where there is no change time, is a hash of a regular file's
-	// bytes or of a symbolic link's target. A missing file is "absent".
+	// Sum is a hash of a regular file's bytes or of a symbolic link's
+	// target where there is no change time, or where the change time was
+	// not settled when the snapshot began: a file system keeps times in
+	// steps, so a file written again within the step of its last write
+	// keeps its metadata. A missing file is "absent".
 	Sum string `json:"sum,omitempty"`
+}
+
+// settled is the longest step a supported file system keeps times in,
+// FAT's: a change time older than that when a snapshot began cannot be
+// that of a later write.
+const settled = 2 * time.Second
+
+// holds reports whether g, what a file holds now, is what f, an earlier
+// File of it, held: metadata that differ tell a change, settled metadata
+// that do not tell none, and otherwise the hashes tell, which the caller
+// gives g where f has one.
+func (f File) holds(g File) bool {
+	switch {
+	case f.Meta != g.Meta:
+		return false
+	case f.Meta != "" && (f.Sum == "" || g.Sum == ""):
+		return true
+	default:
+		return f.Sum == g.Sum
+	}
 }
 
 // ErrNotGit is returned for a directory in no Git working tree: no
@@ -448,7 +473,19 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 				continue
 			}
 		}
-		if g != f {
+		// The metadata it held then were not settled, so they do not tell
+		// what it held: what it holds now is hashed and compared.
+		if f.Meta != "" && f.Sum != "" && g.Meta == f.Meta && g.Sum == "" {
+			fi, err := s.stat(rel)
+			if err == nil {
+				g.Sum, err = hash(filepath.Join(s.Top, filepath.FromSlash(rel)), fi)
+			}
+			if err != nil {
+				s.hide(rel, err)
+				continue
+			}
+		}
+		if !f.holds(g) {
 			changed[rel] = true
 		}
 	}
@@ -585,7 +622,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // which it takes to hold what the index does, nor into a submodule's
 // directory, which may hold a repository, files, or nothing.
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, untracked: map[string]bool{}, tags: map[string]string{}}
+	s := &Snapshot{Top: top, start: time.Now(), Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, untracked: map[string]bool{}, tags: map[string]string{}}
 	// Where the directory above top holds the separator of a list of paths,
 	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
 	// which top it found.
@@ -960,40 +997,54 @@ func (s *Snapshot) file(rel string) (File, error) {
 	if fi.IsDir() {
 		return File{Sum: "absent"}, nil
 	}
-	meta, err := metadata(path, fi)
+	meta, changed, err := metadata(path, fi)
 	if absent(err) {
 		return File{Sum: "absent"}, nil
 	}
 	if err != nil {
 		return File{}, err
 	}
-	if meta != "" {
+	if meta != "" && changed.Before(s.start.Add(-settled)) {
 		return File{Meta: meta}, nil
 	}
+	// A file that cannot be read is told by its metadata alone, as it
+	// was before they settled.
+	switch sum, err := hash(path, fi); {
+	case err == nil:
+		return File{Meta: meta, Sum: sum}, nil
+	case meta != "":
+		return File{Meta: meta}, nil
+	default:
+		return File{}, err
+	}
+}
+
+// hash returns the hash of what the file at path, of which fi tells, holds.
+func hash(path string, fi os.FileInfo) (string, error) {
 	h := sha256.New()
 	switch {
 	case fi.Mode()&os.ModeSymlink != 0:
 		target, err := os.Readlink(path)
 		if err != nil {
-			return File{}, err
+			return "", err
 		}
 		io.WriteString(h, "link\x00"+target)
 	case fi.Mode().IsRegular():
 		f, err := os.Open(path)
 		if err != nil {
-			return File{}, err
+			return "", err
 		}
 		defer f.Close()
 		io.WriteString(h, "file\x00")
 		if _, err := io.Copy(h, f); err != nil {
-			return File{}, err
+			return "", err
 		}
 	default:
 		io.WriteString(h, "other\x00"+fi.Mode().String())
 	}
 	// The mode is part of the content: chmod +x is a change.
 	io.WriteString(h, "\x00"+fi.Mode().String())
-	return File{Sum: hex.EncodeToString(h.Sum(nil))}, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (s *Snapshot) isDirty(rel string) bool {

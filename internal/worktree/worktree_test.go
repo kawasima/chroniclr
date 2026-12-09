@@ -226,8 +226,83 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	}
 }
 
-// Where the file system keeps a change time, files are not read: a large
-// untracked file costs nothing to record.
+// A file system keeps times in steps, so a file written again within the
+// step of its last write may keep its metadata: a file whose change time
+// had not settled when a snapshot began is compared by what it holds,
+// whether it has settled at the next snapshot or not.
+func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "n"), "n1\n")
+	then, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := then.Dirty["n"]
+	if f.Meta == "" || f.Sum == "" {
+		t.Skipf("no change time on this file system: %+v", f)
+	}
+	other := File{Meta: f.Meta, Sum: strings.Repeat("0", len(f.Sum))}
+	for _, c := range []struct {
+		name        string
+		then        File
+		settledNow  bool
+		wantChanged bool
+	}{
+		{"same, not settled now", f, false, false},
+		{"same, settled now", f, true, false},
+		{"other, not settled now", other, false, true},
+		{"other, settled now", other, true, true},
+		{"settled then", File{Meta: f.Meta}, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			before := *then
+			before.Dirty = map[string]File{"n": c.then}
+			now, err := take(top, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.settledNow {
+				now.Dirty["n"] = File{Meta: now.Dirty["n"].Meta}
+			}
+			changed, err := now.since(&before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed["n"] != c.wantChanged {
+				t.Fatalf("changed %v", changed)
+			}
+		})
+	}
+}
+
+// A file whose change time settled before the snapshot began is not read:
+// a large untracked file costs nothing to record.
+func TestAFileWhoseTimeSettledIsNotRead(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "n"), "n\n")
+	s, err := Take(top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Dirty["n"].Meta == "" {
+		t.Skip("no change time on this file system")
+	}
+	for _, c := range []struct {
+		start time.Time
+		read  bool
+	}{{time.Now().Add(time.Hour), false}, {time.Now(), true}} {
+		s.start = c.start
+		f, err := s.file("n")
+		if err != nil || (f.Sum != "") != c.read {
+			t.Fatalf("began %v: %+v %v", c.start, f, err)
+		}
+	}
+}
+
+// Where the file system keeps a change time, a file that cannot be read is
+// recorded by its metadata, though they have not settled.
 func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
@@ -235,7 +310,7 @@ func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	put(t, path, "x")
 	os.Chmod(path, 0)
 	defer os.Chmod(path, 0o644)
-	if m, _ := metadata(path, mustStat(t, path)); m == "" {
+	if m, _, _ := metadata(path, mustStat(t, path)); m == "" {
 		t.Skip("no change time on this file system")
 	}
 	s, err := Take(top, nil)
