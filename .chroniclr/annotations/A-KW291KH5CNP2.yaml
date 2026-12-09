@@ -1,0 +1,14 @@
+id: A-KW291KH5CNP2
+target:
+  decision: D-QF6MHMPRE6A6
+text: Besides core.fsmonitor, which the decision accepts untested, removing core.untrackedCache=false or index.sparse=false from ownIndex fails no test of internal/worktree, internal/session or internal/claudecode, nor does removing core.fsmonitor=false from the overrides of status(); removing core.ignoreStat=false or core.splitIndex=false fails TestSinceReportsWhatFilesHoldNotWhatGitSays. So the expected consequence that the throwaway index reports the same whatever the settings of how an index is kept is tested for two of the five settings.
+provenance:
+  source: mutation runs of go test ./internal/worktree ./internal/session ./internal/claudecode at git:6701e3d
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+recorded:
+  at: '2026-12-08T09:01:34Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 6701e3d59c995a1ff159ae1b15731ee9c802ac17

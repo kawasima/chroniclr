@@ -8,6 +8,8 @@ import (
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/decision"
+
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // The rules, given the changed paths, the scopes of the rule and the
@@ -94,4 +96,12 @@ func TestTheEarlierRuleIsReadAsCommitted(t *testing.T) {
 	if d, err := ruleAt("HEAD"); err != nil || d == nil {
 		t.Fatalf("ruleAt: %v, %v", d, err)
 	}
+}
+
+// TestMain runs Git with settings of the tests' own, not the person's.
+func TestMain(m *testing.M) {
+	done := testenv.Git()
+	code := m.Run()
+	done()
+	os.Exit(code)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/kawasima/chroniclr"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/session"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // plugin makes a plugin directory whose manifest is manifest ("": none)
@@ -115,7 +116,7 @@ func TestAFailedHookNeverBlocks(t *testing.T) {
 // failing fires a hook that is to fail, and returns what it printed.
 func failing(t *testing.T, root string, fields map[string]any) hookOut {
 	t.Helper()
-	in := map[string]any{"session_id": sessionID(t), "cwd": root}
+	in := map[string]any{"session_id": testenv.SessionID(t, ""), "cwd": root}
 	for k, v := range fields {
 		in[k] = v
 	}
@@ -180,7 +181,7 @@ func TestALostStateIsToldAndTheHookStillDecides(t *testing.T) {
 			root := repo(t)
 			mustCreate(t, root, "D-0000000000R1", newDecision("D-0000000000R1", decision.ForceRequired, "src/ast/**"))
 			dir, _ := session.Dir()
-			os.WriteFile(filepath.Join(dir, sessionID(t)+".json"), []byte(state), 0o644)
+			os.WriteFile(filepath.Join(dir, testenv.SessionID(t, "")+".json"), []byte(state), 0o644)
 			o := edit(t, root, "src/ast/Node.java")
 			if !denied(o) || !strings.Contains(o.HookSpecificOutput.PermissionDecisionReason, "started over") {
 				t.Fatalf("got %+v", o)

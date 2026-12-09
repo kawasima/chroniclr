@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // repo is a throwaway Git repository in which commits are built from
@@ -327,4 +329,12 @@ func TestPublishedRecordsCheckFindsEveryRecord(t *testing.T) {
 			t.Errorf("%s: exit %d, want 1 naming it:\n%s", path, code, out)
 		}
 	}
+}
+
+// TestMain runs Git with settings of the tests' own, not the person's.
+func TestMain(m *testing.M) {
+	done := testenv.Git()
+	code := m.Run()
+	done()
+	os.Exit(code)
 }

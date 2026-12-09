@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
@@ -17,6 +16,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/query"
 	"github.com/kawasima/chroniclr/internal/render"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 const (
@@ -86,32 +86,12 @@ type hookOut struct {
 	} `json:"hookSpecificOutput"`
 }
 
-var (
-	unsafeInID = regexp.MustCompile(`[^A-Za-z0-9_-]`)
-	sessions   sync.Map // *testing.T to its session ID
-	sessionSeq atomic.Int64
-)
-
-// sessionID is the session of test t, its own even when the test runs
-// again in the same process.
-func sessionID(t *testing.T) string {
-	if id, ok := sessions.Load(t); ok {
-		return id.(string)
-	}
-	id := fmt.Sprintf("%d-%s", sessionSeq.Add(1), unsafeInID.ReplaceAllString(t.Name(), "_"))
-	if len(id) > 128 {
-		id = id[:128]
-	}
-	sessions.Store(t, id)
-	return id
-}
-
 // expected holds, per test, which failures of a hook it expects.
 var expected sync.Map // *testing.T → func(error) bool
 
 func fire(t *testing.T, root string, fields map[string]any) (hookOut, string) {
 	t.Helper()
-	in := map[string]any{"session_id": sessionID(t), "cwd": root}
+	in := map[string]any{"session_id": testenv.SessionID(t, ""), "cwd": root}
 	for k, v := range fields {
 		in[k] = v
 	}

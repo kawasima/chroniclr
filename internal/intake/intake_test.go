@@ -5,19 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/corpustest"
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/digest"
+	"github.com/kawasima/chroniclr/internal/gitcmd"
 	"github.com/kawasima/chroniclr/internal/intake"
 	"github.com/kawasima/chroniclr/internal/source"
 	"github.com/kawasima/chroniclr/internal/source/sourcetest"
 	"github.com/kawasima/chroniclr/internal/sourcecache"
+	"github.com/kawasima/chroniclr/internal/testenv"
+	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 const (
@@ -35,6 +41,9 @@ var (
 func items(text string) []source.Item {
 	return []source.Item{{ID: "body", Text: text, ChangedAt: day(0)}}
 }
+
+// msgs is how intake asks for the messages of commits.
+const msgs = "rev-list --no-commit-header --encoding=UTF-8 --format=%B "
 
 // git answers the commands intake runs with fixed output.
 type git map[string]string
@@ -74,12 +83,11 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 		{Regexp: `\b([\w.-]+/[\w.-]+)#([0-9]+)`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"},
 		{Regexp: `demo:(?i:${host})/([\w.-]+/[\w.-]+)#([0-9]+)\b`, Locator: "demo:${host}/$1#$2", Scope: "demo:${host}/$1"}}
 	g := git{
-		"rev-parse --path-format=absolute --git-common-dir":            "/repo/.git",
-		"rev-parse --verify --quiet " + intake.Canonical:               "c1",
-		"log --format=%B c1":                                           "",
-		"merge-base " + intake.Canonical + " HEAD":                     "c1",
-		"log --format=%B c1..HEAD":                                     "",
-		"-c core.quotePath=false diff -U0 --no-color --no-ext-diff c1": "",
+		"rev-parse --path-format=absolute --git-common-dir": "/repo/.git",
+		"rev-parse --verify --quiet " + intake.Canonical:    "c1",
+		msgs + "c1": "",
+		"merge-base " + intake.Canonical + " HEAD": "c1",
+		msgs + "c1..HEAD":                          "",
 	}
 	w := &intake.Work{
 		Corpus:   corpus.Load(root),
@@ -88,6 +96,7 @@ func setup(t *testing.T, now time.Time, xs ...*decision.Examination) *fixture {
 		Policy:   source.Policy{Imports: []source.Grant{{Into: origin, From: []string{home, lib}}}},
 		Store:    sourcecache.At(t.TempDir()),
 		Git:      g.run,
+		Stored:   func(string) ([]worktree.Change, error) { return nil, nil },
 		Now:      now,
 	}
 	a := &source.Access{Corpus: origin, Policy: w.Policy, Adapters: map[string]source.Adapter{"demo": f}, Snapshots: w.Store}
@@ -143,7 +152,7 @@ func TestASourceIsDeferredWhileUnderDiscussion(t *testing.T) {
 		t.Errorf("due at %s", r.Entries[1].DueAt)
 	}
 	// Current work referring to it makes it due at once.
-	x.g["log --format=%B c1..HEAD"] = "Fix #2"
+	x.g[msgs+"c1..HEAD"] = "Fix #2"
 	cur := x.refresh(t)
 	if got := statuses(x.w.Survey(cur)); !slices.Contains(got, "#2 pending") {
 		t.Errorf("current work: %v", got)
@@ -468,7 +477,7 @@ func TestASourceReferredToByItsIDIsFollowed(t *testing.T) {
 func TestAResolutionThatFailedSinceIsNotFollowed(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(20))
-	x.g["log --format=%B c1"] = "see corp/lib#5"
+	x.g[msgs+"c1"] = "see corp/lib#5"
 	x.f.Put("demo:S5", lib, day(1), items("theirs"), "demo:github.com/corp/lib#5")
 	x.f.Unlisted["demo:S5"] = true
 	x.refresh(t)
@@ -532,7 +541,7 @@ func TestAnEarlierSurveyDoesNotEndANeedFoundSince(t *testing.T) {
 func TestAReferenceOutsideTheGrantsIsNotAskedAboutNorFollowed(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(1))
-	x.g["log --format=%B c1"] = "after corp/secret#4"
+	x.g[msgs+"c1"] = "after corp/secret#4"
 	x.grant(home, lib, foreign)
 	// What corp/secret#4 names was moved to the origin, outside any listing.
 	x.f.Put("demo:S4", home, day(0), items("moved"), "demo:github.com/corp/secret#4")
@@ -564,12 +573,12 @@ func TestASourceOfAKindGrantedNothingIsNotAuthorized(t *testing.T) {
 func TestARewrittenBranchDropsWhatOnlyItsOldCommitsNamed(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(1))
-	x.g["log --format=%B c1"] = "Fixes #3"
+	x.g[msgs+"c1"] = "Fixes #3"
 	if got := statuses(x.w.Survey(x.refresh(t))); !slices.Equal(got, []string{"demo:github.com/me/app#3 unresolved"}) {
 		t.Fatalf("%v", got)
 	}
 	x.g["rev-parse --verify --quiet "+intake.Canonical] = "c2"
-	x.g["log --format=%B c2"] = "Rewritten"
+	x.g[msgs+"c2"] = "Rewritten"
 	if got := statuses(x.w.Survey(x.refresh(t))); len(got) != 0 {
 		t.Fatalf("%v", got)
 	}
@@ -697,38 +706,186 @@ func TestASurveySaysWhatItCouldNotSee(t *testing.T) {
 	}
 }
 
-func TestCurrentWorkIsSearchedForWholeReferences(t *testing.T) {
+// A reference counts in current work when its commits' messages hold it,
+// with every pattern, or when more of the files Git would store hold it
+// than at the commit the branch parted from, with the patterns that find
+// one written whole.
+func TestCurrentWorkIsWhatMoreFilesHold(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
-	dir := t.TempDir()
-	// Files git diff knows hold text already on the canonical branch: only
-	// the lines it adds count. Every other dirty file is untracked and
-	// counts whole.
-	tracked := []string{"a.css", "moved.md", "my doc.md", "odd\tname.md"}
-	for i, f := range tracked {
-		os.WriteFile(filepath.Join(dir, f), []byte(fmt.Sprintf("old text names corp/lib#9%d\n", i)), 0o644)
+	text := func(id, data string) worktree.Text { return worktree.Text{ID: id, Data: []byte(data)} }
+	x.g[msgs+"c1..HEAD"] = "Fix the colours, see #7"
+	changes := []worktree.Change{
+		{Path: "a.css", Before: text("1", "color: #333;\n"), After: text("2", "color: #333;\n/* corp/lib#8 */\n")},
+		{Path: "notes.md", After: text("3", "Follows corp/lib#9, colour #444\n")},
+		// Moved, and edited around it: held by no more files.
+		{Path: "old.md", Before: text("4", "see corp/lib#1\n")},
+		{Path: "moved.md", After: text("5", "See corp/lib#1 for details\n")},
+		// Held by one more file, though another holds it already.
+		{Path: "copy.md", After: text("6", "see corp/lib#8\n")},
+		{Path: "kept.md", Before: text("10", "corp/lib#4\n"), After: text("11", "corp/lib#4, kept\n")},
+		{Path: "twice.md", After: text("12", "corp/lib#4 again\n")},
+		{Path: "b.bin", After: text("7", "corp/lib#2\x00")},
+		{Path: "large", Before: text("8", "corp/lib#3"), After: worktree.Text{ID: "9"}},
 	}
-	os.WriteFile(filepath.Join(dir, "new.md"), []byte("Follows corp/lib#9, colour #444\n"), 0o644)
-	x.g["log --format=%B c1..HEAD"] = "Fix the colours, see #7"
-	x.g["-c core.quotePath=false diff -U0 --no-color --no-ext-diff c1"] = "diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1,2 @@\n+  color: #333;\n+/* see corp/lib#8 */\n" +
-		"diff --git a/old.md b/moved.md\nsimilarity index 100%\nrename from old.md\nrename to moved.md\n" +
-		"diff --git a/my doc.md b/my doc.md\nold mode 100644\nnew mode 100755\n" +
-		"diff --git \"a/odd\\tname.md\" \"b/odd\\tname.md\"\nBinary files differ\n"
-	x.w.Dirty = func() (string, []string, []string, error) { return dir, append(tracked, "new.md"), nil, nil }
-	refs, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}})
+	x.w.Stored = func(base string) ([]worktree.Change, error) {
+		if base != "c1" {
+			t.Fatalf("compared with %s", base)
+		}
+		return changes, nil
+	}
+	d := map[string]source.Description{"demo": {Patterns: x.f.Patterns}}
+	locators := func(refs []source.Reference) []string {
+		var out []string
+		for _, r := range refs {
+			out = append(out, r.Locator)
+		}
+		return out
+	}
+	refs, err := x.w.CurrentWork(d)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, r := range refs {
-		got = append(got, r.Locator)
-	}
-	if want := []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8", "demo:github.com/corp/lib#9"}; !slices.Equal(got, want) {
+	if got, want := locators(refs), []string{"demo:github.com/me/app#7", "demo:github.com/corp/lib#8", "demo:github.com/corp/lib#9", "demo:github.com/corp/lib#4"}; !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	x.w.Dirty = func() (string, []string, []string, error) { return dir, nil, []string{"vendor/"}, nil }
-	if _, err := x.w.CurrentWork(map[string]source.Description{"demo": {Patterns: x.f.Patterns}}); err == nil {
-		t.Error("a working tree read in part made the answer complete")
+	// A file not read may hold a reference found elsewhere: what was found
+	// comes with the error.
+	x.w.Stored = func(string) ([]worktree.Change, error) {
+		return changes[:2], &worktree.Incomplete{Unknown: map[string]string{"vendor/": "denied"}}
+	}
+	refs, err = x.w.CurrentWork(d)
+	if err == nil || len(refs) != 3 {
+		t.Errorf("a working tree read in part: %v %v", locators(refs), err)
+	}
+}
+
+// Review of PR #26: current work is what the files hold, as Git would
+// store them, wherever in the repository they are: a corpus below the top
+// finds what is added outside it, and how the index holds the files,
+// staged or not, tracked or not, assumed unchanged or not, changes
+// nothing found while the files Git counts and what they hold stay.
+func TestCurrentWorkIsWhatTheFilesHold(t *testing.T) {
+	t.Parallel()
+	edit := func(name, text string) func(*testing.T, string) {
+		return func(t *testing.T, top string) { write(t, top, name, text) }
+	}
+	for _, c := range []struct {
+		name string
+		do   func(*testing.T, string)
+		want []string
+	}{
+		{"nothing done", func(*testing.T, string) {}, nil},
+		{"a reference added to a tracked file", edit("code.css", "color: #333;\n/* corp/lib#6 */\n"), []string{"lib#6"}},
+		{"a reference in a new file outside the corpus", edit("src/new.go", "// corp/lib#7\n"), []string{"lib#7"}},
+		{"a reference already there written in another file", edit("b.md", "see corp/lib#5\n"), []string{"lib#5"}},
+		{"a line edited around a reference", edit("a.md", "See corp/lib#5 for details.\n"), nil},
+		{"a file moved", func(t *testing.T, top string) {
+			os.Rename(filepath.Join(top, "a.md"), filepath.Join(top, "moved.md"))
+		}, nil},
+		{"a file renamed in case only", func(t *testing.T, top string) {
+			os.Rename(filepath.Join(top, "a.md"), filepath.Join(top, "A.md"))
+		}, nil},
+		{"a reference committed", func(t *testing.T, top string) {
+			write(t, top, "code.css", "/* corp/lib#6 */\n")
+			gitIn(t, top, "commit", "-qam", "Fixes #8")
+		}, []string{"app#8", "lib#6"}},
+		{"a file over the limit made small with a reference", edit("big.txt", "corp/lib#9\n"), []string{"lib#9"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			top := t.TempDir()
+			if err := os.CopyFS(top, os.DirFS(fixtureRepo(t))); err != nil {
+				t.Fatal(err)
+			}
+			c.do(t, top)
+			corpusDir := filepath.Join(top, "corpus")
+			os.Mkdir(corpusDir, 0o755)
+			x := setup(t, day(10))
+			x.w.Git = func(args ...string) (string, error) {
+				out, err := gitcmd.Command(corpusDir, args...).Output()
+				return strings.TrimSuffix(string(out), "\n"), err
+			}
+			x.w.Stored = func(base string) ([]worktree.Change, error) { return worktree.Stored(corpusDir, base, 1<<20) }
+			d := map[string]source.Description{"demo": {Patterns: x.f.Patterns}}
+			found := func() []string {
+				t.Helper()
+				refs, err := x.w.CurrentWork(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []string
+				for _, r := range refs {
+					out = append(out, strings.TrimPrefix(strings.TrimPrefix(r.Locator, "demo:github.com/me/"), "demo:github.com/corp/"))
+				}
+				return out
+			}
+			if got := found(); !slices.Equal(got, c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+			// The index made otherwise, the files as they are: every file
+			// staged, one the canonical branch holds a reference in taken
+			// out of the index, and the rest assumed unchanged.
+			gitIn(t, top, "add", "-A")
+			if _, err := os.Stat(filepath.Join(top, "a.md")); err == nil {
+				gitIn(t, top, "rm", "-q", "--cached", "a.md")
+			}
+			out, _ := exec.Command("git", "-C", top, "ls-files", "-z").Output()
+			if names := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"); len(names) > 0 && names[0] != "" {
+				gitIn(t, top, append([]string{"update-index", "--assume-unchanged", "--"}, names...)...)
+			}
+			if got := found(); !slices.Equal(got, c.want) {
+				t.Fatalf("with the index made otherwise: got %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// fixtureRepo returns a repository, made once, whose canonical branch is
+// HEAD, holding a.md, code.css and big.txt, larger than intake searches.
+func fixtureRepo(t *testing.T) string {
+	t.Helper()
+	baseRepo.once.Do(func() {
+		dir, err := os.MkdirTemp("", "intake-fixture-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, dir, "a.md", "see corp/lib#5\n")
+		write(t, dir, "code.css", "color: #333;\n")
+		write(t, dir, "big.txt", strings.Repeat("corp/lib#4 ", 1<<17))
+		gitIn(t, dir, "init", "-q", "--template=")
+		gitIn(t, dir, "add", ".")
+		gitIn(t, dir, "commit", "-qm", "init")
+		gitIn(t, dir, "update-ref", intake.Canonical, "HEAD")
+		baseRepo.dir = dir
+	})
+	if baseRepo.dir == "" {
+		t.Fatal("the fixture repository could not be made")
+	}
+	return baseRepo.dir
+}
+
+var baseRepo struct {
+	once sync.Once
+	dir  string
+}
+
+// write puts text in the file name under dir.
+func write(t *testing.T, dir, name, text string) {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(name))
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// gitIn runs Git in dir as a person would.
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }
 
@@ -736,7 +893,7 @@ func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	t.Parallel()
 	x := setup(t, day(10))
 	d := map[string]source.Description{"demo": {Patterns: x.f.Patterns[:1]}}
-	x.g["log --format=%B c1"] = "#1 and corp/lib#5"
+	x.g[msgs+"c1"] = "#1 and corp/lib#5"
 	if err := x.w.Scan(0, d); err != nil {
 		t.Fatal(err)
 	}
@@ -746,7 +903,7 @@ func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	if err := x.w.Scan(2, d); !errors.Is(err, intake.ErrTooMuchHistory) {
 		t.Fatalf("err %v", err)
 	}
-	x.g["log --format=%B c1..c3"] = "#2"
+	x.g[msgs+"c1..c3"] = "#2"
 	if err := x.w.Scan(10, d); err != nil {
 		t.Fatal(err)
 	}
@@ -757,7 +914,7 @@ func TestScanSearchesOnlyWhatItHasNotWithThesePatterns(t *testing.T) {
 	// Another pattern, as an adapter added or updated: the whole branch is
 	// searched again, so corp/lib#5, in a commit already searched, is found.
 	d["demo"] = source.Description{Patterns: x.f.Patterns}
-	x.g["log --format=%B c3"] = "#1 and corp/lib#5\n#2"
+	x.g[msgs+"c3"] = "#1 and corp/lib#5\n#2"
 	x.g["rev-list --count c3"] = "3"
 	if err := x.w.Scan(10, d); err != nil {
 		t.Fatal(err)
@@ -777,5 +934,89 @@ func TestACorpusWithoutSourcesIsNotTold(t *testing.T) {
 	}
 	if r := x.w.Survey([]source.Reference{{Kind: "demo", Locator: "demo:github.com/me/app#1"}}); len(r.Entries)+len(r.Problems) != 0 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Review of PR #26: a scan whose messages git log read, with what a user's
+// settings of the log added to them, is not taken for one of the messages
+// as Git stores them: the branch is searched again.
+func TestAScanOfMessagesReadAnotherWayIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	d := map[string]source.Description{"demo": {Patterns: x.f.Patterns[:1]}}
+	fields := []string{origin}
+	for _, p := range d["demo"].Patterns {
+		fields = append(fields, "demo", p.Regexp, p.Locator, p.Scope)
+	}
+	before := digest.Fields(fields...)
+	err := x.w.Store.UpdateScan(origin, "/repo/.git", func(sc *sourcecache.Scan) error {
+		sc.Tip, sc.Patterns = "c1", fmt.Sprintf("%x", before[:8])
+		sc.Found["demo:github.com/me/app#9"] = source.Reference{Locator: "demo:github.com/me/app#9"}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.g[msgs+"c1"] = "#1"
+	if err := x.w.Scan(0, d); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := x.w.Store.Scan(origin, "/repo/.git")
+	if _, ok := sc.Found["demo:github.com/me/app#1"]; !ok || len(sc.Found) != 1 {
+		t.Fatalf("%+v", sc.Found)
+	}
+}
+
+// TestMain runs Git with settings of the tests' own, which change how Git
+// shows a diff or a log but not what intake reads.
+func TestMain(m *testing.M) {
+	done := testenv.Git()
+	code := m.Run()
+	done()
+	os.Exit(code)
+}
+
+// Review of PR #26: current work is read from Git as it stores it, from a
+// corpus below the top too, whatever the user's settings of how a diff or
+// a log is shown (testenv): the whole tree's added lines, and messages in
+// UTF-8, which a pattern of other letters than ASCII reads.
+func TestCurrentWorkIsReadAsGitStoresIt(t *testing.T) {
+	t.Parallel()
+	x := setup(t, day(10))
+	top := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	put := func(text string) { os.WriteFile(filepath.Join(top, "a"), []byte(text), 0o644) }
+	git("init", "-q", "--template=")
+	put("a\n")
+	git("add", "a")
+	git("commit", "-qm", "init")
+	git("update-ref", intake.Canonical, "HEAD")
+	put("a\nsee corp/lib#5\n")
+	git("commit", "-qam", "r\u00e9f4")
+	put("a\nsee corp/lib#5\nsee corp/lib#6\n")
+	corpusDir := filepath.Join(top, "corpus")
+	os.Mkdir(corpusDir, 0o755)
+	x.w.Git = func(args ...string) (string, error) {
+		out, err := gitcmd.Command(corpusDir, args...).Output()
+		return strings.TrimSuffix(string(out), "\n"), err
+	}
+	x.w.Stored = func(base string) ([]worktree.Change, error) { return worktree.Stored(corpusDir, base, 1<<20) }
+	d := map[string]source.Description{"demo": {Patterns: append([]source.Pattern{{Regexp: `r\x{e9}f([0-9]+)`, Locator: "demo:${host}/corp/lib#$1", Scope: "demo:${host}/corp/lib"}}, x.f.Patterns[1])}}
+	refs, err := x.w.CurrentWork(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range refs {
+		got = append(got, r.Locator)
+	}
+	if want := []string{"demo:github.com/corp/lib#4", "demo:github.com/corp/lib#5", "demo:github.com/corp/lib#6"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }

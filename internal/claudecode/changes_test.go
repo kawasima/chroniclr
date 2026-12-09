@@ -16,6 +16,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // gitFixture is fixture in a Git repository with src/ast/Node.java and
@@ -50,7 +51,7 @@ var gitTemplate struct {
 }
 
 // TestMain keeps session state in one directory for the package; each test
-// has a session of its own (sessionID), so tests run in parallel.
+// has a session of its own (testenv.SessionID), so tests run in parallel.
 func TestMain(m *testing.M) {
 	state, err := os.MkdirTemp("", "chroniclr-state-")
 	if err != nil {
@@ -59,7 +60,9 @@ func TestMain(m *testing.M) {
 	os.Setenv("CHRONICLR_STATE_DIR", state)
 	os.Setenv("CHRONICLR_CACHE_DIR", filepath.Join(state, "cache"))
 	os.Setenv("CHRONICLR_CONFIG_DIR", filepath.Join(state, "config"))
+	done := testenv.Git()
 	code := m.Run()
+	done()
 	os.RemoveAll(state)
 	if gitTemplate.dir != "" {
 		os.RemoveAll(gitTemplate.dir)
@@ -707,7 +710,7 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "x")
-	session.Update(sessionID(t), false, func(s *session.State) error {
+	session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
 		for i := range HookBudget / 64 { // their lines alone exceed the budget
 			s.Turn.Roots = append(s.Turn.Roots, fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i))
 		}
@@ -721,7 +724,7 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") || !strings.Contains(o.Reason, preferredID) {
 		t.Fatalf("len %d:\n%.400s", len(o.Reason), o.Reason)
 	}
-	session.Update(sessionID(t), false, func(s *session.State) error {
+	session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
 		if changed := s.Work.Changed(s.Root(root)); len(changed) != 0 {
 			t.Errorf("not settled: %v", changed)
 		}
@@ -869,8 +872,8 @@ func TestUnreadableHookInputIsTold(t *testing.T) {
 	root := gitFixture(t)
 	for _, in := range []string{
 		"{not json",
-		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":"src/ast/Node.java"}`, sessionID(t), root),
-		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":["ls"]}`, sessionID(t), root),
+		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":"src/ast/Node.java"}`, testenv.SessionID(t, ""), root),
+		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":["ls"]}`, testenv.SessionID(t, ""), root),
 	} {
 		var out bytes.Buffer
 		Handle(strings.NewReader(in), &out)
@@ -924,7 +927,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 			write(t, root, "src/hot/A.java", "x")
 			stop(t, root)
 			var kept []string
-			session.Update(sessionID(t), false, func(s *session.State) error {
+			session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
 				for _, r := range s.Work.Roots() {
 					kept = append(kept, s.Work.Changed(r)...)
 				}
@@ -939,7 +942,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 		t.Parallel()
 		root := gitFixture(t)
 		start(t, root)
-		session.Update(sessionID(t), false, func(s *session.State) error {
+		session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
 			for _, r := range s.Work.Roots() {
 				s.Work.Trees[r].Gap = "a gap"
 			}
@@ -947,7 +950,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 		})
 		fillNotice(t, root)
 		stop(t, root)
-		session.Update(sessionID(t), false, func(s *session.State) error {
+		session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
 			if s.Work.Unobserved()[s.Root(root)] == "" {
 				t.Error("settled a gap that was not told")
 			}
@@ -961,7 +964,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 // of its notice, so that root's gap is not told.
 func fillNotice(t *testing.T, root string) {
 	t.Helper()
-	session.Update(sessionID(t), false, func(s *session.State) error {
+	session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
 		for i := range HookBudget / 32 {
 			dir := filepath.Join(filepath.Dir(s.Root(root)), fmt.Sprintf("000-a-repository-with-a-rather-long-name-%03d", i))
 			if err := os.Mkdir(dir, 0o755); err != nil {

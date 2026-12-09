@@ -66,7 +66,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
 	"github.com/kawasima/chroniclr/internal/gitcmd"
@@ -94,9 +93,14 @@ type Snapshot struct {
 	// this HEAD.
 	differs map[string]bool
 	// tracked holds the paths the index holds under the directory observed
-	// (holds), and indexed every path it holds, as it spells them. They are
-	// not kept.
-	tracked, indexed map[string]bool
+	// (holds), indexed every path it holds, as it spells them, and
+	// untracked the files the status lists as untracked. They are not kept.
+	tracked, indexed, untracked map[string]bool
+	// tags holds, for each path the index holds under the directory
+	// observed other than as cached, the tag ls-files -v gives it: M for a
+	// path in conflict, S for one skipped in the working tree, in lower case
+	// where it is also assumed unchanged. It is not kept.
+	tags map[string]string
 	// dirs caches which paths, relative to Top, are directories of the
 	// tree (stat).
 	dirs map[string]bool
@@ -209,10 +213,6 @@ func (s *Snapshot) within(hole, rel string) bool {
 	switch {
 	case lead == h:
 		return true
-	case fold(lead) != fold(h):
-		// A name folded otherwise is taken for another, which at most
-		// compares what is there.
-		return false
 	case !dir:
 		// Two names of one file, hard links, are two files of the tree.
 		return s.oneEntry(lead, h)
@@ -350,8 +350,8 @@ func Since(dir string, before *Snapshot) ([]string, *Snapshot, error) {
 		return []string{"./"}, now, now.result()
 	}
 	// Git can name one file twice, as its index does and as the directory
-	// does, where its core.ignorecase, which folds ASCII only, does not
-	// take the two for one: below prefix they may read the same.
+	// does, and never takes the two for one (gitcmd): below prefix they may
+	// read the same.
 	within, err := now.under(prefix)
 	if err != nil {
 		return nil, nil, err
@@ -569,13 +569,11 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // it: every hook that compares runs it.
 //
 // Git names a path either as its index holds it or, for a file the index
-// does not hold, as it found it in the directory, or with the case of a
-// directory the index holds where core.ignorecase is set. Where the file
+// does not hold, as the directory stores it (gitcmd). Where the file
 // system takes two names for one, by case or by Unicode normalization,
 // those may differ from prefix and from each other, and Git matches a
-// pathspec to them as a string, after rewriting it by its settings, such
-// as core.precomposeunicode, so no set of pathspecs can be shown to name
-// them all. Git is asked about the whole tree, and what is under prefix is
+// pathspec to them as a string, so no set of pathspecs can be shown to
+// name them all. Git is asked about the whole tree, and what is under prefix is
 // told by the file system alone (under), before anything is looked at.
 //
 // What a path holds is decided in one place, look, from the file system
@@ -587,7 +585,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // which it takes to hold what the index does, nor into a submodule's
 // directory, which may hold a repository, files, or nothing.
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, untracked: map[string]bool{}, tags: map[string]string{}}
 	// Where the directory above top holds the separator of a list of paths,
 	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
 	// which top it found.
@@ -641,7 +639,7 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		}
 		switch {
 		case e[0] == '?' && !strings.HasSuffix(rel, "/"):
-			s.differs[rel] = true
+			s.differs[rel], s.untracked[rel] = true, true
 		case e[0] == '1':
 			// Exactly one of the index and the working tree differs from
 			// what is before it, so the file differs from HEAD; a file
@@ -695,6 +693,9 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		}
 		s.tracked[rel], s.headed[rel] = true, true
 		f := strings.Fields(meta)
+		if f[0] != "H" {
+			s.tags[rel] = f[0]
+		}
 		if f[1] == gitlink || f[0] == "S" || strings.ToUpper(f[0]) != f[0] {
 			name(rel, f[1] == gitlink)
 		}
@@ -707,14 +708,13 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 }
 
 // status returns the arguments of a status of the whole tree, with more.
-// Git reads every directory and every file of rules it needs, keeping no
-// cache of what it found before (core.untrackedCache, core.fsmonitor), so
-// that what it could not read it says it could not (account). It does not
-// go into a submodule: each nested repository is observed by a snapshot of
-// its own, whose Git speaks of it alone, relative to its own top.
+// Git reads every directory and every file of rules it needs (gitcmd),
+// so that what it could not read it says it could not (account). It does
+// not go into a submodule: each nested repository is observed by a
+// snapshot of its own, whose Git speaks of it alone, relative to its own
+// top.
 func status(more ...string) []string {
-	return append([]string{"-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false",
-		"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"}, more...)
+	return append([]string{"status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"}, more...)
 }
 
 // account records in Unknown the places Git said, in said, it could not
@@ -1049,15 +1049,6 @@ func others[V any](s, of *Snapshot, kind string, m map[string]V, rel string) []s
 	return out
 }
 
-func ascii(name string) bool {
-	for i := range len(name) {
-		if name[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-
 // oneEntry reports whether a and b, two paths of the tree, spell one
 // entry of one directory: their directories are one (os.SameFile), and
 // the directory holds one entry for both names. Two entries of one file,
@@ -1128,28 +1119,13 @@ func (s *Snapshot) namedOtherwise(rel string) bool {
 }
 
 // fold writes a name as it is without regard to case or Unicode
-// normalization, to find the names a file system may take for one; one it
-// misses is only taken for another file.
+// normalization, to find the names a file system may take for one. It
+// only finds names to ask the file system about, and decides nothing: a
+// name it misses is taken for another file, which at most reports a
+// change that did not happen.
 func fold(name string) string {
-	if ascii(name) {
-		return strings.ToLower(name)
-	}
 	return strings.ToLower(norm.NFC.String(name))
 }
-
-// ownIndex keeps the repository's settings for how an index is kept away
-// from the throwaway index differFrom makes, which is not the repository's.
-// They would mark its entries as assumed unchanged (core.ignoreStat), so
-// that Git compares nothing; write shared index files into the repository
-// (core.splitIndex); or take what a file system monitor or cache says for
-// files never compared (core.fsmonitor, core.untrackedCache, index.sparse).
-// The settings that say what a file holds, such as core.fileMode,
-// core.symlinks, line endings and filters, stay the repository's: they are
-// what Git compares by. Whether Git warns of line endings it would change
-// (core.safecrlf) changes nothing compared, and a warning is a place Git
-// could not read (account).
-var ownIndex = []string{"-c", "core.ignoreStat=false", "-c", "core.splitIndex=false", "-c", "core.fsmonitor=false",
-	"-c", "core.untrackedCache=false", "-c", "index.sparse=false", "-c", "core.safecrlf=false"}
 
 // differFrom returns those of rels, relative to Top, whose file in the
 // working tree differs from what the commit from holds, as Git compares
@@ -1226,15 +1202,21 @@ func (s *Snapshot) differFrom(from string, rels []string) ([]string, error) {
 	}
 	defer os.RemoveAll(tmp)
 	index := "GIT_INDEX_FILE=" + filepath.Join(tmp, "index")
-	update := append(slices.Clone(ownIndex), "update-index", "-z", "--index-info")
-	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), update...); err != nil {
+	if _, err := gitWith(s.Top, []string{index}, strings.NewReader(entries.String()), "update-index", "-z", "--index-info"); err != nil {
 		return nil, err
 	}
-	diff, said, err := gitWarned(s.Top, []string{index}, nil, append(slices.Clone(ownIndex), "diff", "--name-only", "-z", "--no-renames", "--ignore-submodules=all")...)
+	// The index holds no stat data, so Git compares every file it holds
+	// once it is refreshed, and only then; it reads the files of rules in
+	// the working tree to compare.
+	_, said, err := gitWarned(s.Top, []string{index}, nil, "update-index", "-q", "--ignore-submodules", "--refresh")
 	if err != nil {
 		return nil, err
 	}
-	// Git reads the files of rules in the working tree to compare.
+	s.account(said)
+	diff, said, err := gitWarned(s.Top, []string{index}, nil, "diff-files", "--name-only", "-z", "--ignore-submodules=all")
+	if err != nil {
+		return nil, err
+	}
 	s.account(said)
 	for _, k := range strings.Split(string(diff), "\x00") {
 		if rels, ok := asked[k]; ok {
@@ -1299,7 +1281,7 @@ func (s *Snapshot) between(from string) ([]string, error) {
 			}
 		}
 	default:
-		out, err := git(s.Top, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", from, to)
+		out, err := git(s.Top, "diff-tree", "-r", "-z", "--no-abbrev", from, to)
 		if err != nil {
 			return nil, err
 		}

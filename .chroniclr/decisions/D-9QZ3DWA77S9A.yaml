@@ -1,0 +1,417 @@
+id: D-9QZ3DWA77S9A
+question: Q-1NGG4S3DX0YN
+statement: 'Every Git command of Chroniclr is built by gitcmd.Command, which holds what a caller may take for granted of Git''s answer. It runs with no Git variable of the environment Chroniclr was started in but those naming where Git and the settings are installed (GIT_EXEC_PATH, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_CONFIG_NOSYSTEM, GIT_ATTR_NOSYSTEM), with GIT_OPTIONAL_LOCKS=0, GIT_ALLOW_PROTOCOL empty, GIT_LITERAL_PATHSPECS=1, the trace2 targets at 0, GIT_ADVICE=0 and LC_ALL=C, and with one list of settings chosen by what a setting means: the repository''s settings of what a file holds (modes, symbolic links, line endings, filters, attributes) stay its own; those by which Git spares itself looking (core.fsmonitor, core.untrackedCache, core.ignoreStat, core.trustctime, core.checkStat) or takes two names for one file (core.ignoreCase, core.precomposeUnicode) are turned off, so that Git looks at each file and directory it is asked about and names each as the directory stores it, leaving which names are one file to the file system; and Git runs no hook, fetches nothing a partial clone lacks and warns only of what it could not read (core.hooksPath, core.splitIndex, core.safecrlf). Reading changes neither the repository''s index nor what its object database holds: what a reading makes is kept in a temporary directory and removed after, whether it succeeded or not; Git reads the repository''s objects to store a file, freshening one it stores again, and an index copied keeps its time, by which Git judges what its stat data vouch for. How a command prints its answer is its caller''s to fix in a form no setting changes and no path can mistake: a plumbing command, -z, the encoding it reads, and a path alone in an answer or NUL-separated, never among others by line. Tests run Git with settings of their own (testenv), never the developer''s or the system''s, attributes and ignore files included, chosen to change nothing Chroniclr finds, and each entry of the list fails a test when taken out.'
+rationale: 'Worktree compares with diff-tree, diff-index and diff-files after a refresh, and intake reads messages with rev-list in UTF-8. Git writes a path in an answer as it is, line breaks included, so only an answer that holds one path, or ends each with NUL, gives it back whole. The index''s time is part of what it says: Git does not trust the stat data of an entry whose file changed no earlier than the index was written, and reads the file. An index or objects a reading makes are kept apart from the repository''s, and the repository''s objects are read through alternates. Every defect the reviews of PR #26 found came from using what Git answered without holding the conditions it holds under: the environment named another repository, a monitor or a cache decided what was looked at, a guess about the file system decided which names were one file, a read fetched or ran a hook, a user''s setting of how a diff or a log is shown changed the text read, and a rewrite of a URL changed which repository the corpus is. The environment was held in gitcmd for every command but the settings in worktree alone, so intake read the working tree through a monitor and a user''s diff settings. One place for both leaves no command without them. A setting is kept or turned off by what it means, not by whether a test was found to fail: what a file holds is the repository''s to say, whether Git looked, which names are one file and what Git does beside reading are not. Turning off a known list of output settings would hold only those known, so the form of an answer is fixed by the command a caller asks for, where plumbing reads none of them. Git reads the objects the index names to decide what a file holds, such as whether its line endings are converted, so a reading that hid them stored something else than git add would; the only way to store a file as Git does without freshening the objects it stores again is to copy the object database, which costs as much as the repository, and a freshened time changes no object and no state Git reads, as a shared index''s does not. Which objects a partial clone lacks is asked of rev-list, which names them, where cat-file tries to fetch and fails the whole reading. GIT_ALLOW_PROTOCOL stops a lazy fetch on every Git that has partial clones; GIT_NO_LAZY_FETCH only on recent ones and did nothing it did not. Tests that read the developer''s settings passed or failed by whose machine they ran on, and held nothing of the settings a user may have: running them under settings of their own makes the whole suite a check that those settings change nothing, while the cases of each setting stay, since several settings at once can hide each other.'
+force: preferred
+scope:
+  include:
+  - internal/gitcmd/**
+  - internal/testenv/**
+  - internal/worktree/worktree.go
+  - internal/worktree/stored.go
+  - internal/intake/intake.go
+  - internal/source/origin.go
+  - internal/cli/cli.go
+  - scripts/release/main.go
+context: 'D-T99FD8VCNFCY held the environment of every Git command, and D-B5DTTR110VA1, on this branch, the settings of the worktree package''s. A review of PR #26 at e961a53, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, showed core.ignoreCase hiding a new file, a lazy fetch from cat-file, test sessions named after tests, an untested promise that a monitor is never run, and a test relying on Git''s default core.safecrlf. A survey of the same root found that intake''s git diff missed lines under a monitor and under diff.relative, that its git log took in a signature''s check, that the throwaway index ran a post-index-change hook and that the origin followed insteadOf. A second review, of the proposal, pasted the same way, pointed out that plumbing still follows attributes and runs no textconv, that rev-list follows i18n.logOutputEncoding, that a scan made the old way would be kept, that the user''s own remote.origin.url came first, that GIT_NO_LAZY_FETCH is recent, and that the tests'' Git, standing for the person''s, must keep the person''s settings while Chroniclr''s takes the contract. A third review, pasted the same way, found that the tests still read the developer''s global attributes and ignore files, and a design review of reading current work as Git would store the files asked that the reading leave the repository''s index and object database as they were, confined to a temporary directory, and be checked to do so. A fourth review, pasted the same way, found that storing files into a temporary object directory that saw none of the repository''s objects kept the line endings of what the index held from deciding how Git stored a file, and recommended freshening objects over copying the object database; it also asked that the oldest Git be the one CI tests. A fifth review, pasted the same way, found that the index copied to store the files was dated at the copy, so Git trusted stat data the user''s index did not vouch for and missed a file edited in the second the index was written, and that the paths of the objects directory and the index were asked for in one answer split at a line break, which a path may hold.'
+criteria:
+- id: K1
+  text: What Chroniclr finds never depends on a setting that spares Git looking, on how Git takes names, or on how a command shows its answer
+  priority: must
+- id: K2
+  text: The repository's settings of what a file holds stay what Git compares by
+  priority: must
+- id: K3
+  text: Reading runs no hook or monitor, fetches nothing and changes neither the repository's index nor what its object database holds
+  priority: must
+- id: K4
+  text: One place holds the contract for every command, and each entry fails a test when taken out
+  priority: high
+- id: K5
+  text: A test passes or fails alike for every developer
+  priority: high
+options:
+- id: O1
+  text: One contract in gitcmd for every command, environment and settings chosen by meaning; the form of each answer fixed by its caller with plumbing; tests under settings of their own
+  chosen: true
+- id: O2
+  text: Keep the settings in the worktree package, as before
+  chosen: false
+  rejectedBecause: 'intake and source read Git without them: a monitor hid the lines current work added.'
+- id: O3
+  text: Run Git with neither the user's nor the system's settings
+  chosen: false
+  rejectedBecause: Filters and line endings a user sets globally, such as Git LFS's, decide what Git takes a file to hold; without them the comparison is not Git's.
+- id: O4
+  text: Set core.ignoreCase to what the file system at the top is, found by trying
+  chosen: false
+  rejectedBecause: A directory or a mount within the tree may fold case otherwise, and there a new file is still missed.
+- id: O5
+  text: Turn off the settings of how a diff or a log is shown in the list
+  chosen: false
+  rejectedBecause: Only the settings known would be held; a plumbing command reads none of them.
+- id: O6
+  text: Stop a lazy fetch with GIT_NO_LAZY_FETCH
+  chosen: false
+  rejectedBecause: Git takes it only from about 2.44, and with GIT_ALLOW_PROTOCOL empty it does nothing more.
+- id: O7
+  text: Keep in the list only the settings a test shows to matter
+  chosen: false
+  rejectedBecause: 'It checks the list rather than choosing it: core.trustctime and core.checkStat had no test until what they mean was read.'
+- id: O8
+  text: Turn off index.sparse too, as a setting of how an index is kept
+  chosen: false
+  rejectedBecause: The observation writes no index but the throwaway one, which holds no entry to make sparse; with a real sparse index it changes neither the status nor the comparison.
+- id: O9
+  text: Store the files of a throwaway index into a temporary object directory that sees none of the repository's objects
+  chosen: false
+  rejectedBecause: Git reads what the index holds to decide what a file holds, such as its line endings under core.autocrlf, and without it stores something else than git add would.
+- id: O10
+  text: Ask cat-file which objects a partial clone lacks
+  chosen: false
+  rejectedBecause: cat-file tries to fetch a missing object and fails the whole reading when it may not.
+- id: O11
+  text: Copy the repository's object database for each reading
+  chosen: false
+  rejectedBecause: It costs as much as the repository at every reading, and hard links would share the times a copy is meant to keep apart.
+- id: O12
+  text: Copy the bytes of the index alone
+  chosen: false
+  rejectedBecause: Git trusts the stat data of entries the user's index does not vouch for, and stores a file as the index held it.
+- id: O13
+  text: Ask Git for several paths in one answer and split it at line breaks
+  chosen: false
+  rejectedBecause: A path may hold a line break, which the answer does not tell from the one between paths.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: The status finds what a monitor, a partial stat comparison or a guess about case would have it miss, and intake reads the same text under any diff or log setting.
+  claims:
+  - C2
+  - C3
+  - C5
+  - C10
+  - C11
+- option: O1
+  criterion: K3
+  stance: pro
+  text: No transport and no hooks path leave a partial clone and the hooks as they were.
+  claims:
+  - C8
+  - C9
+- option: O1
+  criterion: K4
+  stance: pro
+  text: Removing any one entry fails a test.
+  claims:
+  - C12
+- option: O1
+  criterion: K2
+  stance: con
+  text: Turning off core.ignoreCase and core.precomposeUnicode also makes the repository's rules match names as spelled.
+  claims:
+  - C6
+- option: O2
+  criterion: K1
+  stance: con
+  text: intake's diff missed the lines a monitor hid.
+  claims:
+  - C2
+- option: O6
+  criterion: K3
+  stance: con
+  text: Older Git still fetches.
+  claims:
+  - C14
+- option: O8
+  criterion: K4
+  stance: con
+  text: It would be an entry no observation shows to matter.
+  claims:
+  - C4
+- option: O9
+  criterion: K2
+  stance: con
+  text: Git stores a file otherwise than git add would.
+  claims:
+  - C19
+- option: O10
+  criterion: K3
+  stance: con
+  text: The reading fails where rev-list would name what is missing.
+  claims:
+  - C16
+- option: O1
+  criterion: K5
+  stance: pro
+  text: The developer's attributes and ignore files no longer reach the tests.
+  claims:
+  - C17
+- option: O1
+  criterion: K4
+  stance: pro
+  text: The oldest Git the README names is the one CI runs the tests with.
+  claims:
+  - C20
+- option: O12
+  criterion: K2
+  stance: con
+  text: Git stores a file edited in the second the index was written as the index held it.
+  claims:
+  - C21
+- option: O13
+  criterion: K1
+  stance: con
+  text: A repository below a name with a line break is read at another path.
+  claims:
+  - C22
+claims:
+- id: C1
+  text: Under LC_ALL=C Git's messages are not translated, whatever LANG or LANGUAGE says.
+  kind: fact
+  status: unverified
+  provenance:
+    source: gettext's documented rule that the C locale disables translation
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+- id: C2
+  text: With a file system monitor hook that reports no change, after the person's own git status, git status without core.fsmonitor=false lists no change for an edited tracked file, and git diff against a commit shows none of the lines added to it; both run the hook.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: After the person's own git status recorded a file's stat data, git status lists the file rewritten in place with its size and modification time put back under Git's defaults but not under core.trustctime=false or core.checkStat=minimal; replaced by a new file with its times put back, it is not listed under core.checkStat=minimal.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: With a sparse index built by git sparse-checkout in cone mode with --sparse-index, index.sparse=false changes neither git status nor the comparison through a throwaway index, and the Git directory is left as it was.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: On a case-sensitive APFS volume, with core.ignoreCase=true, git status lists no new file A beside a tracked a, and Since reports nothing for it; with core.ignoreCase=false it lists ? A and Since reports it.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157) and go test of internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C6
+  text: On a case-insensitive APFS volume, with core.ignoreCase=false, a .gitignore rule Build/ no longer ignores a directory build, and an attribute of *.TXT no longer applies to a.txt.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C7
+  text: Case-sensitive and case-insensitive APFS, exFAT and FAT32 volumes on macOS each take a name in NFC and in NFD for one entry, so core.precomposeUnicode=true hides no file there; a file system that tells the two apart was not available.
+  kind: fact
+  status: unverified
+  provenance:
+    source: disk images made with hdiutil on macOS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C8
+  text: In a clone made with --depth=1 --filter=blob:none, git cat-file --batch-check of a commit only the remote holds fetches it, adding 4 files under .git/objects, and answers commit; with GIT_ALLOW_PROTOCOL set empty it answers missing, writes nothing and says on stderr that the file transport is not allowed.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C9
+  text: git update-index --index-info into a throwaway index runs the repository's post-index-change hook; with core.hooksPath set to /dev/null it does not.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C10
+  text: Run from a subdirectory, git diff against a commit shows only the files below it under diff.relative=true, and writes other prefixes under diff.noprefix, diff.mnemonicPrefix or diff.dstPrefix; git diff-index -p shows the whole tree with a/ and b/ under each of these.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C11
+  text: git log --format=%B adds the output of a signature's check to the message of a signed commit under log.showSignature=true; under i18n.logOutputEncoding=SHIFT_JIS rev-list gives a message in Shift JIS, and with --encoding=UTF-8 in UTF-8.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C12
+  text: Removing any one setting of the list, or GIT_ALLOW_PROTOCOL, fails a test of internal/worktree, internal/intake or internal/source; core.ignoreCase only where the file system tells case apart, as on a case-sensitive APFS volume. Removing GIT_NO_LAZY_FETCH, when both were set, failed none.
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/intake ./internal/source on case-insensitive and case-sensitive APFS
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:cec7767
+- id: C13
+  text: Under a global configuration holding diff.relative, diff.noprefix, log.showSignature, status.showUntrackedFiles=no, color.ui=always and a hooks directory, every test passed while a post-index-change hook ran 315 times, so the tests held nothing of these settings.
+  kind: fact
+  status: unverified
+  provenance:
+    source: go test ./... with GIT_CONFIG_GLOBAL set, at git:e961a53
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C14
+  text: Git takes GIT_ALLOW_PROTOCOL since 2.6 and GIT_NO_LAZY_FETCH only since about 2.44; rev-list --no-commit-header needs 2.33.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'Git''s release notes, as a review of PR #26 cites them'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C15
+  text: Storing the files of a throwaway index with update-index --add, with the repository's object directory as alternates, freshened the modification time of an object the repository already held; hash-object -w into a temporary object directory, without alternates, left .git/objects as it was.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157), and the Git directory check of TestStoredIsWhatFilesHoldWhateverTheIndexSays
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C16
+  text: In a clone made with --filter=blob:none, with GIT_ALLOW_PROTOCOL empty, git cat-file --batch-check of a blob the clone lacks fails, saying the file transport is not allowed, while git rev-list --objects --no-walk --missing=print prints it as ?<object>.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C17
+  text: With $HOME/.config/git/attributes holding *.txt -diff and $HOME/.config/git/ignore holding *.md, Git under an empty GIT_CONFIG_GLOBAL still reads both; with core.attributesFile and core.excludesFile naming files that do not exist, it reads neither.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C18
+  text: Without update-index --refresh, diff-files on a throwaway index with no stat data names files that did not change; removing the refresh from worktree fails a test.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a mutation run of go test ./internal/worktree ./internal/intake ./internal/claudecode ./internal/session
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C19
+  text: With core.autocrlf=true and a file the index holds with CRLF, git add -u into a temporary object directory that sees none of the repository's objects stored the file edited with CRLF as LF, where with the repository's objects as alternates it kept CRLF, as git add does; TestStoredIsWhatFilesHoldWhateverTheIndexSays fails without the alternates.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go and a mutation run of go test ./internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+- id: C20
+  text: Under Ubuntu 22.04's Git 2.34.1, run as a user other than root, go test ./... passes; rev-list given a missing object without --ignore-missing fails with bad object, and git add -u leaves a path outside the sparse checkout as the index holds it unless given --sparse.
+  kind: fact
+  status: unverified
+  provenance:
+    source: go test ./... in an ubuntu:22.04 container
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+- id: C21
+  text: TestStoredReadsWhatTheIndexCannotVouchFor, with an index dated at its file's time whose entry names another object than the file holds, and TestStoredTellsWhatTheRepositoryLacks, with a file edited right after a clone, fail when the copy of the index is dated at the copy.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go and a mutation run of go test ./internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f87c006
+- id: C22
+  text: TestStoredFindsTheRepositoryWhateverItsPath passes for a repository below directories named with a line break, a final line break, a quote, a tab, the separator of a list of paths, a leading space and a backslash, and fails for the line breaks when the two paths are asked for in one answer.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go and a mutation run of go test ./internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f87c006
+consequences:
+  expected:
+  - A new file named like an index entry in another case is reported where the file system tells the two apart.
+  - No Git command of Chroniclr runs a hook or monitor, or fetches.
+  - Current work and commit messages are read alike whatever the user's settings of a diff or a log.
+  - A test of the package's Git commands passes or fails alike on every developer's machine.
+  - Reading a working tree leaves .git/index as it was, and .git/objects holding what it held.
+  - A path of the repository is read whole whatever it holds, and Git trusts a copied index no further than the user's.
+  acceptedTradeoffs:
+  - 'Where the file system takes case or normalization for one, the repository''s .gitignore and .gitattributes rules match a name only as spelled: a rule written in another case than the file does not apply, so a file the person''s Git ignores may be reported, a file may be stored with other filters or line endings than the person''s Git applies, and a negating rule in another case may leave out a file the person''s Git counts.'
+  - A tracked file stored in another spelling than its index entry, as Finder stores names in NFD, is listed by Git as untracked at every observation and settled by the file system, at the cost of a lookup.
+  - Git reads every directory and the stat data of every file it compares at each observation, slower in large trees than with a monitor or a cache.
+  - Reading a split index still freshens the time of its shared index file, and the programs a filter names still run and may do what they do.
+  - Where the observation of a change needs an object a partial clone lacks, it fails rather than fetching, and Git says the transport is not allowed; reading current work names the objects missing and gives what it could read, marked incomplete.
+  - Chroniclr needs Git 2.34 or later, the oldest Git CI tests it with.
+  - A scan made before this change is searched again from the start once, which in a long history may wait for sources pending.
+  - A file rewritten with its size and modification time put back within the second the index was written is missed, as Git's defaults miss it.
+  - A reading that stores files makes a temporary index and object directory, about the size of the files it stores, and removes them after.
+  - Reading current work freshens the time of each object the repository holds that Git stores again, which keeps it from expiring for as long as a new one.
+  reversal: Undoing it would leave what worktree and intake find to each user's settings; the worktree table's check of the Git directory and every test run under testenv rest on it.
+reconsiderWhen:
+- text: Git gains a setting by which it spares itself looking, takes two names for one, runs a program or writes when it reads.
+- text: A lazy fetch stops going through a transport GIT_ALLOW_PROTOCOL controls.
+  claims:
+  - C8
+- text: A setting taken as what a file holds turns out to let Git skip looking at a file.
+- text: Git takes paths or pathspecs otherwise under the C locale.
+  claims:
+  - C1
+- text: A file system that tells NFC from NFD shows core.precomposeUnicode=false costing more than it saves.
+  claims:
+  - C7
+- text: Git gains a way to store a file without freshening an object it already holds.
+- text: Freshened objects turn out to keep from expiring what the person expects garbage collection to remove.
+supersedes:
+- D-2AZZQBY8PNB8
+recorded:
+  at: '2026-12-09T04:05:44Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: f87c006a9569b8b2e26d9179e189f88bb734a359

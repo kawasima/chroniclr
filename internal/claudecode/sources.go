@@ -15,7 +15,6 @@ import (
 	"github.com/kawasima/chroniclr/internal/render"
 	"github.com/kawasima/chroniclr/internal/session"
 	"github.com/kawasima/chroniclr/internal/source"
-	"github.com/kawasima/chroniclr/internal/worktree"
 )
 
 // scanLimit is the most commits of the canonical branch a hook searches
@@ -24,9 +23,8 @@ const scanLimit = 500
 
 // survey surveys the sources of the corpus c from the cache alone: hooks
 // never run adapters. It returns nil when the corpus uses no source, and
-// what it could not see among the report's problems. tree is the working
-// tree as the hook has just observed it, or nil to observe it here.
-func survey(c *corpus.Corpus, tree *worktree.Snapshot) *intake.Report {
+// what it could not see among the report's problems.
+func survey(c *corpus.Corpus) *intake.Report {
 	// A corpus that uses no source is not surveyed, so nothing outside it,
 	// the user's imports.yaml included, can trouble its hooks.
 	cfg, err := corpus.ReadConfig(c.Root)
@@ -42,9 +40,6 @@ func survey(c *corpus.Corpus, tree *worktree.Snapshot) *intake.Report {
 	}
 	if !w.InUse() {
 		return nil
-	}
-	if tree != nil {
-		w.Dirty = intake.Observed(tree)
 	}
 	var problems []string
 	cached := cachedDescriptions(w)

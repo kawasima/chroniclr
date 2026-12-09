@@ -12,10 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,8 +39,9 @@ const Recheck = 7 * 24 * time.Hour
 
 const recheckPerRun = 20
 
-// untrackedLimit bounds how much of an untracked file is searched.
-const untrackedLimit = 1 << 20
+// textLimit is the largest file searched for references, as Git stores
+// it.
+const textLimit = 1 << 20
 
 // Canonical is the canonical branch as the local repository knows it.
 const Canonical = "refs/remotes/origin/HEAD"
@@ -60,11 +58,10 @@ type Work struct {
 	// Git runs git at the corpus's directory and returns its output
 	// without the final line break.
 	Git func(args ...string) (string, error)
-	// Dirty returns the top of the working tree, the files that hold
-	// something else than HEAD, untracked ones included, relative to it,
-	// and the places that could not be read.
-	Dirty func() (top string, files []string, unknown []string, err error)
-	Now   time.Time
+	// Stored returns where the working tree, as Git would store its files
+	// now, holds something else than the commit base (worktree Stored).
+	Stored func(base string) ([]worktree.Change, error)
+	Now    time.Time
 	// repo is the repository's common directory, once asked (commonDir).
 	repo string
 }
@@ -99,7 +96,7 @@ func Open(c *corpus.Corpus, now time.Time) (*Work, error) {
 		return nil, err
 	}
 	identity, _ := source.Origin(c.Root)
-	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(c.Root), Dirty: dirty(c.Root), Now: now}, nil
+	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(c.Root), Stored: stored(c.Root), Now: now}, nil
 }
 
 // git returns a function running git in dir, with its output trimmed of
@@ -120,26 +117,11 @@ func git(dir string) func(args ...string) (string, error) {
 	}
 }
 
-// dirty observes the working tree as the hooks do, with worktree.
-func dirty(dir string) func() (string, []string, []string, error) {
-	return func() (string, []string, []string, error) {
-		s, err := worktree.Take(dir, nil)
-		var inc *worktree.Incomplete
-		if err != nil && !errors.As(err, &inc) {
-			return "", nil, nil, err
-		}
-		if s == nil {
-			return "", nil, slices.Sorted(maps.Keys(inc.Unknown)), nil
-		}
-		return Observed(s)()
-	}
-}
-
-// Observed gives Dirty from a snapshot already taken, as a hook that has
-// just observed the working tree has one.
-func Observed(s *worktree.Snapshot) func() (string, []string, []string, error) {
-	return func() (string, []string, []string, error) {
-		return s.Top, slices.Sorted(maps.Keys(s.Dirty)), slices.Sorted(maps.Keys(s.Unknown)), nil
+// stored compares the whole working tree dir is in with a commit, with
+// worktree.
+func stored(dir string) func(string) ([]worktree.Change, error) {
+	return func(base string) ([]worktree.Change, error) {
+		return worktree.Stored(dir, base, textLimit)
 	}
 }
 
@@ -216,138 +198,62 @@ func RecordsOf(c *corpus.Corpus, id string) []string {
 // CurrentWork returns the references in the current work: everything
 // HEAD and the working tree hold that the canonical branch does not. The
 // messages of the commits after the two parted are searched with every
-// pattern; the text added since, the lines git diff adds and the whole of
-// each untracked file, only with the patterns that find a reference
-// written whole, since in code #333 is as often a colour as an issue. It
-// fails, with what it found, when part of the working tree could not be
-// read.
+// pattern. The files of the whole working tree are searched as Git would
+// store them now, each a regular file within textLimit with no NUL byte,
+// only with the patterns that find a reference written whole, since in
+// code #333 is as often a colour as an issue: a reference counts when
+// more files hold it than at the commit where the two parted, so one
+// already there counts again only where another file comes to hold it,
+// and no rename, move, edit around it or change to the index makes it
+// count. It fails, with what it found, when part of the working tree or
+// an object of a file there could not be read: a file not read may hold
+// a reference found elsewhere, so what it found is provisional.
 func (w *Work) CurrentWork(descriptions map[string]source.Description) ([]source.Reference, error) {
 	base, err := w.Git("merge-base", Canonical, "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("the canonical branch (%s) cannot be read: %v", Canonical, err)
 	}
-	msgs, err := w.Git("log", "--format=%B", base+"..HEAD")
+	msgs, err := w.messages(base + "..HEAD")
 	if err != nil {
 		return nil, err
-	}
-	diff, err := w.Git("-c", "core.quotePath=false", "diff", "-U0", "--no-color", "--no-ext-diff", base)
-	if err != nil {
-		return nil, err
-	}
-	var added strings.Builder
-	for line := range strings.Lines(diff) {
-		if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
-			added.WriteString(line[1:])
-		}
-	}
-	var incomplete error
-	if w.Dirty != nil {
-		incomplete = w.untracked(diffNames(diff), &added)
 	}
 	refs := source.Find(msgs, w.Identity, descriptions)
-	for _, r := range source.Find(added.String(), w.Identity, whole(descriptions)) {
-		if !slices.Contains(refs, r) {
+	changes, err := w.Stored(base)
+	var incomplete *worktree.Incomplete
+	if err != nil && !errors.As(err, &incomplete) {
+		return refs, fmt.Errorf("the working tree could not be observed: %v", err)
+	}
+	patterns := whole(descriptions)
+	found := map[string][]source.Reference{} // by object
+	in := func(t worktree.Text) []source.Reference {
+		if t.Data == nil || bytes.IndexByte(t.Data, 0) >= 0 {
+			return nil
+		}
+		if _, ok := found[t.ID]; !ok {
+			found[t.ID] = source.Find(string(t.Data), w.Identity, patterns)
+		}
+		return found[t.ID]
+	}
+	held := map[source.Reference]int{}
+	var order []source.Reference
+	for _, c := range changes {
+		for _, r := range in(c.Before) {
+			held[r]--
+		}
+		for _, r := range in(c.After) {
+			held[r]++
+			order = append(order, r)
+		}
+	}
+	for _, r := range order {
+		if held[r] > 0 && !slices.Contains(refs, r) {
 			refs = append(refs, r)
 		}
 	}
-	return refs, incomplete
-}
-
-// untracked adds to added the text of each dirty file git diff does not
-// know, the files in known: an untracked one, whole.
-func (w *Work) untracked(known map[string]bool, added *strings.Builder) error {
-	top, files, unknown, err := w.Dirty()
-	if err != nil {
-		return fmt.Errorf("the working tree could not be observed: %v", err)
+	if incomplete != nil {
+		return refs, incomplete
 	}
-	var skipped []string
-	for _, f := range files {
-		if known[f] || strings.HasSuffix(f, "/") {
-			continue
-		}
-		data, err := readUntracked(filepath.Join(top, filepath.FromSlash(f)))
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-		case err != nil:
-			skipped = append(skipped, f)
-		case data == nil || bytes.IndexByte(data, 0) >= 0:
-		default:
-			added.Write(data)
-			added.WriteString("\n")
-		}
-	}
-	if places := append(unknown, skipped...); len(places) > 0 {
-		return fmt.Errorf("part of the working tree could not be read: %s", strings.Join(places, ", "))
-	}
-	return nil
-}
-
-// readUntracked reads a file Git does not track, if it is a regular file
-// within untrackedLimit: a symbolic link, which may lead out of the
-// working tree, and anything larger are not read, and nil is returned. No
-// more than the limit is read even when the file grows meanwhile.
-func readUntracked(path string) ([]byte, error) {
-	fi, err := os.Lstat(path)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > untrackedLimit {
-		return nil, err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if fo, err := f.Stat(); err != nil || !os.SameFile(fi, fo) {
-		return nil, err
-	}
-	data, err := io.ReadAll(io.LimitReader(f, untrackedLimit+1))
-	if err != nil || len(data) > untrackedLimit {
-		return nil, err
-	}
-	return data, nil
-}
-
-// diffNames returns the files a diff of git, run with core.quotePath
-// false, shows on its new side: each "diff --git" header names the file,
-// twice when it was not renamed, and a rename names it on its "rename to"
-// line. A name git quotes, as one holding a line break, is unquoted as git
-// writes it, with C escapes.
-func diffNames(diff string) map[string]bool {
-	names := map[string]bool{}
-	var header string
-	add := func() {
-		if header == "" {
-			return
-		}
-		if strings.HasPrefix(header, `"`) {
-			if a, err := strconv.QuotedPrefix(header); err == nil {
-				if b, err := strconv.Unquote(strings.TrimPrefix(header[len(a):], " ")); err == nil {
-					names[strings.TrimPrefix(b, "b/")] = true
-				}
-			}
-		} else if n := (len(header) - 5) / 2; n > 0 && len(header) == 2*n+5 {
-			// a/<name> b/<name>, the same name twice.
-			names[header[2:2+n]] = true
-		}
-		header = ""
-	}
-	for line := range strings.Lines(diff) {
-		line = strings.TrimSuffix(line, "\n")
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			add()
-			header = line[len("diff --git "):]
-		case strings.HasPrefix(line, "rename to "):
-			name := line[len("rename to "):]
-			if u, err := strconv.Unquote(name); err == nil {
-				name = u
-			}
-			names[name], header = true, ""
-		case strings.HasPrefix(line, "@@"):
-			add()
-		}
-	}
-	add()
-	return names
+	return refs, nil
 }
 
 // whole keeps the patterns that find a reference written whole, leaving
@@ -372,10 +278,23 @@ func whole(descriptions map[string]source.Description) map[string]source.Descrip
 // searched than it was allowed.
 var ErrTooMuchHistory = errors.New("too many commits wait to be searched for references")
 
+// messages returns the messages of the commits of span, as Git stores
+// them, in UTF-8: plumbing's, which no setting of how a log is shown
+// changes, with nothing a signature's check would add.
+func (w *Work) messages(span string) (string, error) {
+	return w.Git("rev-list", "--no-commit-header", "--encoding=UTF-8", "--format=%B", span)
+}
+
+// reading names how messages reads commits, so that what a scan found
+// another way is not taken for what it would find now: messages read with
+// git log took in what a user's settings of the log added to them.
+const reading = "rev-list --encoding=UTF-8"
+
 // patternsDigest identifies what finding references in a commit message
-// depends on: the corpus's identity and every kind's patterns.
+// depends on: how the messages are read, the corpus's identity and every
+// kind's patterns.
 func (w *Work) patternsDigest(descriptions map[string]source.Description) string {
-	fields := []string{w.Identity}
+	fields := []string{reading, w.Identity}
 	for _, k := range slices.Sorted(maps.Keys(descriptions)) {
 		for _, p := range descriptions[k].Patterns {
 			fields = append(fields, k, p.Regexp, p.Locator, p.Scope)
@@ -427,7 +346,7 @@ func (w *Work) Scan(limit int, descriptions map[string]source.Description) error
 				return ErrTooMuchHistory
 			}
 		}
-		msgs, err := w.Git("log", "--format=%B", span)
+		msgs, err := w.messages(span)
 		if err != nil {
 			return err
 		}

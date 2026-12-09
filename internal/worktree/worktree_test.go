@@ -1,8 +1,10 @@
 package worktree
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/kawasima/chroniclr/internal/testenv"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func run(t *testing.T, dir string, args ...string) {
@@ -84,7 +87,9 @@ func module(t *testing.T) (top, mod string) {
 }
 
 func TestMain(m *testing.M) {
+	done := testenv.Git()
 	code := m.Run()
+	done()
 	if template.dir != "" {
 		os.RemoveAll(template.dir)
 	}
@@ -330,14 +335,68 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 			}
 		}
 	}
+	// Each setting of how Git spares itself the work of looking is set
+	// first, so that the case's own Git commands, standing for the
+	// person's, keep the index and the caches by it; observing them takes
+	// none of it (gitcmd). The stat data Git records for sub/a is set
+	// by old, a time long past, so that Git takes none of what it records
+	// as written in the moment it was recorded, which it would compare.
+	old := func(t *testing.T, top string) {
+		then := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		must(os.Chtimes(at(top, "sub", "a"), then, then))(t, top)
+		run(t, top, "update-index", "--refresh")
+	}
+	unix := func(why string) step {
+		return func(t *testing.T, _ string) {
+			if runtime.GOOS == "windows" {
+				t.Skip(why)
+			}
+		}
+	}
+	// rewrite writes sub/a, of the same size, and puts its time back, in
+	// place or as a new file renamed over it.
+	rewrite := func(inPlace bool) step {
+		return func(t *testing.T, top string) {
+			p := at(top, "sub", "a")
+			if !inPlace {
+				p += ".new"
+			}
+			then := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+			must(os.WriteFile(p, []byte("x\n"), 0o644))(t, top)
+			must(os.Chtimes(p, then, then))(t, top)
+			if !inPlace {
+				must(os.Rename(p, at(top, "sub", "a")))(t, top)
+			}
+		}
+	}
+	// aSecondLater waits until the clock is past the second Git recorded
+	// the file's change time in, which it compares to the second.
+	aSecondLater := func(*testing.T, string) {
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
+	}
+	// apart skips a case where the file system takes a and b for one name.
+	apart := func(a, b string) step {
+		return func(t *testing.T, top string) {
+			x, err1 := os.Stat(at(top, a))
+			y, err2 := os.Stat(at(top, b))
+			if err1 == nil && err2 == nil && os.SameFile(x, y) {
+				t.Skipf("the file system takes %s for %s", b, a)
+			}
+		}
+	}
+	// monitor is a file system monitor that says nothing changed, and
+	// that it ran, in the Git directory.
+	monitor := func(t *testing.T, top string) {
+		hook := filepath.Join(t.TempDir(), "monitor")
+		put(t, hook, "#!/bin/sh\necho monitor >> .git/hooks-ran\nprintf 'token\\0'\n")
+		must(os.Chmod(hook, 0o755))(t, top)
+		run(t, top, "config", "core.fsmonitor", filepath.ToSlash(hook))
+	}
 	cases := []struct {
 		name           string
 		config         []string // git config key value, set first
 		before, during step
 		want           []string
-		// compared is whether Git compares a file with the earlier HEAD,
-		// through the throwaway index, rather than the status settling it.
-		compared bool
 	}{
 		{name: "an edit", during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
 		{name: "an edit committed in the same step", during: steps(edit("sub/a", "x\n"), commit), want: []string{"sub/a"}},
@@ -345,31 +404,49 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 		{name: "an observed edit changed again as it is committed", before: edit("sub/a", "x\n"), during: steps(edit("sub/a", "y\n"), commit), want: []string{"sub/a"}},
 		{name: "an observed deletion committed", before: remove("sub/a"), during: commit},
 		{name: "an observed rename committed", before: func(t *testing.T, top string) { must(os.Rename(at(top, "sub", "a"), at(top, "sub", "c")))(t, top) }, during: commit},
-		{name: "reset --soft", compared: true, before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
-		{name: "reset --mixed", compared: true, before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
-		{name: "reset --mixed leaving an added file untracked", compared: true, before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --soft", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--soft", "HEAD~1")},
+		{name: "reset --mixed", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
+		{name: "reset --mixed leaving an added file untracked", before: steps(edit("sub/c", "c\n"), commit), during: git("reset", "-q", "--mixed", "HEAD~1")},
 		{name: "reset --hard", before: steps(edit("sub/a", "x\n"), commit), during: git("reset", "-q", "--hard", "HEAD~1"), want: []string{"sub/a"}},
-		{name: "rm --cached", compared: true, during: git("rm", "-q", "--cached", "sub/a")},
-		{name: "rm --cached, then changed", compared: true, during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
-		{name: "staged, then restored in the working tree", compared: true, during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
+		{name: "rm --cached", during: git("rm", "-q", "--cached", "sub/a")},
+		{name: "rm --cached, then changed", during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "staged, then restored in the working tree", during: steps(edit("sub/a", "x\n"), git("add", "sub/a"), edit("sub/a", "a\n"))},
 		{name: "an edit staged", during: steps(edit("sub/a", "x\n"), git("add", "sub/a")), want: []string{"sub/a"}},
 		{name: "a new file staged, then deleted", during: steps(edit("sub/n", "n\n"), git("add", "sub/n"), remove("sub/n"))},
 		{name: "a new file", during: edit("sub/n", "n\n"), want: []string{"sub/n"}},
 		{name: "chmod +x", during: func(t *testing.T, top string) { must(os.Chmod(at(top, "sub", "a"), 0o755))(t, top) }, want: modeChange(t, "sub/a")},
 		// Git compares by the repository's filters: line endings a clean
 		// filter removes are no difference.
-		{name: "line endings a filter removes", compared: true, config: []string{"filter.lf.clean", "tr -d '\\r'"},
+		{name: "line endings a filter removes", config: []string{"filter.lf.clean", "tr -d '\\r'"},
 			before: steps(edit(".gitattributes", "sub/a filter=lf\n"), commit),
 			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "a\r\n"))},
 		{name: "a symbolic link changed", before: steps(symlink("a", "sub/l"), commit), during: symlink("b", "sub/l"), want: []string{"sub/l"}},
 		// Review of PR #18: links compared with the earlier HEAD.
-		{name: "rm --cached of a symbolic link", compared: true, before: steps(symlink("a", "sub/l"), commit), during: git("rm", "-q", "--cached", "sub/l")},
-		{name: "rm --cached of a symbolic link, then retargeted", compared: true, before: steps(symlink("a", "sub/l"), commit),
+		{name: "rm --cached of a symbolic link", before: steps(symlink("a", "sub/l"), commit), during: git("rm", "-q", "--cached", "sub/l")},
+		{name: "rm --cached of a symbolic link, then retargeted", before: steps(symlink("a", "sub/l"), commit),
 			during: steps(git("rm", "-q", "--cached", "sub/l"), symlink("b", "sub/l")), want: []string{"sub/l"}},
 		// Review of PR #18: paths are files, not patterns; one that Git
 		// would read as a pattern must not hide another file's change.
-		{name: "files named like pathspecs", compared: true, before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
+		{name: "files named like pathspecs", before: steps(edit(":(glob)g", "g\n"), edit(":x", "x\n"), commit),
 			during: steps(git("--literal-pathspecs", "rm", "-q", "--cached", "--", "sub/a", ":(glob)g", ":x"), remove("sub/a")), want: []string{"sub/a"}},
+		// Review of PR #26: settings of how Git spares itself the work of
+		// looking, each kept by the person's Git and taken by none of the
+		// observation's.
+		{name: "an edit a file system monitor says nothing of", before: steps(old, monitor, git("status")), during: edit("sub/a", "x\n"), want: []string{"sub/a"}},
+		{name: "rm --cached, then changed, where Git marks what it adds unchanged", config: []string{"core.ignoreStat", "true"},
+			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		{name: "rewritten in place with its time put back, where Git trusts no change time", config: []string{"core.trustctime", "false"},
+			before: steps(unix("Git for Windows takes another time for the change time"), old, aSecondLater), during: rewrite(true), want: []string{"sub/a"}},
+		{name: "replaced with its time put back, where Git compares the least stat data", config: []string{"core.checkStat", "minimal"},
+			before: steps(unix("Git for Windows records no inode"), old), during: rewrite(false), want: []string{"sub/a"}},
+		{name: "rm --cached, then changed, where Git splits the index", config: []string{"core.splitIndex", "true"},
+			during: steps(git("rm", "-q", "--cached", "sub/a"), edit("sub/a", "x\n")), want: []string{"sub/a"}},
+		// Review of PR #26: settings by which Git takes two names for one
+		// file. Which names are one is the file system's to say.
+		{name: "a new file named as one the index holds but in another case, where Git takes the two for one", config: []string{"core.ignoreCase", "true"},
+			during: steps(apart("sub/a", "sub/A"), edit("sub/A", "n\n")), want: []string{"sub/A"}},
+		{name: "a new file named in decomposed form, where Git composes the names it reads", config: []string{"core.precomposeUnicode", "true"},
+			during: edit("sub/e\u0301", "n\n"), want: []string{"sub/e\u0301"}},
 	}
 	// Review of PR #19: Git takes a file the index marks as assumed
 	// unchanged or to be skipped to hold what the index does, so the status
@@ -423,58 +500,43 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 				config         []string
 				before, during step
 				want           []string
-				compared       bool
-			}{name: label + ", " + c.name, before: c.before, during: c.during, want: c.want, compared: true})
+			}{name: label + ", " + c.name, before: c.before, during: c.during, want: c.want})
 		}
 	}
-	// Review of PR #18: what is reported and what is left behind do not
-	// depend on how the repository keeps its index. Cases that Git compares
-	// with the earlier HEAD run again with these settings, set for the
-	// observation only, after the case's own Git commands.
-	const indexSettings = "[core]\n\tignoreStat = true\n\tsplitIndex = true\n\tuntrackedCache = true\n[index]\n\tsparse = true\n"
 	for _, tc := range cases {
-		variants := []string{""}
-		if tc.compared {
-			variants = append(variants, indexSettings)
-		}
-		for _, settings := range variants {
-			name := tc.name
-			if settings != "" {
-				name += " with index settings"
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			if tc.config != nil {
+				run(t, top, "config", tc.config[0], tc.config[1])
 			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				top := repo(t)
-				if tc.config != nil {
-					run(t, top, "config", tc.config[0], tc.config[1])
-				}
-				if tc.before != nil {
-					tc.before(t, top)
-				}
-				before, err := Take(top, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				tc.during(t, top)
-				if settings != "" {
-					f, err := os.OpenFile(filepath.Join(top, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-					if err == nil {
-						_, err = f.WriteString(settings)
-						f.Close()
-					}
-					if err != nil {
-						t.Fatal(err)
-					}
-				}
+			if tc.before != nil {
+				tc.before(t, top)
+			}
+			// Observing changes nothing in the Git directory: a hook or a
+			// monitor run by the observation would add to it (testenv).
+			unchanged := func(observe func()) {
+				t.Helper()
 				gitDir := gitState(t, top)
-				if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
-					t.Fatalf("got %v, want %v", changed, tc.want)
-				}
+				observe()
 				if after := gitState(t, top); after != gitDir {
 					t.Fatalf("observing changed the Git directory: %s", lineDiff(gitDir, after))
 				}
+			}
+			var before *Snapshot
+			unchanged(func() {
+				var err error
+				if before, err = Take(top, nil); err != nil {
+					t.Fatal(err)
+				}
 			})
-		}
+			tc.during(t, top)
+			unchanged(func() {
+				if changed, _ := since(t, top, before); !slices.Equal(changed, tc.want) {
+					t.Fatalf("got %v, want %v", changed, tc.want)
+				}
+			})
+		})
 	}
 }
 
@@ -498,10 +560,12 @@ func gitBool(top, key string, def bool) bool {
 	return strings.TrimSpace(string(out)) == "true"
 }
 
-// gitState lists the files of the Git directory with their sizes and
-// modification times, and the index's bytes. A shared index's time is left
-// out: Git freshens it whenever it reads a split index, status included, so
-// that it does not expire.
+// gitState lists the files of the Git directory with what they hold and
+// their modification times. The times of a shared index and of objects are
+// left out: Git freshens a shared index whenever it reads a split index,
+// status included, and an object whenever it stores one again, so that
+// they do not expire. An object written or changed still shows, by its
+// name or what it holds.
 func gitState(t *testing.T, top string) string {
 	t.Helper()
 	var b strings.Builder
@@ -513,21 +577,21 @@ func gitState(t *testing.T, top string) string {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(d.Name(), "sharedindex.") {
-			fmt.Fprintf(&b, "%s %d\n", path, fi.Size())
-			return nil
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(&b, "%s %d %s\n", path, fi.Size(), fi.ModTime())
+		fmt.Fprintf(&b, "%s %x", path, sha256.Sum256(data))
+		if !strings.HasPrefix(d.Name(), "sharedindex.") && !strings.Contains(filepath.ToSlash(path), "/.git/objects/") {
+			fmt.Fprintf(&b, " %s", fi.ModTime())
+		}
+		b.WriteString("\n")
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	index, err := os.ReadFile(filepath.Join(top, ".git", "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b.String() + string(index)
+	return b.String()
 }
 
 // lineDiff names the lines only one of a and b has.
@@ -610,6 +674,25 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	broken := &Snapshot{Top: t.TempDir()}
 	if _, _, err := broken.held(s.Head); err == nil {
 		t.Fatal("a repository Git cannot read was taken to hold no commit")
+	}
+	// Review of PR #26: a commit the repository lacks is gone even where a
+	// remote it may fetch from has it; asking does not fetch it.
+	first := s.Head
+	put(t, filepath.Join(top, "other"), "o2\n")
+	run(t, top, "commit", "-qam", "2")
+	run(t, top, "config", "uploadpack.allowFilter", "true")
+	url := filepath.ToSlash(top)
+	if !strings.HasPrefix(url, "/") {
+		url = "/" + url
+	}
+	clone := filepath.Join(t.TempDir(), "clone")
+	run(t, top, "clone", "-q", "--depth=1", "--filter=blob:none", "file://"+url, clone)
+	gitDir := gitState(t, clone)
+	if _, ok, err := (&Snapshot{Top: clone}).held(first); ok || err != nil {
+		t.Fatalf("a commit only the remote holds: %v %v", ok, err)
+	}
+	if after := gitState(t, clone); after != gitDir {
+		t.Fatalf("asking changed the Git directory: %s", lineDiff(gitDir, after))
 	}
 }
 

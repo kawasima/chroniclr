@@ -29,6 +29,29 @@ jobs:
       - run: go test ./...
         if: runner.os == 'Windows'
 
+  # The oldest Git Chroniclr runs, as the README says: Ubuntu 22.04's.
+  # The tests run as another user than root, so that a file without
+  # permissions cannot be read.
+  oldest-git:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install Git
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates sudo
+          git --version
+          git --version | grep -q '^git version 2\.34\.'
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Test as a user
+        run: |
+          useradd -m tester
+          chown -R tester "$GITHUB_WORKSPACE"
+          sudo -u tester env PATH="$PATH" HOME=/home/tester go test ./...
+
   # Linux file systems usually tell case apart, so on the test job's runner
   # the tests of names stored in another spelling skip. Here they run in an
   # ext4 directory that folds case and Unicode normalization, as one with

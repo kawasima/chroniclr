@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,10 +17,11 @@ import (
 	"github.com/kawasima/chroniclr/internal/corpustest"
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
+	"github.com/kawasima/chroniclr/internal/testenv"
 )
 
 // TestMain keeps hook state in one directory for the package; each test
-// names sessions of its own (sessionID), so tests run in parallel.
+// names sessions of its own (testenv.SessionID), so tests run in parallel.
 func TestMain(m *testing.M) {
 	// Copied as chroniclr-source-demo, the test binary is the adapter the
 	// acceptance test runs (fakeAdapter).
@@ -46,26 +45,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(&grants, "  - into: example.com/me/%s\n    from: [demo:example.com/me/%s]\n", name, name)
 	}
 	os.WriteFile(filepath.Join(state, "config", "imports.yaml"), []byte(grants.String()), 0o644)
+	done := testenv.Git()
 	code := m.Run()
+	done()
 	os.RemoveAll(state)
 	os.Exit(code)
-}
-
-var (
-	sessions   sync.Map // test and name to session ID
-	sessionSeq atomic.Int64
-)
-
-// sessionID is the session of test t named name, its own even when the test
-// runs again in the same process.
-func sessionID(t *testing.T, name string) string {
-	type key struct {
-		t    *testing.T
-		name string
-	}
-	id, _ := sessions.LoadOrStore(key{t, name}, fmt.Sprintf("%d-%s", sessionSeq.Add(1),
-		regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(t.Name()+"-"+name, "_")))
-	return id.(string)
 }
 
 type result struct {
@@ -534,7 +518,7 @@ func TestRefusedEditCanBeResumedFromAnotherDirectory(t *testing.T) {
 	q := recordJSON(t, repo, `{"text":"How?"}`, "question", "record")
 	id := recordJSON(t, repo, `{`+grounds+`"question":"`+q+`","statement":"Keep it","force":"required","scope":{"include":["src/**"]}}`, "record")
 	hook := func(event map[string]any) string {
-		event["session_id"], event["cwd"] = sessionID(t, "resume"), workspace
+		event["session_id"], event["cwd"] = testenv.SessionID(t, "resume"), workspace
 		raw, _ := json.Marshal(event)
 		var out bytes.Buffer
 		claudecode.Handle(bytes.NewReader(raw), &out)
@@ -634,7 +618,7 @@ func TestSuggestedResolveWorksFromWhereTheAgentIs(t *testing.T) {
 	target := filepath.Join(repo, "src", "A.java")
 	suggested := regexp.MustCompile("`(chroniclr [^`]*resolve --path [^`]*)`")
 	for _, cwd := range []string{workspace, filepath.Join(repo, "src", "deep"), repo} {
-		raw, _ := json.Marshal(map[string]any{"session_id": sessionID(t, filepath.Base(cwd)), "cwd": cwd, "hook_event_name": "PostToolUse",
+		raw, _ := json.Marshal(map[string]any{"session_id": testenv.SessionID(t, filepath.Base(cwd)), "cwd": cwd, "hook_event_name": "PostToolUse",
 			"tool_name": "Read", "tool_input": map[string]any{"file_path": target}})
 		var out bytes.Buffer
 		claudecode.Handle(bytes.NewReader(raw), &out)
@@ -851,7 +835,7 @@ func TestSupersededPreferredDecisionStillBlocksUnreadEdits(t *testing.T) {
 	old := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"question":"`+q+`","statement":"Two types","force":"preferred","scope":{"include":["src/**"]}}`, "record")
 	next := recordJSON(t, dir, `{"rationale":"r","reconsiderWhen":[{"text":"x"}],"statement":"One generic type","scope":{"include":["src/**"]}}`, "supersede", old)
 
-	ev, _ := json.Marshal(map[string]any{"session_id": sessionID(t, "edit"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+	ev, _ := json.Marshal(map[string]any{"session_id": testenv.SessionID(t, "edit"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
 		"tool_input": map[string]any{"file_path": filepath.Join(dir, "src", "A.java")}})
 	r := run(t, dir, string(ev), nil, "hook")
 	if r.code != 0 {
@@ -906,7 +890,7 @@ func TestARaiseIsWhatSupersedeKeeps(t *testing.T) {
 	if out := run(t, dir, "", nil, "explain", d).stdout; !strings.Contains(out, "Force: preferred.") || !strings.Contains(out, "on the decision, raising its force to preferred") {
 		t.Fatalf("explain does not say the force was raised:\n%s", out)
 	}
-	ev, _ := json.Marshal(map[string]any{"session_id": sessionID(t, "raise"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
+	ev, _ := json.Marshal(map[string]any{"session_id": testenv.SessionID(t, "raise"), "cwd": dir, "hook_event_name": "PreToolUse", "tool_name": "Edit",
 		"tool_input": map[string]any{"file_path": filepath.Join(dir, "src", "A.java")}})
 	if r := run(t, dir, string(ev), nil, "hook"); !strings.Contains(r.stdout, `"permissionDecision":"deny"`) || !strings.Contains(r.stdout, d+" [preferred]") {
 		t.Fatalf("an edit under a raised precedent was not refused: %s", r.stdout)

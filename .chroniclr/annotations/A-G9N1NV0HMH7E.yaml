@@ -1,0 +1,15 @@
+id: A-G9N1NV0HMH7E
+target:
+  decision: D-JNGY9P1H09PK
+text: 'Its condition of reconsidering, a file system that moves no change time on some ordinary writes, may be met: Linux before 6.13 dates a write by a clock that moves once a scheduler tick, and HFS+ and FAT keep times to one or two seconds, so two writes of one size within that leave a dirty file''s metadata as it was, and a snapshot taken between them misses the second. Git guards its own stat data against this by not trusting an entry whose file changed no earlier than the index was written; the identity of a dirty file has no such guard. With Linux 7.2 and on APFS, 1000 rewrites of one size each moved the change time.'
+provenance:
+  source: a Go program rewriting one file in the session's scratchpad, run on macOS and under Linux 7.2, and Linux's multigrain timestamps of 6.13
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: inference
+  revision: git:f87c006
+recorded:
+  at: '2026-12-09T04:05:56Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: f87c006a9569b8b2e26d9179e189f88bb734a359

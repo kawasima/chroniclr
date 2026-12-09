@@ -1,0 +1,15 @@
+id: A-FFSA43KKR2WS
+target:
+  decision: D-GZSYRREB7V9Z
+text: 'The comparison through the throwaway index now refreshes its stat data with update-index --refresh and asks diff-files which files differ, and commits are compared with diff-tree, all plumbing; an index read from a tree holds no stat data, so without the refresh diff-files names files that did not change. This adds one Git process to an observation that compares with the earlier HEAD. Reading current work no longer uses the snapshot''s untracked files: it reads what the files hold through worktree.Stored (D-2329583KR5E2).'
+provenance:
+  source: code:internal/worktree/worktree.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:7e624e8
+recorded:
+  at: '2026-12-09T00:41:26Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 7e624e89581164c3bb42427da1ad9cf525ac6834

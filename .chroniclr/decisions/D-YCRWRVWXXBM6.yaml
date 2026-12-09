@@ -1,0 +1,136 @@
+id: D-YCRWRVWXXBM6
+question: Q-R64ZBC7B2T0C
+statement: 'Current work is what HEAD and the working tree hold that refs/remotes/origin/HEAD does not, for the whole repository: the messages of the commits after their merge base, as Git stores them in UTF-8, searched with every pattern, and the files as git add would store them now (worktree.Stored), searched only with the patterns that find a reference written whole, such as owner/repo#12 or a URL. A reference in the files counts when more files hold it than at the merge base: each file adds one for every reference it holds now and takes one for every reference it held there, each side read on its own and only when it is a regular file of at most 1 MiB holding no NUL byte. Git stores them into a copy of the index after what the index says only to spare Git looking is put aside: no entry stays assumed unchanged, and none skipped where the working tree holds a file. The files observed are those the index tracks and those the status lists as untracked; a file skipped that the working tree does not hold, as a sparse checkout leaves it out, and a place that could not be read, are taken as the index holds them. An operation on the index changes the result only where it changes which files are observed or what Git takes from the index to store a file, such as the mode of a symbolic link checked out as a file or the line endings of what it holds; staging, unstaging and marking entries change nothing. A result with places that could not be read is returned with what was found and marked incomplete. It is computed with the reference patterns of the same refresh, after every kind is described.'
+rationale: 'The canonical branch is what the corpus publishes to, so what is not yet on it is the work a reviewer will merge. The index is how Git finds what a file holds, not what it holds: taking the lines diff-index adds and the files the index holds under no name missed a file marked assume-unchanged or skip-worktree and read a file removed with rm --cached whole, references it already had included. So the whole working tree is read as Git would store it, with the repository''s filters and attributes and no textconv. The index holds two kinds of fact: what spares Git looking, and what Git takes to decide what a file holds, a link''s mode or the line endings it holds, which stays Git''s to use. Of the first, the marks assumed unchanged and skipped are put aside, since Git does not look at a file they mark; the stat data stay, with the index''s time, since Git trusts them only as far as its own rule of when an index can vouch for a file allows. Git stores the files itself: deciding the names, modes and object IDs Chroniclr''s own way gave a name starting with a quote to Git as another file, stored a link checked out as a file as a file, and took out entries with an ID of SHA-1''s length. Counting references by how many files hold them, against the merge base, makes moving or rewording a line add nothing; a set difference over the files changed would depend on which unchanged files were among them. Each side is judged on its own, so a file that grows past the limit takes away what it held and a file that shrinks under it adds what it holds now; skipping both sides when either is over the limit would count neither. In code #333 is as often a CSS colour as an issue, so only references that cannot be mistaken count there.'
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+  - internal/worktree/stored.go
+context: 'D-MV24P441ZXPS read the lines the plumbing diff added and the files the observation found untracked, below the corpus only. A review of PR #26, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that assume-unchanged and skip-worktree files added nothing, that rm --cached read a file''s existing references as new, that files outside a corpus below the top were missed, and that the tests read the developer''s attributes. A design review pasted the same way rejected a set difference over the files with a counterexample of one file cancelling another, rejected comparing a stored blob with the file on disk, and asked that sparse-checkout files not count as deleted and that a result with missing objects be provisional. A third review, pasted the same way, found that Stored, deciding the names, modes and IDs itself, read a file named with a leading quote as another, stored a link checked out under core.symlinks=false as a file, failed in a SHA-256 repository, read an ignored file removed from the index, and took every skipped entry for one a sparse checkout leaves out; a review of the design that followed found that Git''s way of storing a file depends on the index''s mode and line endings, and asked that the guarantee of index independence say so.'
+options:
+- id: O1
+  text: Have Git store every file as git add would, into a copy of the index with what spares Git looking put aside, and count references by how many files hold them, each side judged on its own
+  chosen: true
+- id: O2
+  text: Keep the plumbing diff's added lines and the files the index holds under no name
+  chosen: false
+  rejectedBecause: 'The index stands in for what the files hold: assume-unchanged, skip-worktree and rm --cached change what is found without any file changing.'
+- id: O3
+  text: Count a reference when it is in the files now and in none of them at the merge base
+  chosen: false
+  rejectedBecause: Whether a file whose content did not change is among the files compared changes the result.
+- id: O4
+  text: Compare the blob at the merge base with the file as it is on disk
+  chosen: false
+  rejectedBecause: A clean filter makes the stored blob differ from the file, so a file the filter stores unchanged reads as changed.
+- id: O5
+  text: Skip a file when either side is over the limit or holds a NUL byte
+  chosen: false
+  rejectedBecause: A file that grows past the limit would keep the references it held counted, and one that shrinks under it would add none.
+- id: O6
+  text: Search the lines of a hunk diff of each file
+  chosen: false
+  rejectedBecause: A reference moved within a file or between files reads as added.
+- id: O7
+  text: Build the index from HEAD, decide which names to put in and with what mode, and store the files with hash-object
+  chosen: false
+  rejectedBecause: 'It decides Chroniclr''s own way what Git decides: hash-object reads a name starting with a quote as a quoted name, a file''s mode ignores core.symlinks and core.filemode, an entry is taken out with an ID of one object format, and an ignored file is read.'
+- id: O8
+  text: Take only what the files hold on disk, nothing from the index
+  chosen: false
+  rejectedBecause: Git takes a link's mode and the line endings of what it holds from the index, so the result would not be what git add stores.
+claims:
+- id: C1
+  text: 'TestCurrentWorkIsWhatTheFilesHold passes for a reference added, a new file outside a corpus below the top, an existing reference copied into another file, a line edited, a file moved, a case rename, a commit with Fixes #8 and a file made small from over the limit, and gives the same answer after add -A, rm --cached and assume-unchanged on every file.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+- id: C2
+  text: 'TestStoredIsWhatFilesHoldWhateverTheIndexSays passes, and in each case where Chroniclr does not take files otherwise gives, path by path, the objects git add -A --sparse stores once the index no longer spares Git looking: a new file, names with a line break or a leading quote, an edit staged or not, rm --cached, assume-unchanged, skip-worktree, a real sparse checkout, a link checked out as a file and put in the index again, CRLF under core.autocrlf, a conflict, an ignored file removed from the index, a file replaced by a directory and back, a link out of the tree, a clean filter, and a .gitattributes removed; a respelling in case or normalization finds no change.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+- id: C3
+  text: 'Each of these changes fails a test of internal/worktree or internal/intake: leaving an entry assumed unchanged or skipped, clearing a skip where the file is absent, storing what could not be read, keeping a conflict that could not be read, not opening a dirty file first, adding a name the index holds otherwise, not adding the untracked files, not copying the index, storing without the repository''s objects, ignoring missing objects or the limit, storing a link as a file, reading a NUL, counting the merge base''s side, searching files with every pattern, returning an incomplete result as complete, and a set difference over the files.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/intake ./internal/claudecode ./internal/session
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+- id: C4
+  text: On this repository, worktree.Stored against origin/develop with 48 changed files took about 82 ms.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a timing test run on a clone of kawasima/chroniclr
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+- id: C5
+  text: Git does not find a file dirty when only its .gitattributes rules or the filter they name change, except when the file's stat data is racy and Git hashes it again, so Stored does not read it again as a rule.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: a test case of internal/worktree/names_test.go dropped because it passed or failed by the timing of the index
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Change a filter's program without touching the files and see whether git diff-files names them.
+- id: C6
+  text: TestStoredReadsAnyObjectFormat passes in a SHA-256 repository, TestStoredLeavesWhatCannotBeRead with a file that cannot be read, in conflict or not, and TestStoredTellsWhatTheRepositoryLacks tells a missing object from one over the limit.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:bda236c
+consequences:
+  expected:
+  - A reference written in any file of the repository counts the turn it is written, whatever the index says of the file.
+  - Moving or rewording a line that holds a reference makes nothing due.
+  acceptedTradeoffs:
+  - A side of a file over 1 MiB or holding a NUL byte is not searched.
+  - A file whose rules or filter changed without the file is read as before the change.
+  - A repository without refs/remotes/origin/HEAD cannot tell current work and says so.
+  - A reference only in the text a textconv makes of a file does not count.
+  - Each survey runs about ten Git commands, about 100 ms on this repository.
+  - A file skipped that the working tree does not hold, and a place that could not be read, count as the index holds them.
+  - Removing a link checked out as a file from the index and adding it again makes it a file, whose references count.
+  - A file the index holds under another spelling than the directory stores is stored by the rules of attributes for the index's name.
+  - An ignored file removed from the index is no longer observed, and the references it held are taken away.
+  - Needs Git 2.34 or later, the oldest Git CI tests it with.
+  reversal: Little is built on it beyond the survey, worktree.Stored and their tests; changing it changes which sources are due at once.
+reconsiderWhen:
+- text: Repositories commonly lack origin/HEAD, or publish from a branch other than the remote's default.
+- text: People write short references in code that should make sources due.
+- text: Surveys become noticeably slow in large repositories with many changed files.
+  claims:
+  - C4
+- text: Changing filters or attributes without the files turns out to hide references that matter.
+  claims:
+  - C5
+supersedes:
+- D-2329583KR5E2
+recorded:
+  at: '2026-12-09T04:05:28Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: f87c006a9569b8b2e26d9179e189f88bb734a359

@@ -1,0 +1,10 @@
+id: R-SW8F27RYJNX7
+from: Q-0JAHGS5DA8JY
+to: Q-1NGG4S3DX0YN
+relation: broader
+reason: The settings the observation of a working tree takes are part of the settings every Git command runs with.
+recorded:
+  at: '2026-12-08T14:40:07Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: cec77676c6ed73bb5af14510c91800ce7fd2d561

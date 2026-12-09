@@ -1,0 +1,8 @@
+id: Q-0JAHGS5DA8JY
+text: Which of the repository's Git settings does the observation of a working tree take?
+background: Every Git call of the worktree package reads the repository's configuration. Some settings say what a file holds, such as its mode, line endings and filters; others let Git skip looking at files, trust a file system monitor or a cache, compare stat data in part, or keep its index in another form.
+recorded:
+  at: '2026-12-08T11:49:08Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 9dfc7f11e752fabe603de0f3db981701c205cbe6

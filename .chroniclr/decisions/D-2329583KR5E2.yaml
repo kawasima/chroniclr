@@ -1,0 +1,115 @@
+id: D-2329583KR5E2
+question: Q-R64ZBC7B2T0C
+statement: 'Current work is what HEAD and the working tree hold that refs/remotes/origin/HEAD does not, for the whole repository: the messages of the commits after their merge base, as Git stores them in UTF-8, searched with every pattern, and the files as Git would store them now (worktree.Stored), searched only with the patterns that find a reference written whole, such as owner/repo#12 or a URL. A reference in the files counts when more files hold it than at the merge base: each file adds one for every reference it holds now and takes one for every reference it held there, each side read on its own and only when it is a regular file of at most 1 MiB holding no NUL byte. What the files hold does not depend on the index: as long as the files observed and what they hold stay the same, adding, removing, staging or marking entries changes nothing. A result with places that could not be read is returned with what was found and marked incomplete. It is computed with the reference patterns of the same refresh, after every kind is described.'
+rationale: 'The canonical branch is what the corpus publishes to, so what is not yet on it is the work a reviewer will merge. The index is how Git finds what a file holds, not what it holds: taking the lines diff-index adds and the files the index holds under no name missed a file marked assume-unchanged or skip-worktree and read a file removed with rm --cached whole, references it already had included. So the whole working tree is read as Git would store it, with the repository''s filters and attributes and no textconv. Counting references by how many files hold them, against the merge base, makes moving or rewording a line add nothing, where a set difference over the files would let one file''s removal cancel another''s addition. Each side is judged on its own, so a file that grows past the limit takes away what it held and a file that shrinks under it adds what it holds now; skipping both sides when either is over the limit would count neither. In code #333 is as often a CSS colour as an issue, so only references that cannot be mistaken count there.'
+force: precedent
+scope:
+  include:
+  - internal/intake/intake.go
+  - internal/worktree/stored.go
+context: 'D-MV24P441ZXPS read the lines the plumbing diff added and the files the observation found untracked, below the corpus only. A review of PR #26, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that assume-unchanged and skip-worktree files added nothing, that rm --cached read a file''s existing references as new, that files outside a corpus below the top were missed, and that the tests read the developer''s attributes. A design review pasted the same way rejected a set difference over the files with a counterexample of one file cancelling another, rejected comparing a stored blob with the file on disk, and asked that sparse-checkout files not count as deleted and that a result with missing objects be provisional.'
+options:
+- id: O1
+  text: Read every file as Git would store it now, through a throwaway index and object directory, and count references by how many files hold them, each side judged on its own
+  chosen: true
+- id: O2
+  text: Keep the plumbing diff's added lines and the files the index holds under no name
+  chosen: false
+  rejectedBecause: 'The index stands in for what the files hold: assume-unchanged, skip-worktree and rm --cached change what is found without any file changing.'
+- id: O3
+  text: Count a reference when it is in the files now and in none of them at the merge base
+  chosen: false
+  rejectedBecause: One file losing a reference cancels another gaining it, and a reference moved between files is lost or found by which file is read.
+- id: O4
+  text: Compare the blob at the merge base with the file as it is on disk
+  chosen: false
+  rejectedBecause: A clean filter makes the stored blob differ from the file, so a file the filter stores unchanged reads as changed.
+- id: O5
+  text: Skip a file when either side is over the limit or holds a NUL byte
+  chosen: false
+  rejectedBecause: A file that grows past the limit would keep the references it held counted, and one that shrinks under it would add none.
+- id: O6
+  text: Search the lines of a hunk diff of each file
+  chosen: false
+  rejectedBecause: A reference moved within a file or between files reads as added.
+claims:
+- id: C1
+  text: 'TestCurrentWorkIsWhatTheFilesHold passes for a reference added, a new file outside a corpus below the top, an existing reference copied into another file, a line edited, a file moved, a case rename, a commit with Fixes #8 and a file made small from over the limit, and gives the same answer after add -A, rm --cached and assume-unchanged on every file.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/intake/intake_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C2
+  text: TestStoredIsWhatFilesHoldWhateverTheIndexSays passes for a new file, a line break in a name, a file over the limit, an edit staged or not, rm --cached, assume-unchanged, skip-worktree, a file a sparse checkout leaves out, a respelling in case or normalization, a file replaced by a directory and back, a directory replaced by a link out of the tree, a clean filter, and a .gitattributes removed, and leaves the Git directory as it was.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/names_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C3
+  text: 'Each of these changes fails a test of internal/worktree or internal/intake: leaving out the other names of a file, the sparse check, the check that a name is spelled as stored, the missing objects, the limit, the check for a regular file, the NUL check, counting the merge base''s side, searching files with every pattern, returning an incomplete result as complete, and a set difference over the files.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/intake ./internal/claudecode ./internal/session
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C4
+  text: On this repository, worktree.Stored against origin/develop with 43 changed files took about 107 ms.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a timing test run on a clone of kawasima/chroniclr
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:7e624e8
+- id: C5
+  text: Git does not find a file dirty when only its .gitattributes rules or the filter they name change, except when the file's stat data is racy and Git hashes it again, so Stored does not read it again as a rule.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: a test case of internal/worktree/names_test.go dropped because it passed or failed by the timing of the index
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Change a filter's program without touching the files and see whether git diff-files names them.
+consequences:
+  expected:
+  - A reference written in any file of the repository counts the turn it is written, whatever the index says of the file.
+  - Moving or rewording a line that holds a reference makes nothing due.
+  acceptedTradeoffs:
+  - A side of a file over 1 MiB or holding a NUL byte is not searched.
+  - A file whose rules or filter changed without the file is read as before the change.
+  - A file a sparse checkout leaves out of the working tree counts as HEAD holds it.
+  - A repository without refs/remotes/origin/HEAD cannot tell current work and says so.
+  - A reference only in the text a textconv makes of a file does not count.
+  - Each survey runs about ten Git commands, about 100 ms on this repository.
+  - Needs Git 2.33 or later, for rev-list --no-commit-header.
+  reversal: Little is built on it beyond the survey, worktree.Stored and their tests; changing it changes which sources are due at once.
+reconsiderWhen:
+- text: Repositories commonly lack origin/HEAD, or publish from a branch other than the remote's default.
+- text: People write short references in code that should make sources due.
+- text: Surveys become noticeably slow in large repositories with many changed files.
+  claims:
+  - C4
+- text: Changing filters or attributes without the files turns out to hide references that matter.
+  claims:
+  - C5
+supersedes:
+- D-MV24P441ZXPS
+recorded:
+  at: '2026-12-09T00:40:35Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 7e624e89581164c3bb42427da1ad9cf525ac6834

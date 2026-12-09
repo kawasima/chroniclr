@@ -1,0 +1,145 @@
+id: D-B5DTTR110VA1
+question: Q-0JAHGS5DA8JY
+statement: 'Every Git call of the worktree package takes one list of settings (worktree observation), chosen by what a setting means: the repository''s settings of what a file holds, such as core.fileMode, core.symlinks, line endings and filters, stay its own, and those of how Git spares itself the work of looking are turned off, so that Git takes nothing from a file system monitor or an untracked cache, sets no marks of files assumed unchanged, compares stat data in full (core.trustctime, core.checkStat), writes no shared index, and warns only of what it could not read. A setting of how an index is stored is turned off only where it writes outside the throwaway index. Each setting in the list fails a test when it is taken out.'
+rationale: 'Git gives a file its meaning, but whether the observation is complete is not Git''s to decide: a setting that lets Git skip looking makes a file it did not look at count as unchanged. Overrides kept at each call drifted: the status turned off two settings, the throwaway index six, and neither turned off core.trustctime or core.checkStat, with either of which the status missed a rewritten file. Keeping only the settings a test shows to matter is a way to check the list, not to choose it: the two found by reading what each setting means were ones no test had tried. One list at the one place Git is run leaves no call without it. The observation writes no index but the throwaway one, so a setting of how an index is stored matters only where it writes elsewhere, as core.splitIndex does and index.sparse does not.'
+force: precedent
+scope:
+  include:
+  - internal/worktree/**
+context: 'On PR #26 a mutation survey found that removing core.untrackedCache or index.sparse from the throwaway index''s overrides, or core.fsmonitor from the status''s, failed no test. The person asked for a design that would not be a fix of the case at hand. A first proposal put the overrides in one list and kept those a test showed to matter. A review of that proposal, pasted into the session without an author, pointed out that the one place Git runs is gitWarned, that choosing settings by whether a test fails is not a rule for choosing them, that core.trustctime=false made git status miss a change in Git 2.47.3 and core.checkStat=minimal could too, and that reading a split index freshens its shared index file whatever is set.'
+criteria:
+- id: K1
+  text: A setting by which Git spares itself the work of looking never decides what is observed
+  priority: must
+- id: K2
+  text: The repository's settings of what a file holds stay what Git compares by
+  priority: must
+- id: K3
+  text: Every Git call of the package observes alike
+  priority: high
+- id: K4
+  text: Each setting turned off fails a test when it is not
+  priority: high
+options:
+- id: O1
+  text: One list for every Git call, at the one place Git is run, chosen by what each setting means, each entry held by a test
+  chosen: true
+- id: O2
+  text: Overrides at each call, added where a defect was found
+  chosen: false
+  rejectedBecause: The calls drifted apart, and neither had core.trustctime or core.checkStat, which make the status miss a rewritten file.
+- id: O3
+  text: Keep in the list only the settings a test shows to matter
+  chosen: false
+  rejectedBecause: 'It checks the list rather than choosing it: core.trustctime and core.checkStat had no test until what they mean was read.'
+- id: O4
+  text: Run Git with none of the repository's configuration
+  chosen: false
+  rejectedBecause: File modes, symbolic links, line endings and filters decide what Git takes a file to hold; without them the comparison is not Git's.
+- id: O5
+  text: Turn off index.sparse too, as a setting of how an index is kept
+  chosen: false
+  rejectedBecause: The observation writes no index but the throwaway one, which holds no entry to make sparse; with a real sparse index it changes neither the status nor the comparison.
+arguments:
+- option: O1
+  criterion: K1
+  stance: pro
+  text: With the list, the status finds the files a monitor, a stat comparison in part or marks would have it miss.
+  claims:
+  - C1
+  - C3
+- option: O1
+  criterion: K4
+  stance: pro
+  text: Removing any one setting from the list fails a test.
+  claims:
+  - C6
+- option: O2
+  criterion: K1
+  stance: con
+  text: The status missed a rewritten file under core.trustctime=false or core.checkStat=minimal.
+  claims:
+  - C3
+- option: O5
+  criterion: K3
+  stance: con
+  text: It would be a setting in the list that no observation shows to matter.
+  claims:
+  - C4
+claims:
+- id: C1
+  text: With a file system monitor hook that reports no change, after the person's own git status, git status without core.fsmonitor=false lists no change for an edited tracked file; the throwaway comparison lists it either way but runs the hook.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: With core.untrackedCache and status.showUntrackedFiles=all set, after the person's own git status, git status without core.untrackedCache=false says nothing of a .gitignore it cannot read; without status.showUntrackedFiles=all, a status listing every untracked file does not use the cache.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C3
+  text: After the person's own git status recorded a file's stat data, git status lists the file rewritten in place with its size and modification time put back under Git's defaults but not under core.trustctime=false or core.checkStat=minimal; replaced by a new file with its times put back, it is not listed under core.checkStat=minimal.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C4
+  text: With a sparse index built by git sparse-checkout in cone mode with --sparse-index, index.sparse=false changes neither git status nor the comparison through a throwaway index, and the Git directory is left as it was.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C5
+  text: Under Git's defaults, git status lists no change for a file rewritten with its size and modification time put back within the second the index was written.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a scratch repository with git 2.54.0 (Apple Git-157)
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C6
+  text: Removing any one of the seven settings from the list fails a test of internal/worktree.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: mutation runs of go test ./internal/worktree ./internal/session ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:9dfc7f1
+consequences:
+  expected:
+  - A file system monitor the repository names is never run by the observation.
+  - Settings a person keeps to spare Git work make the observation no less complete.
+  acceptedTradeoffs:
+  - Git reads every directory and every file's stat data at each observation, slower in large trees than with a monitor or a cache.
+  - Reading a split index still freshens the time of its shared index file.
+  - The programs a filter names are still run.
+  - A file rewritten with its size and modification time put back within the second the index was written is missed, as Git's defaults miss it.
+  - The test of core.trustctime waits for the clock to pass a second.
+reconsiderWhen:
+- text: Git gains a setting by which it spares itself looking at files, or one that writes outside the index when an index is read or written.
+- text: A setting taken as what a file holds turns out to let Git skip looking at a file.
+- text: Git starts to keep a cache for a status listing every untracked file without being set to.
+  claims:
+  - C2
+recorded:
+  at: '2026-12-08T11:49:32Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 9dfc7f11e752fabe603de0f3db981701c205cbe6
