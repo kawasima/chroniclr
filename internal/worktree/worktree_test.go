@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"github.com/kawasima/chroniclr/internal/testenv"
@@ -559,12 +560,12 @@ func gitBool(top, key string, def bool) bool {
 	return strings.TrimSpace(string(out)) == "true"
 }
 
-// gitState lists the files of the Git directory with their sizes and
-// modification times, and the index's bytes. The times of a shared index
-// and of objects are left out: Git freshens a shared index whenever it
-// reads a split index, status included, and an object whenever it stores
-// one again, so that they do not expire. An object written or changed
-// still shows, by its name or size.
+// gitState lists the files of the Git directory with what they hold and
+// their modification times. The times of a shared index and of objects are
+// left out: Git freshens a shared index whenever it reads a split index,
+// status included, and an object whenever it stores one again, so that
+// they do not expire. An object written or changed still shows, by its
+// name or what it holds.
 func gitState(t *testing.T, top string) string {
 	t.Helper()
 	var b strings.Builder
@@ -576,21 +577,21 @@ func gitState(t *testing.T, top string) string {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(d.Name(), "sharedindex.") || strings.Contains(filepath.ToSlash(path), "/.git/objects/") {
-			fmt.Fprintf(&b, "%s %d\n", path, fi.Size())
-			return nil
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(&b, "%s %d %s\n", path, fi.Size(), fi.ModTime())
+		fmt.Fprintf(&b, "%s %x", path, sha256.Sum256(data))
+		if !strings.HasPrefix(d.Name(), "sharedindex.") && !strings.Contains(filepath.ToSlash(path), "/.git/objects/") {
+			fmt.Fprintf(&b, " %s", fi.ModTime())
+		}
+		b.WriteString("\n")
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	index, err := os.ReadFile(filepath.Join(top, ".git", "index"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b.String() + string(index)
+	return b.String()
 }
 
 // lineDiff names the lines only one of a and b has.

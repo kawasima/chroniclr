@@ -1,6 +1,9 @@
 package worktree
 
 import (
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -914,8 +917,8 @@ func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 			if runtime.GOOS == "windows" {
 				t.Skip("no quote in a name here")
 			}
-			put(t, filepath.Join(top, "sub", `"b"`), "quoted\n")
-		}, map[string]string{`sub/"b"`: "quoted\n"}, false},
+			put(t, filepath.Join(top, `"b"`), "quoted\n")
+		}, map[string]string{`"b"`: "quoted\n"}, false},
 		{"a symbolic link checked out as a file", link, map[string]string{}, false},
 		{"a symbolic link checked out as a file, put in the index again", func(t *testing.T, top string) {
 			link(t, top)
@@ -1148,13 +1151,102 @@ func TestStoredLeavesWhatCannotBeRead(t *testing.T) {
 			if !errors.As(err, &inc) || inc.Unknown["sub/a"] == "" {
 				t.Fatalf("a file that cannot be read: %v", err)
 			}
+			other := false
 			for _, ch := range changes {
 				if ch.Path == "sub/a" && ch.After.ID != "" {
 					t.Errorf("stored what could not be read: %+v", ch)
 				}
-				if ch.Path == "other" && string(ch.After.Data) != "o2\n" {
-					t.Errorf("the rest of the tree: %+v", ch)
+				if ch.Path == "other" {
+					other = string(ch.After.Data) == "o2\n"
 				}
+			}
+			if !other {
+				t.Errorf("the rest of the tree is not stored: %+v", changes)
+			}
+		})
+	}
+}
+
+// Review of PR #26 (F23): Git takes an entry whose file changed no earlier
+// than the index was written to say nothing of what the file holds, and
+// reads the file; Stored keeps that, though Git writes its copy of the
+// index again before it stores the files.
+func TestStoredReadsWhatTheIndexCannotVouchFor(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	run(t, top, "update-index", "--assume-unchanged", "other")
+	a, index := filepath.Join(top, "sub", "a"), filepath.Join(top, ".git", "index")
+	then := time.Now().Add(-time.Hour)
+	put(t, a, "x\n")
+	os.Chtimes(a, then, then)
+	run(t, top, "update-index", "sub/a")
+	restate(t, index, "sub/a", strings.TrimSpace(gitOut(t, top, "rev-parse", "HEAD:sub/a")))
+	os.Chtimes(index, then, then)
+	changes, err := Stored(top, "HEAD", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Path != "sub/a" || string(changes[0].After.Data) != "x\n" {
+		t.Fatalf("%+v", changes)
+	}
+}
+
+// restate gives the entry for name in the index at path the object id,
+// keeping the stat data Git recorded for the file, as an index written in
+// the second the file changed would hold it.
+func restate(t *testing.T, path, name, id string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil || binary.BigEndian.Uint32(data[4:]) != 2 {
+		t.Fatalf("not an index of version 2: %v", err)
+	}
+	off := 12
+	for range binary.BigEndian.Uint32(data[8:]) {
+		n := int(binary.BigEndian.Uint16(data[off+60:]) & 0xfff)
+		if string(data[off+62:off+62+n]) == name {
+			if _, err := hex.Decode(data[off+40:off+60], []byte(id)); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha1.Sum(data[:len(data)-20])
+			copy(data[len(data)-20:], sum[:])
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		off += (62 + n + 8) &^ 7
+	}
+	t.Fatalf("no entry for %s", name)
+}
+
+// Review of PR #26 (F24): the path of the repository is data, which Git
+// is given and hands back whole, whatever it holds.
+func TestStoredFindsTheRepositoryWhateverItsPath(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"line\nbreak", "trailing\n", `"quoted`, "list" + string(os.PathListSeparator) + "separator", "tab\tx", ` space`, `back\slash`} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			t.Parallel()
+			if runtime.GOOS == "windows" && strings.ContainsAny(name, "\n\t\"\\") {
+				t.Skip("no such name here")
+			}
+			base, _ := filepath.EvalSymlinks(t.TempDir())
+			top := filepath.Join(base, name, "r")
+			put(t, filepath.Join(top, "a"), "a\n")
+			put(t, filepath.Join(top, "b"), "b\n")
+			run(t, top, "init", "-q", "--template=")
+			run(t, top, "add", ".")
+			run(t, top, "commit", "-qm", "init")
+			put(t, filepath.Join(top, "a"), "a2\n")
+			changes, err := Stored(top, "HEAD", 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(changes) != 1 || changes[0].Path != "a" || string(changes[0].After.Data) != "a2\n" {
+				t.Fatalf("%+v", changes)
+			}
+			s, err := Take(top, nil)
+			if err != nil || len(s.Dirty) != 1 || len(s.Unknown) > 0 {
+				t.Fatalf("%v %+v", err, s)
 			}
 		})
 	}

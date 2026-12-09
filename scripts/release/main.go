@@ -61,7 +61,7 @@ func run(before string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Chdir(strings.TrimSpace(string(top))); err != nil {
+	if err := os.Chdir(strings.TrimSuffix(string(top), "\n")); err != nil {
 		return err
 	}
 	now, err := rule(".")

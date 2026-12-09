@@ -86,18 +86,16 @@ func (s *Snapshot) stored(base string, limit int) ([]Change, error) {
 	if err := os.Mkdir(objects, 0o700); err != nil {
 		return nil, err
 	}
-	out, err := git(s.Top, "rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "index")
+	own, err := s.gitPath("objects")
 	if err != nil {
 		return nil, err
 	}
-	own, ownIndex, _ := strings.Cut(strings.TrimSuffix(string(out), "\n"), "\n")
+	ownIndex, err := s.gitPath("index")
+	if err != nil {
+		return nil, err
+	}
 	index := filepath.Join(tmp, "index")
-	switch held, err := os.ReadFile(ownIndex); {
-	case err == nil:
-		if err := os.WriteFile(index, held, 0o600); err != nil {
-			return nil, err
-		}
-	case !errors.Is(err, fs.ErrNotExist):
+	if err := copyIndex(ownIndex, index); err != nil {
 		return nil, err
 	}
 	env := []string{"GIT_INDEX_FILE=" + index, "GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + alternate(own)}
@@ -173,7 +171,7 @@ func (s *Snapshot) stored(base string, limit int) ([]Change, error) {
 			return nil, err
 		}
 	}
-	out, err = run("", "diff-index", "--cached", "-z", "--no-abbrev", base)
+	out, err := run("", "diff-index", "--cached", "-z", "--no-abbrev", base)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +283,45 @@ func read(run func(string, ...string) ([]byte, error), ids []string, limit int) 
 // alternate writes dir as an entry of GIT_ALTERNATE_OBJECT_DIRECTORIES,
 // whose entries are separated as PATH is, quoted as C quotes a string
 // where it holds the separator or starts with a quote.
+// gitPath returns the absolute path of name in the Git directory, as Git
+// would use it, asked for alone: a path may hold a line break, so Git's
+// answer is one path and its last line break.
+func (s *Snapshot) gitPath(name string) (string, error) {
+	out, err := git(s.Top, "rev-parse", "--path-format=absolute", "--git-path", name)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+// copyIndex copies the index at from, if there is one, to to, with its
+// modification time, both read from one open file, so of one index. Git
+// takes an entry whose file changed no earlier than the index was written
+// to say nothing of what the file holds, and reads the file: a copy dated
+// now would have Git trust what the user's index does not.
+func copyIndex(from, to string) error {
+	f, err := os.Open(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	held, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(to, held, 0o600); err != nil {
+		return err
+	}
+	return os.Chtimes(to, fi.ModTime(), fi.ModTime())
+}
+
 func alternate(dir string) string {
 	if !strings.ContainsRune(dir, os.PathListSeparator) && !strings.HasPrefix(dir, `"`) {
 		return dir
