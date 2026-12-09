@@ -226,55 +226,101 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	}
 }
 
-// A file system keeps times in steps, so a file written again within the
-// step of its last write may keep its metadata: a file whose change time
-// had not settled when a snapshot began is compared by what it holds,
-// whether it has settled at the next snapshot or not.
-func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T) {
-	t.Parallel()
-	top := repo(t)
-	put(t, filepath.Join(top, "n"), "n1\n")
-	then, err := Take(top, nil)
+// changedAt returns when rel in s last changed, as the file system says,
+// and skips where it keeps no change time.
+func changedAt(t *testing.T, s *Snapshot, rel string) time.Time {
+	t.Helper()
+	path := filepath.Join(s.Top, filepath.FromSlash(rel))
+	m, changed, err := metadata(path, mustStat(t, path))
+	if err != nil || m == "" {
+		t.Skipf("no change time on this file system: %v", err)
+	}
+	return changed
+}
+
+// identified identifies rel in s as a snapshot would that began when it
+// last changed, its change time not settled, or once it had settled,
+// whenever the test runs.
+func identified(t *testing.T, s *Snapshot, rel string, settledThen bool) File {
+	t.Helper()
+	s.start = changedAt(t, s, rel)
+	if settledThen {
+		s.start = s.start.Add(settled + time.Second)
+	}
+	f, err := s.file(rel)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := then.Dirty["n"]
-	if f.Meta == "" || f.Sum == "" {
-		t.Skipf("no change time on this file system: %+v", f)
-	}
-	other := File{Meta: f.Meta, Sum: strings.Repeat("0", len(f.Sum))}
+	return f
+}
+
+// A file system keeps times in steps, so a file written again within the
+// step of its last write may keep its metadata: a file whose change time
+// had not settled when a snapshot began is compared by what it holds,
+// whether it has settled at the next snapshot or not; one gone by then is
+// gone, and one that cannot be read is told by its metadata alone.
+func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
-		name        string
-		then        File
-		settledNow  bool
-		wantChanged bool
+		name       string
+		then       func(File) File
+		settledNow bool
+		gone       bool
+		unreadable bool
+		changed    bool
 	}{
-		{"same, not settled now", f, false, false},
-		{"same, settled now", f, true, false},
-		{"other, not settled now", other, false, true},
-		{"other, settled now", other, true, true},
-		{"settled then", File{Meta: f.Meta}, false, false},
+		{"same, not settled now", nil, false, false, false, false},
+		{"same, settled now", nil, true, false, false, false},
+		{"other, not settled now", other, false, false, false, true},
+		{"other, settled now", other, true, false, false, true},
+		{"settled then", func(f File) File { return File{Meta: f.Meta} }, false, false, false, false},
+		{"gone since", nil, true, true, false, true},
+		// Hashed then, as a file read before its permissions changed;
+		// unchanged since, it cannot be read now.
+		{"cannot be read now", other, true, false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			before := *then
-			before.Dirty = map[string]File{"n": c.then}
+			t.Parallel()
+			top := repo(t)
+			path := filepath.Join(top, "n")
+			put(t, path, "n1\n")
+			if c.unreadable {
+				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+					t.Skip("permissions do not keep a file from being read here")
+				}
+				os.Chmod(path, 0)
+				t.Cleanup(func() { os.Chmod(path, 0o644) })
+			}
+			then, err := Take(top, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := identified(t, then, "n", false)
+			if c.then != nil {
+				f = c.then(f)
+			}
+			then.Dirty = map[string]File{"n": f}
 			now, err := take(top, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.settledNow {
-				now.Dirty["n"] = File{Meta: now.Dirty["n"].Meta}
+			now.Dirty["n"] = identified(t, now, "n", c.settledNow)
+			if c.gone {
+				os.Remove(path)
 			}
-			changed, err := now.since(&before)
-			if err != nil {
-				t.Fatal(err)
+			changed, err := now.since(then)
+			if err != nil || len(now.Unknown) > 0 {
+				t.Fatalf("%v %v", now.Unknown, err)
 			}
-			if changed["n"] != c.wantChanged {
+			if changed["n"] != c.changed {
 				t.Fatalf("changed %v", changed)
 			}
 		})
 	}
 }
+
+// other is f with the hash of other content.
+func other(f File) File { return File{Meta: f.Meta, Sum: strings.Repeat("0", 64)} }
 
 // A file whose change time settled before the snapshot began is not read:
 // a large untracked file costs nothing to record.
@@ -286,17 +332,15 @@ func TestAFileWhoseTimeSettledIsNotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Dirty["n"].Meta == "" {
-		t.Skip("no change time on this file system")
-	}
+	changed := changedAt(t, s, "n")
 	for _, c := range []struct {
 		start time.Time
 		read  bool
-	}{{time.Now().Add(time.Hour), false}, {time.Now(), true}} {
+	}{{changed.Add(settled + time.Second), false}, {changed.Add(settled), true}, {changed, true}} {
 		s.start = c.start
 		f, err := s.file("n")
 		if err != nil || (f.Sum != "") != c.read {
-			t.Fatalf("began %v: %+v %v", c.start, f, err)
+			t.Fatalf("began %v after the change: %+v %v", c.start.Sub(changed), f, err)
 		}
 	}
 }

@@ -466,7 +466,10 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 		if !ok && !s.holds(rel) {
 			g, ok = File{Sum: "absent"}, true
 		}
-		if !ok {
+		at := rel
+		if ok {
+			at = k
+		} else {
 			var err error
 			if g, err = s.file(rel); err != nil {
 				s.hide(rel, err)
@@ -474,13 +477,10 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 			}
 		}
 		// The metadata it held then were not settled, so they do not tell
-		// what it held: what it holds now is hashed and compared.
+		// what it held: it is identified again, by what it holds.
 		if f.Meta != "" && f.Sum != "" && g.Meta == f.Meta && g.Sum == "" {
-			fi, err := s.stat(rel)
-			if err == nil {
-				g.Sum, err = hash(filepath.Join(s.Top, filepath.FromSlash(rel)), fi)
-			}
-			if err != nil {
+			var err error
+			if g, err = s.identify(at, true); err != nil {
 				s.hide(rel, err)
 				continue
 			}
@@ -985,7 +985,11 @@ func field(e string, n int) string {
 // could not be examined was not observed, so it is an error, not a state
 // of the file: a snapshot that held it would make two different contents
 // look the same. The caller keeps the file as unknown (hide).
-func (s *Snapshot) file(rel string) (File, error) {
+func (s *Snapshot) file(rel string) (File, error) { return s.identify(rel, false) }
+
+// identify is file, which, with hashed, hashes what the file holds
+// whatever its change time.
+func (s *Snapshot) identify(rel string, hashed bool) (File, error) {
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
 	fi, err := s.stat(rel)
 	if absent(err) {
@@ -1004,14 +1008,16 @@ func (s *Snapshot) file(rel string) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	if meta != "" && changed.Before(s.start.Add(-settled)) {
+	if meta != "" && !hashed && changed.Before(s.start.Add(-settled)) {
 		return File{Meta: meta}, nil
 	}
-	// A file that cannot be read is told by its metadata alone, as it
-	// was before they settled.
+	// A file gone since it was examined is absent, and one that cannot be
+	// read is told by its metadata alone, as it was before they settled.
 	switch sum, err := hash(path, fi); {
 	case err == nil:
 		return File{Meta: meta, Sum: sum}, nil
+	case absent(err):
+		return File{Sum: "absent"}, nil
 	case meta != "":
 		return File{Meta: meta}, nil
 	default:
