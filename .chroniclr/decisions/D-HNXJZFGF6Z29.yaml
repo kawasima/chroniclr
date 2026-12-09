@@ -1,4 +1,4 @@
-id: D-KS0Q9BRMS23F
+id: D-HNXJZFGF6Z29
 question: Q-E78E1ADY1DKG
 statement: 'Find changes from the Git working tree between observations held by the session''s work, not by a turn or a command: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, and by a hash of its content too where that time is not two seconds older than when the observation began and the file can be read, by which it is compared at the next observation, its content hashed then if need be; where there is no change time, by a hash of its content alone; a file that cannot be examined is not known: it is compared with nothing, reported as changed when it could be examined at one of two observations only, and the rest of the tree is observed. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
 rationale: A file that cannot be examined says nothing about the other files. Failing the observation for it discarded the changes found elsewhere in the same command, and a file dirty before and unreadable now kept the whole tree unobserved for as long as it stayed so. Keeping it as unknown, compared with nothing, loses only what it holds, and the session tells the tree as partly unobserved. A file system keeps times in steps, Linux before 6.13 one scheduler tick, HFS+ a second and FAT two, so a file written again within the step of its last write, to the same size, keeps its metadata, and an observation between the two writes missed the second. Git guards its own stat data the same way, reading a file that changed no earlier than its index was written; two seconds after the observation began, the step of the coarsest file system supported, a later write cannot keep the time of an earlier one, so only files written just before are read, at most once more.
@@ -59,7 +59,7 @@ consequences:
   acceptedTradeoffs:
   - Each file written in the two seconds before an observation is read once more, a large untracked one included.
   - A file that cannot be read, and a file on a file system whose clock is more than two seconds behind the hooks', are still identified by their metadata alone.
-  reversal: Undoing it would leave the identity of a dirty file to its metadata alone again; little else is built on the hash.
+  reversal: Every check after a change, the session's snapshots and the worktree package are built on finding changes from the Git working tree between observations, and the identity of a dirty file is kept in the session's state. Undoing it means rewriting how changes are found, that state and the worktree tests.
 reconsiderWhen:
 - text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
 - text: git status makes each Bash command noticeably slower on a large repository.
@@ -68,7 +68,7 @@ reconsiderWhen:
 supersedes:
 - D-JNGY9P1H09PK
 recorded:
-  at: '2026-12-09T04:58:42Z'
+  at: '2026-12-09T05:04:06Z'
   by: agent:claude-code
   session: 444836e4-2e60-4bad-8724-1b44f95d3b58
-  baseCommit: 2462af2e84a0f3741bb809b16ecf558c409dd3d2
+  baseCommit: 5e44336662e5e853c9da344fba66a3339d17c211
