@@ -1,0 +1,87 @@
+id: D-3RESGZ0XMRKM
+question: Q-8RG9WEBRCS0Y
+statement: 'A hook ends within the timeout hooks.json gives each hook, 60 seconds, and counts its bounds from its start. It tries the session''s lock, and the lock of pruning, without waiting until 10 seconds have passed, and a hook that cannot have it says so in its output and writes nothing. Every Git command it runs shares one context ending at 45 seconds, at which Git is killed, with its process group on Unix, and the hook waits at most a second more for output a process that left the group holds. What a killed command printed is not an answer: a tree whose observation ran out of time keeps its last snapshot and why it failed, the trees observed before keep what was found, and the state is saved, which the context does not bound. Reading files of the tree and saving the state are not bounded.'
+rationale: 'Claude Code stops a hook at its timeout, 30 seconds for a prompt and 600 for other events unless hooks.json says otherwise, and a hook stopped saves nothing: what it observed of every tree is lost and the next hook observes again from the same snapshot, which may wait the same way. Stating 60 seconds for every hook gives one bound to count back from. A hook runs several Git commands in several trees, so bounds given to each command would add up past it; one deadline for the work, with room left before the timeout, lets the hook save what it found and say why the rest failed. Git runs programs, filters, aliases and shells, that hold its output after Git is killed, so killing Git alone leaves the hook waiting on the pipe; killing the group reaches what stays in it, and the wait after the kill bounds what left it. A lock that is held is held by a hook of the same session that may itself be stopped, so waiting for it without end makes every later hook wait too; a hook that cannot have it cannot write the state safely, so it tells and writes nothing. Reads of the tree go through fsread, which does not wait on a FIFO; a file system that stops answering stops the hook until Claude Code does, as a read cannot be abandoned without leaving its goroutine blocked.'
+force: precedent
+scope:
+  include:
+  - internal/gitcmd/**
+  - internal/filelock/**
+  - internal/claudecode/hooks.go
+  - plugin/hooks/hooks.json
+  - internal/session/state.go
+  - internal/worktree/worktree.go
+  - internal/worktree/stored.go
+  exclude:
+  - '**/*_test.go'
+context: 'A comprehensive review of 91f131f on PR #27 found that git status waits without end when a FIFO stands where it reads .gitignore, and that no Git command of Chroniclr had a deadline. A design review the person pasted approved fixing it in the same pull request, with 60 seconds in hooks.json, 10 seconds for the lock and 45 for the work counted from the hook''s start, a process group killed on Unix, and what was observed before the deadline saved with the failure of the rest.'
+options:
+- id: O1
+  text: Count a lock bound and a work bound from the hook's start, within a timeout stated in hooks.json; kill Git's process group at the work bound and save what was found
+  chosen: true
+- id: O2
+  text: Rely on Claude Code's timeout alone
+  chosen: false
+  rejectedBecause: A hook stopped saves nothing, so the trees it observed are observed again from the same snapshot, and it says nothing of why.
+- id: O3
+  text: Give each Git command a timeout of its own
+  chosen: false
+  rejectedBecause: A hook runs several commands in several trees, whose timeouts add up past the hook's.
+- id: O4
+  text: Kill Git alone at the deadline
+  chosen: false
+  rejectedBecause: A program Git started holds its output, and the hook waits on the pipe until that program ends.
+- id: O5
+  text: Wait for the session's lock without end
+  chosen: false
+  rejectedBecause: A hook holding it may be stopped by Claude Code only at its timeout, and every hook of the session after it waits as long.
+claims:
+- id: C1
+  text: git status waits without end when a FIFO stands at the path of .gitignore.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of 91f131f (PR #27, "包括的再レビュー") pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: Claude Code stops a UserPromptSubmit hook after 30 seconds and other hooks after 600 by default, and takes a timeout for each hook from hooks.json.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'design review of PR #27 pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C3
+  text: 'Each of these changes fails a test: running Git without the context, not killing the process group, no wait after the kill, taking what a killed command printed as its answer, a nested repository''s snapshot taken past the deadline, a comparison finished past it, a lock that ignores its context, and a hook that waits for the lock by the work bound or without one.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/gitcmd ./internal/worktree ./internal/session ./internal/filelock ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d6a5bc2
+consequences:
+  expected:
+  - A tree where Git waits on a FIFO or a filter fails its observation within 45 seconds and is told, and the other trees are observed.
+  - A hook that cannot have the session's lock in 10 seconds says so and leaves the state as it was.
+  acceptedTradeoffs:
+  - On Windows only Git is killed, and a program it started that holds its output keeps the hook waiting a second more.
+  - A program Git started that left its process group may outlive the hook.
+  - A file system that stops answering stops the hook until Claude Code does, which then saves nothing.
+  - A tree whose observation takes longer than 45 seconds is never observed, and is told as failing at each hook.
+  reversal: Undoing it would take the context out of the session's, the worktree's and intake's functions and their tests, and the timeout out of hooks.json; nothing else is built on it.
+reconsiderWhen:
+- text: Claude Code changes how it stops a hook at its timeout, or what a hook may say when it is stopped.
+  claims:
+  - C2
+- text: Observing a tree within 45 seconds turns out too short for repositories the hooks are used in.
+- text: Go lets a read of a file be abandoned without leaving a goroutine blocked.
+recorded:
+  at: '2026-12-09T08:18:57Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 2f31fa160b88e7310551aaae28c6ce8feb8229f1

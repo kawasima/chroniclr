@@ -1,0 +1,113 @@
+id: D-9X9RKSAFP1CM
+question: Q-E78E1ADY1DKG
+statement: 'Find changes from the Git working tree between observations held by the session''s work, not by a turn or a command: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, and by a hash of its content too where that time is not two seconds older than when the observation began and the file can be read, by which it is compared at the next observation, its content hashed then if need be, and not known when it cannot be read then; where there is no change time, by a hash of its content alone; a file that cannot be examined is not known: it is compared with nothing, reported as changed when it could be examined at one of two observations only, and the rest of the tree is observed. A file is examined and read in one place, and what was read counts only when its path holds afterwards the same file with the same metadata; otherwise it is examined again, at most three times, and is then not known. Everything a comparison goes by is read while the later snapshot is taken, and the comparison reads nothing and changes neither snapshot; a hash taken only to compare is not kept. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
+rationale: 'A file that cannot be examined says nothing about the other files. Failing the observation for it discarded the changes found elsewhere in the same command, and a file dirty before and unreadable now kept the whole tree unobserved for as long as it stayed so. Keeping it as unknown, compared with nothing, loses only what it holds, and the session tells the tree as partly unobserved. A file system keeps times in steps, Linux before 6.13 one scheduler tick, HFS+ a second and FAT two, so a file written again within the step of its last write, to the same size, keeps its metadata, and an observation between the two writes missed the second. Git guards its own stat data the same way, reading a file that changed no earlier than its index was written; two seconds after the observation began, the step of the coarsest file system supported, a later write cannot keep the time of an earlier one, so only files written just before are read: at each observation while their time has not settled, and once more where the next observation compares with a hash. Metadata that had not settled do not tell what a file held, so a file that must be compared by its hash and cannot be read is not known; a file whose hash is not needed is identified by its metadata alone when it cannot be read, as it will be once they settle. A file the tree''s commands change while it is read gives what neither the earlier nor the later file held, so it is read again until its metadata stay as they were across the reading, which shows a change whenever the metadata do; a few attempts are enough for a file written now and then, and a file written without pause is not known. The comparison read the tree after the later snapshot was taken, and what it read there was neither in the snapshot nor kept, so a file it hashed was compared by it once and by its metadata the next time, and reported twice; reading everything the comparison goes by while the snapshot is taken makes what is compared and what is kept come from one reading. The guarantee is bounded by what is observed: Git and the hooks read a tree one file after another, so a change made while a tree is observed may be found twice, or not at all when it is undone before its file is read.'
+force: preferred
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+context: 'A review of c449baa on PR #21 found that a file dirty at one observation and unreadable at the next failed the whole observation, so a valid change to another file of the same command was not kept; take, look and nested repositories did the same. A fifth review of PR #26 found that Chroniclr''s copy of the index lost the time by which Git judges its stat data; looking for the same cause elsewhere found that the identity of a dirty file trusted its metadata with no such guard, which the person approved guarding as Git does (A-G9N1NV0HMH7E). Two reviews of PR #27 found that the comparison hashed a file apart from the rest of the observation, hiding a file gone since and treating one that could not be read otherwise than the specification said, that its tests depended on how long they took, and that the rationale said a file was read at most once more. A comprehensive review of 91f131f on PR #27 found that a hash the comparison took was not kept, so the change was reported twice, and that a file replaced while read was taken by its metadata. A design review the person pasted approved separating what an observation holds, what a comparison goes by and what a snapshot keeps, retrying a file read while it changed three times, and withdrawing the claim that no change is missed.'
+options:
+- id: O1
+  text: Identify a dirty file by its metadata, and by a hash too while its change time has not settled, read in one place and again while it changes; keep a file that cannot be examined as unknown, compare it with nothing, and observe the rest; read what the comparison goes by while the later snapshot is taken
+  chosen: true
+- id: O2
+  text: Fail the observation when a file cannot be examined
+  chosen: false
+  rejectedBecause: It discards every change found elsewhere in the tree for one file it cannot read.
+- id: O3
+  text: Hash every dirty file at every observation
+  chosen: false
+  rejectedBecause: A large untracked file would be read after every shell command, where its metadata settle whether it changed once its time has settled.
+- id: O4
+  text: Learn the file system's clock by writing a file, as Git compares with the time its index was written
+  chosen: false
+  rejectedBecause: Reading a working tree writes nothing in it, and a temporary directory may be on another file system with another step.
+- id: O5
+  text: Take a file whose earlier identity has a hash as unchanged when its metadata are and it cannot be read now
+  chosen: false
+  rejectedBecause: 'Metadata that had not settled do not tell what the file held: a file written again within the step and then made unreadable would be taken as unchanged.'
+- id: O6
+  text: Read in the comparison what it needs, after the later snapshot is taken
+  chosen: false
+  rejectedBecause: What it reads is neither in the snapshot nor kept, so a file it hashes is reported again at the next comparison, and it reads a tree that may have changed since the snapshot.
+- id: O7
+  text: Take a file replaced or changed while read by its metadata, as one that cannot be read
+  chosen: false
+  rejectedBecause: Its metadata are those of a file that was not read, and a file replaced by an editor saving through a rename is the most common change there is.
+claims:
+- id: C1
+  text: A review of c449baa reports that a file dirty before and unreadable now makes the observation fail and lose a valid change to another file.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of c449baa (PR #21, "包括的再レビュー") pasted into Claude Code session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Linux before 6.13 dates a file's writes by a clock that moves once a scheduler tick, and HFS+ and FAT keep times to one and two seconds; with Linux 7.2 and on APFS, 1000 rewrites of one size each moved the change time.
+  kind: fact
+  status: unverified
+  provenance:
+    source: Linux's multigrain timestamps of 6.13 and a Go program rewriting one file in the session's scratchpad, run on macOS and under Linux 7.2
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+- id: C3
+  text: 'Each of these changes fails a test of internal/worktree or internal/session: reading a file once rather than up to three times, taking the path as holding the file read whatever it holds afterwards, keeping the hash of a file whose time had settled, taking a file that cannot be read by its metadata where its hash is needed, never taking one by its metadata, and not reporting a nested repository Git fails to compare.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree and mutation runs of go test ./internal/worktree ./internal/session
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d6a5bc2
+- id: C4
+  text: TestComparingReadsNothingAndChangesNoSnapshot compares two snapshots after the tree is removed, and finds both snapshots unchanged.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/compare_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d6a5bc2
+- id: C5
+  text: Comparing the modification time after a reading fails no test where the metadata include it, and neither does taking a file as not known when fsread refuses what the path holds afterwards unchanged, which happens only when a file is swapped and swapped back with its metadata unchanged.
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/worktree
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:d6a5bc2
+consequences:
+  expected:
+  - A file written twice within the step its file system keeps times in is found changed.
+  - A file changed is reported once, whatever was read to compare it.
+  - A file replaced while it is read, as by an editor saving through a rename, is read again.
+  acceptedTradeoffs:
+  - Each file written in the two seconds before an observation is read at that observation, and at each later one within those two seconds, a large untracked one included.
+  - A file hashed at one observation that cannot be read at the next is not known there, and is reported as changed.
+  - A file whose hash is not needed and cannot be read, and a file on a file system whose clock is more than two seconds behind the hooks', are identified by their metadata alone.
+  - A file written without pause while it is read is not known.
+  - A write that leaves a file's metadata as they were may be read in part.
+  - A change made while a tree is observed may be reported at two comparisons, or at none when it is undone before its file is read.
+  reversal: Every check after a change, the session's snapshots and the worktree package are built on finding changes from the Git working tree between observations, and the identity of a dirty file is kept in the session's state. Undoing it means rewriting how changes are found, that state and the worktree tests.
+reconsiderWhen:
+- text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
+- text: git status makes each Bash command noticeably slower on a large repository.
+- text: A supported file system keeps times in steps longer than two seconds, or a clock behind the hooks' by more.
+- text: Hashing the files written just before an observation makes the hooks noticeably slower.
+- text: Files the session works on are often written without pause for longer than three readings take.
+supersedes:
+- D-JRG912PZMNWB
+recorded:
+  at: '2026-12-09T08:18:57Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 2f31fa160b88e7310551aaae28c6ce8feb8229f1

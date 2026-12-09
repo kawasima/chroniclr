@@ -1,0 +1,8 @@
+id: Q-8RG9WEBRCS0Y
+text: How long may a hook wait on Git, on the session's lock or on what it reads, and what does it keep when it cannot wait longer?
+background: 'A comprehensive review of 91f131f on PR #27 found that git status waits without end when a FIFO stands where it reads .gitignore, and no Git command of Chroniclr had a deadline; Claude Code then stops the hook, which saves nothing.'
+recorded:
+  at: '2026-12-09T08:18:34Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 2f31fa160b88e7310551aaae28c6ce8feb8229f1
