@@ -1079,15 +1079,18 @@ func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
 		t.Fatalf("the Git directory changed: %s", lineDiff(state, now))
 	}
 
-	// A filter that fails leaves the file not stored: an error, not
-	// nothing there.
+	// A filter that fails leaves a file edited not stored: an error, not
+	// nothing there. The file is edited so that Git stores it whatever
+	// the index's stat data say.
 	run(t, top, "config", "filter.fail.clean", "false")
 	run(t, top, "config", "filter.fail.required", "true")
 	put(t, filepath.Join(top, ".gitattributes"), "sub/a filter=fail\n")
+	put(t, filepath.Join(top, "sub", "a"), "a five\n")
 	if _, err := Stored(top, "HEAD", 1<<20); err == nil || errors.As(err, &inc) {
 		t.Fatalf("a filter that failed: %v", err)
 	}
 	os.Remove(filepath.Join(top, ".gitattributes"))
+	run(t, top, "checkout", "--", "sub/a")
 
 	linked := filepath.Join(t.TempDir(), "linked")
 	run(t, top, "worktree", "add", "-q", linked)
