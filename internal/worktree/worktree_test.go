@@ -305,6 +305,9 @@ func TestAFileWhoseTimeSettledIsNotRead(t *testing.T) {
 // recorded by its metadata, though they have not settled.
 func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read here")
+	}
 	top := repo(t)
 	path := filepath.Join(top, "unreadable")
 	put(t, path, "x")
