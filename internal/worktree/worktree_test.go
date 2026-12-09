@@ -560,9 +560,11 @@ func gitBool(top, key string, def bool) bool {
 }
 
 // gitState lists the files of the Git directory with their sizes and
-// modification times, and the index's bytes. A shared index's time is left
-// out: Git freshens it whenever it reads a split index, status included, so
-// that it does not expire.
+// modification times, and the index's bytes. The times of a shared index
+// and of objects are left out: Git freshens a shared index whenever it
+// reads a split index, status included, and an object whenever it stores
+// one again, so that they do not expire. An object written or changed
+// still shows, by its name or size.
 func gitState(t *testing.T, top string) string {
 	t.Helper()
 	var b strings.Builder
@@ -574,7 +576,7 @@ func gitState(t *testing.T, top string) string {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(d.Name(), "sharedindex.") {
+		if strings.HasPrefix(d.Name(), "sharedindex.") || strings.Contains(filepath.ToSlash(path), "/.git/objects/") {
 			fmt.Fprintf(&b, "%s %d\n", path, fi.Size())
 			return nil
 		}

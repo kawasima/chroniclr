@@ -809,11 +809,13 @@ func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
 	}
 }
 
-// Review of PR #26: what the working tree holds, as Git would store it,
-// is what its files hold, under the name the directory stores, whatever
-// the index says of them, and is found without writing to the repository.
-// Each case lists the files that hold what HEAD held under no name; one
-// that changes no file finds no change at all.
+// Review of PR #26: what the working tree holds is what Git would store of
+// its files, whatever the index says to spare Git looking, and is found
+// without writing to the repository. Each case lists the files that hold
+// what HEAD held under no name, and one that changes no file finds no
+// change at all; every case also gives, path by path, what git add -A
+// stores once the index no longer spares Git looking (added), but where
+// the case says Chroniclr takes files otherwise.
 func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 	t.Parallel()
 	nfc, nfd := "sub/\u00e9", "sub/e\u0301"
@@ -839,46 +841,58 @@ func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 		run(t, top, "add", "--renormalize", "sub/a")
 		run(t, top, "commit", "-qm", "up")
 	}
+	// link commits sub/l as a symbolic link to a name holding a reference,
+	// and checks it out as a file holding the name, as Git does where it
+	// makes no links.
+	link := func(t *testing.T, top string) {
+		put(t, filepath.Join(top, "sub", "l"), "b corp/lib#9")
+		id := strings.TrimSpace(gitOut(t, top, "hash-object", "-w", "sub/l"))
+		run(t, top, "update-index", "--add", "--cacheinfo", "120000,"+id+",sub/l")
+		run(t, top, "commit", "-qm", "link")
+		run(t, top, "config", "core.symlinks", "false")
+		put(t, filepath.Join(top, "sub", "l"), "b corp/lib#9 x")
+	}
 	for _, c := range []struct {
-		name string
-		do   func(*testing.T, string)
-		want map[string]string
+		name  string
+		do    func(*testing.T, string)
+		want  map[string]string
+		apart bool
 	}{
-		{"a new file", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, map[string]string{"sub/n": "n\n"}},
+		{"a new file", func(t *testing.T, top string) { put(t, filepath.Join(top, "sub", "n"), "n\n") }, map[string]string{"sub/n": "n\n"}, false},
 		{"a new file named with a line break", func(t *testing.T, top string) {
 			if runtime.GOOS == "windows" {
 				t.Skip("no line break in a name here")
 			}
 			put(t, filepath.Join(top, "sub", "n\nx"), "n\n")
-		}, map[string]string{"sub/n\nx": "n\n"}},
+		}, map[string]string{"sub/n\nx": "n\n"}, false},
 		{"a new file larger than the limit", func(t *testing.T, top string) {
 			put(t, filepath.Join(top, "sub", "n"), strings.Repeat("n", 1<<20+1))
-		}, map[string]string{"sub/n": ""}},
-		{"an edit", edit, map[string]string{"sub/a": "a\nb\n"}},
-		{"an edit staged", func(t *testing.T, top string) { edit(t, top); run(t, top, "add", "sub/a") }, map[string]string{"sub/a": "a\nb\n"}},
-		{"removed from the index", func(t *testing.T, top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, map[string]string{}},
+		}, map[string]string{"sub/n": ""}, false},
+		{"an edit", edit, map[string]string{"sub/a": "a\nb\n"}, false},
+		{"an edit staged", func(t *testing.T, top string) { edit(t, top); run(t, top, "add", "sub/a") }, map[string]string{"sub/a": "a\nb\n"}, false},
+		{"removed from the index", func(t *testing.T, top string) { run(t, top, "rm", "-q", "--cached", "sub/a") }, map[string]string{}, false},
 		{"an edit to a file assumed unchanged", func(t *testing.T, top string) {
 			run(t, top, "update-index", "--assume-unchanged", "sub/a")
 			edit(t, top)
-		}, map[string]string{"sub/a": "a\nb\n"}},
+		}, map[string]string{"sub/a": "a\nb\n"}, false},
 		{"an edit to a file skipped in the working tree", func(t *testing.T, top string) {
 			run(t, top, "update-index", "--skip-worktree", "sub/a")
 			edit(t, top)
-		}, map[string]string{"sub/a": "a\nb\n"}},
+		}, map[string]string{"sub/a": "a\nb\n"}, false},
 		{"a file a sparse checkout leaves out", func(t *testing.T, top string) {
 			run(t, top, "update-index", "--skip-worktree", "sub/a")
 			os.Remove(filepath.Join(top, "sub", "a"))
-		}, map[string]string{}},
-		{"written again in another case", respell("sub/a", "sub/A"), nil},
-		{"written again in another normalization", respell(nfc, nfd), nil},
+		}, map[string]string{}, false},
+		{"written again in another case", respell("sub/a", "sub/A"), nil, true},
+		{"written again in another normalization", respell(nfc, nfd), nil, true},
 		{"a file replaced by a directory", func(t *testing.T, top string) {
 			os.Remove(filepath.Join(top, "sub", "a"))
 			put(t, filepath.Join(top, "sub", "a", "x"), "x\n")
-		}, map[string]string{"sub/a/x": "x\n"}},
+		}, map[string]string{"sub/a/x": "x\n"}, false},
 		{"a directory replaced by a file", func(t *testing.T, top string) {
 			os.RemoveAll(filepath.Join(top, "sub"))
 			put(t, filepath.Join(top, "sub"), "s\n")
-		}, map[string]string{"sub": "s\n"}},
+		}, map[string]string{"sub": "s\n"}, false},
 		{"a directory replaced by a link out of the tree", func(t *testing.T, top string) {
 			outside := t.TempDir()
 			put(t, filepath.Join(outside, "a"), "outside\n")
@@ -886,16 +900,61 @@ func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 			if err := os.Symlink(outside, filepath.Join(top, "sub")); err != nil {
 				t.Skip("no symbolic links here:", err)
 			}
-		}, nil},
+		}, nil, false},
 		{"a file stored through a filter, edited to store the same", func(t *testing.T, top string) {
 			upper(t, top)
 			put(t, filepath.Join(top, "sub", "a"), "A\n")
-		}, map[string]string{}},
+		}, map[string]string{}, false},
 		{"an edit after the rules of its filter are removed", func(t *testing.T, top string) {
 			upper(t, top)
 			os.Remove(filepath.Join(top, ".gitattributes"))
 			edit(t, top)
-		}, map[string]string{"sub/a": "a\nb\n"}},
+		}, map[string]string{"sub/a": "a\nb\n"}, false},
+		{"a new file named as Git quotes a name", func(t *testing.T, top string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("no quote in a name here")
+			}
+			put(t, filepath.Join(top, "sub", `"b"`), "quoted\n")
+		}, map[string]string{`sub/"b"`: "quoted\n"}, false},
+		{"a symbolic link checked out as a file", link, map[string]string{}, false},
+		{"a symbolic link checked out as a file, put in the index again", func(t *testing.T, top string) {
+			link(t, top)
+			run(t, top, "rm", "-q", "--cached", "sub/l")
+			run(t, top, "add", "sub/l")
+		}, map[string]string{"sub/l": "b corp/lib#9 x"}, false},
+		{"an edit to a file stored with CRLF where Git converts line endings", func(t *testing.T, top string) {
+			put(t, filepath.Join(top, "sub", "c"), "old\r\n")
+			run(t, top, "add", "sub/c")
+			run(t, top, "commit", "-qm", "crlf")
+			run(t, top, "config", "core.autocrlf", "true")
+			put(t, filepath.Join(top, "sub", "c"), "new\r\n")
+		}, map[string]string{"sub/c": "new\r\n"}, false},
+		{"a file in conflict", func(t *testing.T, top string) {
+			run(t, top, "checkout", "-qb", "side")
+			put(t, filepath.Join(top, "sub", "a"), "side\n")
+			run(t, top, "commit", "-qam", "side")
+			run(t, top, "checkout", "-q", "-")
+			put(t, filepath.Join(top, "sub", "a"), "main\n")
+			run(t, top, "commit", "-qam", "main")
+			// It fails, in conflict.
+			exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "side").Run()
+		}, map[string]string{"sub/a": "<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n"}, false},
+		{"an edit outside what a sparse checkout keeps", func(t *testing.T, top string) {
+			run(t, top, "sparse-checkout", "set", "--cone", "--sparse-index", "kept")
+			if _, err := os.Stat(filepath.Join(top, "sub")); err == nil {
+				t.Fatal("the sparse checkout kept sub")
+			}
+			put(t, filepath.Join(top, "other"), "o\np\n")
+		}, map[string]string{"other": "o\np\n"}, false},
+		{"a new file outside what a sparse checkout keeps", func(t *testing.T, top string) {
+			run(t, top, "sparse-checkout", "set", "--cone", "--sparse-index", "kept")
+			put(t, filepath.Join(top, "sub", "n"), "n\n")
+		}, map[string]string{"sub/n": "n\n"}, false},
+		{"an ignored file removed from the index", func(t *testing.T, top string) {
+			put(t, filepath.Join(top, ".gitignore"), "sub/a\n")
+			edit(t, top)
+			run(t, top, "rm", "-q", "--cached", "sub/a")
+		}, map[string]string{".gitignore": "sub/a\n"}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -929,8 +988,58 @@ func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 			if c.want != nil && len(c.want) == 0 && len(changes) > 0 {
 				t.Fatalf("no file changed, and Git found %+v", changes)
 			}
+			if c.apart {
+				return
+			}
+			got = map[string]string{}
+			for _, ch := range changes {
+				got[ch.Path] = ch.Before.ID + " " + ch.After.ID
+			}
+			if want := added(t, top); !maps.Equal(got, want) {
+				t.Fatalf("stored %q, git add -A %q", got, want)
+			}
 		})
 	}
+}
+
+// added returns, for each path where git add -A --sparse, run once the index no
+// longer spares Git looking, stores something else than HEAD, the
+// regular files HEAD and the index then hold there, as Stored gives them.
+func added(t *testing.T, top string) map[string]string {
+	t.Helper()
+	for _, e := range strings.Split(gitOut(t, top, "ls-files", "-v", "-z"), "\x00") {
+		tag, rel, ok := strings.Cut(e, " ")
+		if !ok {
+			continue
+		}
+		if tag != strings.ToUpper(tag) {
+			run(t, top, "update-index", "--no-assume-unchanged", "--", rel)
+		}
+		if _, err := os.Lstat(filepath.Join(top, filepath.FromSlash(rel))); err == nil && strings.ToUpper(tag) == "S" {
+			run(t, top, "update-index", "--no-skip-worktree", "--", rel)
+		}
+	}
+	run(t, top, "add", "-A", "--sparse")
+	out := map[string]string{}
+	parts := strings.Split(gitOut(t, top, "diff-index", "--cached", "-z", "--no-abbrev", "HEAD"), "\x00")
+	for i := 0; i+1 < len(parts); i += 2 {
+		f := strings.Fields(strings.TrimPrefix(parts[i], ":"))
+		before, after := regular(f[0], f[2]), regular(f[1], f[3])
+		if before.ID != "" || after.ID != "" {
+			out[parts[i+1]] = before.ID + " " + after.ID
+		}
+	}
+	return out
+}
+
+// gitOut runs Git in dir and returns what it prints.
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }
 
 // Review of PR #26: an object the repository lacks, as a partial clone
@@ -950,13 +1059,17 @@ func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "clone")
 	run(t, top, "clone", "-q", "--filter=blob:none", "file://"+url, clone)
 	put(t, filepath.Join(clone, "sub", "a"), "a3\n")
+	// A file larger than the limit is left out, which is not unknown.
+	put(t, filepath.Join(clone, "sub", "big"), "0123456789")
 	state := gitState(t, clone)
-	changes, err := Stored(clone, "HEAD~1", 1<<20)
+	changes, err := Stored(clone, "HEAD~1", 4)
 	var inc *Incomplete
 	if !errors.As(err, &inc) || len(inc.Unknown) != 1 || inc.Unknown["sub/a"] == "" {
 		t.Fatalf("what the clone lacks: %v", err)
 	}
-	if len(changes) != 1 || changes[0].Before.Data != nil || string(changes[0].After.Data) != "a3\n" {
+	slices.SortFunc(changes, func(x, y Change) int { return strings.Compare(x.Path, y.Path) })
+	if len(changes) != 2 || changes[0].Before.Data != nil || string(changes[0].After.Data) != "a3\n" ||
+		changes[1].After.ID == "" || changes[1].After.Data != nil {
 		t.Fatalf("%+v", changes)
 	}
 	if now := gitState(t, clone); now != state {
@@ -979,5 +1092,70 @@ func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
 	changes, err = Stored(linked, "HEAD~1", 1<<20)
 	if err != nil || len(changes) != 1 || string(changes[0].Before.Data) != "a\n" || string(changes[0].After.Data) != "a4\n" {
 		t.Fatalf("a linked working tree: %+v %v", changes, err)
+	}
+}
+
+// Review of PR #26: an object ID is as long as the repository's object
+// format makes it.
+func TestStoredReadsAnyObjectFormat(t *testing.T) {
+	t.Parallel()
+	top, _ := filepath.EvalSymlinks(t.TempDir())
+	put(t, filepath.Join(top, "a"), "a\n")
+	put(t, filepath.Join(top, "b"), "b\n")
+	run(t, top, "init", "-q", "--template=", "--object-format=sha256")
+	run(t, top, "add", ".")
+	run(t, top, "commit", "-qm", "init")
+	os.Remove(filepath.Join(top, "b"))
+	put(t, filepath.Join(top, "a"), "a2\n")
+	changes, err := Stored(top, "HEAD", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(changes, func(x, y Change) int { return strings.Compare(x.Path, y.Path) })
+	if len(changes) != 2 || string(changes[0].After.Data) != "a2\n" || len(changes[0].After.ID) != 64 ||
+		string(changes[1].Before.Data) != "b\n" || changes[1].After.ID != "" {
+		t.Fatalf("%+v", changes)
+	}
+}
+
+// Review of PR #26: a file that cannot be read leaves what is there
+// unknown, as Git is not asked to store it, in conflict or not.
+func TestStoredLeavesWhatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read here")
+	}
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprint("in conflict ", conflict), func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			if conflict {
+				run(t, top, "checkout", "-qb", "side")
+				put(t, filepath.Join(top, "sub", "a"), "side\n")
+				run(t, top, "commit", "-qam", "side")
+				run(t, top, "checkout", "-q", "-")
+				put(t, filepath.Join(top, "sub", "a"), "main\n")
+				run(t, top, "commit", "-qam", "main")
+				exec.Command("git", "-C", top, "-c", "user.name=t", "-c", "user.email=t@example.com", "merge", "-q", "side").Run()
+			}
+			put(t, filepath.Join(top, "sub", "a"), "a corp/lib#1\n")
+			put(t, filepath.Join(top, "other"), "o2\n")
+			locked := filepath.Join(top, "sub", "a")
+			os.Chmod(locked, 0)
+			t.Cleanup(func() { os.Chmod(locked, 0o644) })
+			changes, err := Stored(top, "HEAD", 1<<20)
+			var inc *Incomplete
+			if !errors.As(err, &inc) || inc.Unknown["sub/a"] == "" {
+				t.Fatalf("a file that cannot be read: %v", err)
+			}
+			for _, ch := range changes {
+				if ch.Path == "sub/a" && ch.After.ID != "" {
+					t.Errorf("stored what could not be read: %+v", ch)
+				}
+				if ch.Path == "other" && string(ch.After.Data) != "o2\n" {
+					t.Errorf("the rest of the tree: %+v", ch)
+				}
+			}
+		})
 	}
 }

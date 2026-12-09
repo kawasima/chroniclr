@@ -93,10 +93,14 @@ type Snapshot struct {
 	// this HEAD.
 	differs map[string]bool
 	// tracked holds the paths the index holds under the directory observed
-	// (holds), indexed every path it holds, as it spells them, and sparse
-	// those it marks to be skipped in the working tree, as a sparse checkout
-	// leaves them out. They are not kept.
-	tracked, indexed, sparse map[string]bool
+	// (holds), indexed every path it holds, as it spells them, and
+	// untracked the files the status lists as untracked. They are not kept.
+	tracked, indexed, untracked map[string]bool
+	// tags holds, for each path the index holds under the directory
+	// observed other than as cached, the tag ls-files -v gives it: M for a
+	// path in conflict, S for one skipped in the working tree, in lower case
+	// where it is also assumed unchanged. It is not kept.
+	tags map[string]string
 	// dirs caches which paths, relative to Top, are directories of the
 	// tree (stat).
 	dirs map[string]bool
@@ -581,7 +585,7 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 // which it takes to hold what the index does, nor into a submodule's
 // directory, which may hold a repository, files, or nothing.
 func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
-	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, sparse: map[string]bool{}}
+	s := &Snapshot{Top: top, Dirty: map[string]File{}, differs: map[string]bool{}, tracked: map[string]bool{}, indexed: map[string]bool{}, untracked: map[string]bool{}, tags: map[string]string{}}
 	// Where the directory above top holds the separator of a list of paths,
 	// GIT_CEILING_DIRECTORIES cannot name it (gitWarned), and Git is asked
 	// which top it found.
@@ -635,7 +639,7 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		}
 		switch {
 		case e[0] == '?' && !strings.HasSuffix(rel, "/"):
-			s.differs[rel] = true
+			s.differs[rel], s.untracked[rel] = true, true
 		case e[0] == '1':
 			// Exactly one of the index and the working tree differs from
 			// what is before it, so the file differs from HEAD; a file
@@ -689,7 +693,9 @@ func take(top, prefix string, prev *Snapshot) (*Snapshot, error) {
 		}
 		s.tracked[rel], s.headed[rel] = true, true
 		f := strings.Fields(meta)
-		s.sparse[rel] = strings.ToUpper(f[0]) == "S"
+		if f[0] != "H" {
+			s.tags[rel] = f[0]
+		}
 		if f[1] == gitlink || f[0] == "S" || strings.ToUpper(f[0]) != f[0] {
 			name(rel, f[1] == gitlink)
 		}

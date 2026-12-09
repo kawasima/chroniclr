@@ -35,7 +35,7 @@ This holds for records on the repository's default branch, which are published. 
 go install github.com/kawasima/chroniclr/cmd/chroniclr@latest
 ```
 
-The hooks call `chroniclr` from `PATH`. Then, in Claude Code:
+The hooks call `chroniclr` from `PATH`, and it runs Git 2.34 or later, the oldest version CI tests it with. Then, in Claude Code:
 
 ```
 /plugin marketplace add kawasima/chroniclr
