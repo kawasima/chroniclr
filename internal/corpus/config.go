@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/kawasima/chroniclr/internal/fsread"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -46,7 +46,7 @@ func ValidSourceKind(kind string) bool { return kindOfSource.MatchString(kind) }
 func ReadConfig(root string) (Config, error) {
 	cfg := Config{SchemaVersion: 1}
 	path := filepath.Join(root, DirName, ConfigFile)
-	data, err := os.ReadFile(path)
+	data, err := fsread.File(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return cfg, nil
 	}

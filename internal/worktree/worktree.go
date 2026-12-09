@@ -69,6 +69,7 @@ import (
 	"time"
 
 	"github.com/kawasima/chroniclr/internal/corpus"
+	"github.com/kawasima/chroniclr/internal/fsread"
 	"github.com/kawasima/chroniclr/internal/gitcmd"
 	"github.com/kawasima/chroniclr/internal/render"
 	"golang.org/x/text/unicode/norm"
@@ -477,7 +478,8 @@ func (s *Snapshot) since(before *Snapshot) (map[string]bool, error) {
 			}
 		}
 		// The metadata it held then were not settled, so they do not tell
-		// what it held: it is identified again, by what it holds.
+		// what it held: it is identified again, by what it holds, and is
+		// not known when that cannot be read.
 		if f.Meta != "" && f.Sum != "" && g.Meta == f.Meta && g.Sum == "" {
 			var err error
 			if g, err = s.identify(at, true); err != nil {
@@ -805,7 +807,7 @@ func (s *Snapshot) unread(line string) (string, bool) {
 		if err != nil || !fi.IsDir() || !strings.HasSuffix(dir, "/") {
 			return "", false
 		}
-		_, err = os.ReadDir(filepath.Join(s.Top, filepath.FromSlash(dir)))
+		_, err = fsread.Dir(filepath.Join(s.Top, filepath.FromSlash(dir)))
 		return dir, cannot(err)
 	}
 	end := strings.LastIndex(line, ": ")
@@ -887,7 +889,7 @@ func (s *Snapshot) look(rel string, prev *Snapshot, gitlinked bool) {
 	if !gitlinked {
 		return
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := fsread.Dir(dir)
 	if err != nil {
 		s.hide(rel+"/", err)
 		return
@@ -988,7 +990,9 @@ func field(e string, n int) string {
 func (s *Snapshot) file(rel string) (File, error) { return s.identify(rel, false) }
 
 // identify is file, which, with hashed, hashes what the file holds
-// whatever its change time.
+// whatever its change time, and fails when it cannot: a hash that is
+// asked for is what the file is compared by, which its metadata cannot
+// stand for.
 func (s *Snapshot) identify(rel string, hashed bool) (File, error) {
 	path := filepath.Join(s.Top, filepath.FromSlash(rel))
 	fi, err := s.stat(rel)
@@ -1012,13 +1016,14 @@ func (s *Snapshot) identify(rel string, hashed bool) (File, error) {
 		return File{Meta: meta}, nil
 	}
 	// A file gone since it was examined is absent, and one that cannot be
-	// read is told by its metadata alone, as it was before they settled.
+	// read is told by its metadata alone, as it would be once they settle,
+	// unless its hash was asked for.
 	switch sum, err := hash(path, fi); {
 	case err == nil:
 		return File{Meta: meta, Sum: sum}, nil
 	case absent(err):
 		return File{Sum: "absent"}, nil
-	case meta != "":
+	case meta != "" && !hashed:
 		return File{Meta: meta}, nil
 	default:
 		return File{}, err
@@ -1036,7 +1041,7 @@ func hash(path string, fi os.FileInfo) (string, error) {
 		}
 		io.WriteString(h, "link\x00"+target)
 	case fi.Mode().IsRegular():
-		f, err := os.Open(path)
+		f, err := fsread.Open(path, fi)
 		if err != nil {
 			return "", err
 		}
@@ -1133,7 +1138,7 @@ func (s *Snapshot) oneEntry(a, b string) bool {
 func (s *Snapshot) entry(dir, name string) (string, bool) {
 	names, ok := s.listed[dir]
 	if !ok {
-		entries, err := os.ReadDir(filepath.Join(s.Top, filepath.FromSlash(dir)))
+		entries, err := fsread.Dir(filepath.Join(s.Top, filepath.FromSlash(dir)))
 		if err != nil {
 			return "", false
 		}

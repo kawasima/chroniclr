@@ -268,16 +268,18 @@ func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T)
 		gone       bool
 		unreadable bool
 		changed    bool
+		unknown    bool
 	}{
-		{"same, not settled now", nil, false, false, false, false},
-		{"same, settled now", nil, true, false, false, false},
-		{"other, not settled now", other, false, false, false, true},
-		{"other, settled now", other, true, false, false, true},
-		{"settled then", func(f File) File { return File{Meta: f.Meta} }, false, false, false, false},
-		{"gone since", nil, true, true, false, true},
+		{"same, not settled now", nil, false, false, false, false, false},
+		{"same, settled now", nil, true, false, false, false, false},
+		{"other, not settled now", other, false, false, false, true, false},
+		{"other, settled now", other, true, false, false, true, false},
+		{"settled then", func(f File) File { return File{Meta: f.Meta} }, false, false, false, false, false},
+		{"gone since", nil, true, true, false, true, false},
 		// Hashed then, as a file read before its permissions changed;
-		// unchanged since, it cannot be read now.
-		{"cannot be read now", other, true, false, true, false},
+		// unchanged since, it cannot be read now, so what it holds is not
+		// known, which is a change as far as is known.
+		{"cannot be read now", other, true, false, true, true, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -309,8 +311,8 @@ func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T)
 				os.Remove(path)
 			}
 			changed, err := now.since(then)
-			if err != nil || len(now.Unknown) > 0 {
-				t.Fatalf("%v %v", now.Unknown, err)
+			if err != nil || (now.Unknown["n"] != "") != c.unknown || len(now.Unknown) > 1 {
+				t.Fatalf("unknown %v: %v", now.Unknown, err)
 			}
 			if changed["n"] != c.changed {
 				t.Fatalf("changed %v", changed)
@@ -336,7 +338,14 @@ func TestAFileWhoseTimeSettledIsNotRead(t *testing.T) {
 	for _, c := range []struct {
 		start time.Time
 		read  bool
-	}{{changed.Add(settled + time.Second), false}, {changed.Add(settled), true}, {changed, true}} {
+	}{
+		{changed, true},
+		{changed.Add(time.Second), true},
+		{changed.Add(settled - time.Nanosecond), true},
+		{changed.Add(settled), true},
+		{changed.Add(settled + time.Nanosecond), false},
+		{changed.Add(time.Hour), false},
+	} {
 		s.start = c.start
 		f, err := s.file("n")
 		if err != nil || (f.Sum != "") != c.read {

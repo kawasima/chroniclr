@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/kawasima/chroniclr/internal/fsread"
 	"io"
 	"io/fs"
 	"maps"
@@ -107,7 +108,7 @@ func (s *Snapshot) stored(base string, limit int) ([]Change, error) {
 	// be read is unknown, and the rest of the tree is stored.
 	for rel := range s.Dirty {
 		if fi, err := s.stat(rel); err == nil && fi.Mode().IsRegular() && !s.unknown(rel) {
-			f, err := os.Open(filepath.Join(s.Top, filepath.FromSlash(rel)))
+			f, err := fsread.Open(filepath.Join(s.Top, filepath.FromSlash(rel)), fi)
 			if err != nil {
 				s.hide(rel, err)
 				continue
@@ -300,7 +301,7 @@ func (s *Snapshot) gitPath(name string) (string, error) {
 // to say nothing of what the file holds, and reads the file: a copy dated
 // now would have Git trust what the user's index does not.
 func copyIndex(from, to string) error {
-	f, err := os.Open(from)
+	f, err := fsread.Open(from, nil)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

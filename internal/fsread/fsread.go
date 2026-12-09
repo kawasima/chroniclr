@@ -1,0 +1,76 @@
+// Package fsread reads what a path of a working tree holds, which other
+// processes may change while it is read: it opens a path without waiting,
+// so that a FIFO put where a file or a directory was examined opens at
+// once, and reads it only as the kind of thing the caller reads there, a
+// regular file or a directory, and, where the caller examined one, only
+// as that file.
+package fsread
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+)
+
+// ErrKind is the error for a path holding another kind of thing than the
+// caller reads there.
+var ErrKind = errors.New("not the kind of file read there")
+
+// ErrReplaced is the error for a path holding another file than the one
+// examined there.
+var ErrReplaced = errors.New("not the file examined there")
+
+// Open opens the regular file at path and, where examined is not nil, only
+// when it is the file examined describes, as an earlier Lstat of path gave
+// it: a link there now is not the file examined.
+func Open(path string, examined fs.FileInfo) (*os.File, error) {
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+	case !fi.Mode().IsRegular():
+		err = &fs.PathError{Op: "open", Path: path, Err: ErrKind}
+	case examined != nil && !os.SameFile(fi, examined):
+		err = &fs.PathError{Op: "open", Path: path, Err: ErrReplaced}
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// File reads the regular file at path, as os.ReadFile does, following
+// links.
+func File(path string) ([]byte, error) {
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: ErrKind}
+	}
+	return io.ReadAll(f)
+}
+
+// Dir reads the directory at path, as os.ReadDir does, following links;
+// what is not a directory cannot be read as one.
+func Dir(path string) ([]os.DirEntry, error) {
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, err
+}

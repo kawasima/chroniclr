@@ -39,6 +39,13 @@ func metadata(path string, fi os.FileInfo) (string, time.Time, error) {
 		return "", time.Time{}, nil
 	}
 	return fmt.Sprintf("%o:%d:%d:%d", fi.Mode(), fi.Size(), info.LastWriteTime, info.ChangeTime),
-		// FILETIME counts 100 ns from 1601.
-		time.Unix(0, (info.ChangeTime-116444736000000000)*100), nil
+		changed(info.ChangeTime), nil
+}
+
+// changed is the time of a FILETIME, which counts 100 ns from 1601, taken
+// in seconds and what remains so that no time overflows.
+func changed(filetime int64) time.Time {
+	const unixEpoch, perSecond = 116444736000000000, 10_000_000
+	ticks := filetime - unixEpoch
+	return time.Unix(ticks/perSecond, ticks%perSecond*100)
 }
