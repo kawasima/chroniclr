@@ -812,6 +812,7 @@ func (s *State) forgetAll(at time.Time, why string) {
 		s.Floor = at
 		for _, tree := range s.Work.Trees {
 			tree.Ended = nil
+			tree.gap(why)
 		}
 	}
 	s.reset("", at)
@@ -823,9 +824,6 @@ func (s *State) forgetAll(at time.Time, why string) {
 	}
 	if s.Turn.AskedAt.Before(at) {
 		s.Turn.AskedAt = time.Time{}
-	}
-	for _, tree := range s.Work.Trees {
-		tree.gap(why)
 	}
 }
 
@@ -1083,19 +1081,16 @@ func update(ctx context.Context, dir, sessionID string, create bool, e Event, un
 		return Notes{}, err
 	}
 	s.Work.verify()
-	happened, files, err := events(dir, sessionID, true)
+	happened, err := events(dir, sessionID, true)
 	if err != nil {
 		return Notes{}, err
 	}
 	if unrecorded != nil && !e.empty() {
-		happened = append(happened, e)
+		happened = inOrder(append(happened, recorded{Event: e}))
 	}
-	// In the order they happened (Event), whatever order the files are
-	// listed in.
-	slices.SortStableFunc(happened, func(a, b Event) int { return a.At.Compare(b.At) })
 	for _, h := range happened {
 		notes.Unread = notes.Unread || h.unread
-		s.apply(h)
+		s.apply(h.Event)
 	}
 	if err := fn(s); err != nil {
 		return Notes{}, err
@@ -1104,10 +1099,8 @@ func update(ctx context.Context, dir, sessionID string, create bool, e Event, un
 		return Notes{}, err
 	}
 	// An event left behind is applied again by a later update, which
-	// changes nothing (Event).
-	for _, f := range files {
-		os.Remove(f)
-	}
+	// changes nothing that tells less (Event).
+	removeEvents(happened, nil)
 	return notes, nil
 }
 
@@ -1133,7 +1126,12 @@ func update(ctx context.Context, dir, sessionID string, create bool, e Event, un
 // only what came before it and not after a later reset, a receipt from
 // before a reset, a floor or a subagent's end is dropped, an end is
 // applied once, a turn's start drops only what came before it, and an
-// edit before the turn's start belongs to the turn before. Facts of
+// edit before the turn's start belongs to the turn before, and an
+// unreadable event forgets and gives gaps only when it raises the floor.
+// The one fact applied again that can tell more is a missed record: once
+// its tree was settled, the tree gets the gap again. An event's file is
+// removed only after every earlier one's (removeEvents), so one left
+// behind keeps every later event with it, whatever else is lost. Facts of
 // different agents, the turn and the edits that may fall in it included,
 // leave the same state in either order. The order is the system clock's:
 // a clock set back between two hooks of one agent can apply them out of
@@ -1245,28 +1243,32 @@ func record(dir, sessionID string, e Event) error {
 // hasEvents reports whether events are recorded for the session, or
 // whether that cannot be told.
 func hasEvents(dir, sessionID string) bool {
-	_, files, err := events(dir, sessionID, false)
-	return len(files) > 0 || err != nil && !errors.Is(err, fs.ErrNotExist)
+	found, err := events(dir, sessionID, false)
+	return len(found) > 0 || err != nil && !errors.Is(err, fs.ErrNotExist)
 }
 
-// events returns the files of the events recorded for the session, and
-// when read is true the events they hold. One that cannot be read, or
-// does not hold an event, is returned as unread, at when its file was last
-// written, or now.
-func events(dir, sessionID string, read bool) ([]Event, []string, error) {
+// recorded is an event with the file it was recorded in, none for one
+// that could not be recorded.
+type recorded struct {
+	Event
+	path string
+}
+
+// events returns the events recorded for the session, in the order they
+// happened, each read if read and only listed if not.
+func events(dir, sessionID string, read bool) ([]recorded, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var out []Event
-	var files []string
+	var out []recorded
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), sessionID+eventInfix) {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
 		if !read {
-			files = append(files, path)
+			out = append(out, recorded{path: path})
 			continue
 		}
 		raw, err := os.ReadFile(path)
@@ -1280,10 +1282,40 @@ func events(dir, sessionID string, read bool) ([]Event, []string, error) {
 				ev.At = fi.ModTime()
 			}
 		}
-		out = append(out, ev)
-		files = append(files, path)
+		out = append(out, recorded{ev, path})
 	}
-	return out, files, nil
+	return inOrder(out), nil
+}
+
+// removeFile removes an event's file; tests make it fail.
+var removeFile = os.Remove
+
+// inOrder sorts events in the order they happened (Event).
+func inOrder(es []recorded) []recorded {
+	slices.SortStableFunc(es, func(a, b recorded) int { return a.At.Compare(b.At) })
+	return es
+}
+
+// removeEvents removes the files of events, given in the order they
+// happened, in that order, and stops at the first it cannot remove or
+// that ok, if given, refuses. Every remover of events removes them so,
+// the one rule that keeps every event an event left behind could be
+// undone by: no event is ever gone while an earlier one is left, so what
+// is left of a session, its state removed too, undoes nothing it lacks
+// (removeSession). It reports whether every file is gone.
+func removeEvents(es []recorded, ok func(path string) bool) bool {
+	for _, e := range es {
+		if e.path == "" {
+			continue
+		}
+		if ok != nil && !ok(e.path) {
+			return false
+		}
+		if err := removeFile(e.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return true
 }
 
 // decode reads one event, and reports whether raw holds one and nothing
@@ -1398,21 +1430,8 @@ func removeSession(dir, sid string, files []string) bool {
 	if data := filepath.Join(dir, sid+".json"); checked[data] && !removed(data) {
 		return false
 	}
-	happened, paths, err := events(dir, sid, true)
-	if err != nil {
-		return false
-	}
-	order := make([]int, len(paths))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortStableFunc(order, func(a, b int) int { return happened[a].At.Compare(happened[b].At) })
-	for _, i := range order {
-		if !checked[paths[i]] || !removed(paths[i]) {
-			return false
-		}
-	}
-	return true
+	happened, err := events(dir, sid, true)
+	return err == nil && removeEvents(happened, func(path string) bool { return checked[path] })
 }
 
 func all(files []string, ok func(string) bool) bool {

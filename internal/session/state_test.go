@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -515,6 +516,66 @@ func orders(es []Event) [][]Event {
 		}
 	}
 	return out
+}
+
+// An update removes the events it applied in the order they happened and
+// stops at the first it cannot remove, so that an event left is never
+// one a later event it lacks would undo: with the state gone too, as
+// after a prune cut short, a receipt left does not outlive a reset.
+func TestAnEventLeftBehindKeepsEveryLaterOne(t *testing.T) {
+	dir := stateDir(t)
+	now := time.Now()
+	write := func(name string, e Event) string {
+		path := filepath.Join(dir, "s"+eventInfix+name)
+		raw, _ := json.Marshal(e)
+		if err := filelock.WriteAtomic(path, raw); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// Named so that the reset is listed first.
+	received := write("1", Event{At: now.Add(-2 * time.Millisecond), Received: receipt})
+	write("0", Event{At: now.Add(-time.Millisecond), Reset: true})
+	removeFile = func(path string) error {
+		if path == received {
+			return errors.New("stuck")
+		}
+		return os.Remove(path)
+	}
+	defer func() { removeFile = os.Remove }()
+	if load(t, "s").Explained("D-1", "h") {
+		t.Fatal("a receipt before a reset counts")
+	}
+	if left, _ := events(dir, "s", false); len(left) != 2 {
+		t.Fatalf("%d events left, want both", len(left))
+	}
+	os.Remove(filepath.Join(dir, "s.json"))
+	if load(t, "s").Explained("D-1", "h") {
+		t.Fatal("a receipt left behind outlived its reset")
+	}
+	removeFile = os.Remove
+	load(t, "s")
+	if left, _ := events(dir, "s", false); len(left) != 0 {
+		t.Fatalf("%d events left, want none", len(left))
+	}
+}
+
+// An unreadable event applied again, as when its file could not be
+// removed, gives no tree a gap once that tree was settled: only the first
+// time it raises the floor does.
+func TestAnUnreadableEventAppliedAgainGivesNoGapAgain(t *testing.T) {
+	s := &State{Context: Context{Decisions: map[string]Seen{}}}
+	s.Work.Trees = map[string]*Tree{"/r": {}}
+	e := Event{At: at(1), unread: true}
+	s.apply(e)
+	if s.Work.Trees["/r"].Gap == "" {
+		t.Fatal("no gap")
+	}
+	s.Work.Trees["/r"].Gap = "" // told and settled
+	s.apply(e)
+	if g := s.Work.Trees["/r"].Gap; g != "" {
+		t.Fatalf("gap again: %q", g)
+	}
 }
 
 // An update applies the events recorded for its session, and removes
