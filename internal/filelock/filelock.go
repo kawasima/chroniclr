@@ -32,13 +32,15 @@ var inProcess sync.Map // absolute path -> *sync.Mutex
 // else sees, so after locking, Lock checks that the file it locked is still
 // the one at path, and starts over if not.
 func Lock(ctx context.Context, path string) (release func(), err error) {
-	return acquire(path, func(try func() (bool, error)) error { return wait(ctx, try) })
+	return acquire(path, true, func(try func() (bool, error)) error { return wait(ctx, try) })
 }
 
 // TryLock takes the lock on path as Lock does, but tries once and does not
-// wait: a lock another holder has fails with ErrHeld at once.
+// wait: a lock another holder has fails with ErrHeld at once, and so does
+// one whose file its holder removed or replaced meanwhile, which Lock
+// would start over for.
 func TryLock(path string) (release func(), err error) {
-	return acquire(path, func(try func() (bool, error)) error {
+	return acquire(path, false, func(try func() (bool, error)) error {
 		held, err := try()
 		if err == nil && !held {
 			err = ErrHeld
@@ -47,8 +49,10 @@ func TryLock(path string) (release func(), err error) {
 	})
 }
 
-// acquire takes the lock on path, trying each lock it needs by take.
-func acquire(path string, take func(try func() (bool, error)) error) (release func(), err error) {
+// acquire takes the lock on path, trying each lock it needs by take, and
+// starts over when the file it locked is no longer the one at path if
+// again, and fails with ErrHeld if not.
+func acquire(path string, again bool, take func(try func() (bool, error)) error) (release func(), err error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -69,6 +73,7 @@ func acquire(path string, take func(try func() (bool, error)) error) (release fu
 			mu.Unlock()
 			return nil, err
 		}
+		lockedFile(abs)
 		held, err1 := f.Stat()
 		cur, err2 := os.Stat(abs)
 		if err1 == nil && err2 == nil && os.SameFile(held, cur) {
@@ -80,6 +85,10 @@ func acquire(path string, take func(try func() (bool, error)) error) (release fu
 		}
 		unlock(f)
 		f.Close()
+		if !again {
+			mu.Unlock()
+			return nil, ErrHeld
+		}
 	}
 }
 
@@ -99,6 +108,11 @@ func RemoveHeld(path string, release func()) {
 	release()
 	os.Remove(path)
 }
+
+// lockedFile is called once acquire has locked the file at path, before
+// it checks that the file is still the one there; tests use it to replace
+// the file at that moment.
+var lockedFile = func(path string) {}
 
 // maxPause is the longest a waiter sleeps between two tries.
 const maxPause = 50 * time.Millisecond

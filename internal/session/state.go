@@ -800,14 +800,19 @@ func (s *State) receive(agent string, r Receipt, at time.Time) {
 	s.Agent(agent).Receive(r.Decision, r.Hash)
 }
 
-// forgetAll forgets what every context received before at, and takes
-// every fact of the turn and of the work that could have been lost with
-// it to tell more: the turn edited code and has not asked, and every tree
-// has a gap, for why. Applied again, or before a later one, it forgets
-// nothing received since: each reset forgets only what is older than it.
+// forgetAll forgets what every context received before at, and what
+// agents that ended before then held, and takes every fact of the turn
+// and of the work that could have been lost with it to tell more: the
+// turn edited code and has not asked, and every tree has a gap, for why.
+// Applied again, it forgets nothing received or held since: each reset
+// forgets only what is older than it, and what ended agents held is
+// forgotten only when the floor rises.
 func (s *State) forgetAll(at time.Time, why string) {
 	if at.After(s.Floor) {
 		s.Floor = at
+		for _, tree := range s.Work.Trees {
+			tree.Ended = nil
+		}
 	}
 	s.reset("", at)
 	for _, agent := range slices.Sorted(maps.Keys(s.Agents)) {
@@ -1085,12 +1090,11 @@ func update(ctx context.Context, dir, sessionID string, create bool, e Event, un
 	if unrecorded != nil && !e.empty() {
 		happened = append(happened, e)
 	}
+	// In the order they happened (Event), whatever order the files are
+	// listed in.
+	slices.SortStableFunc(happened, func(a, b Event) int { return a.At.Compare(b.At) })
 	for _, h := range happened {
-		if h.unread {
-			notes.Unread = true
-			s.forgetAll(h.At, ErrEventUnread.Error())
-			continue
-		}
+		notes.Unread = notes.Unread || h.unread
 		s.apply(h)
 	}
 	if err := fn(s); err != nil {
@@ -1117,15 +1121,23 @@ func update(ctx context.Context, dir, sessionID string, create bool, e Event, un
 // hook that cannot have the lock or save the state leaves it to the next
 // update.
 //
-// Each fact is applied by when it happened, and applying it changes
-// nothing that a later fact of the kind it undoes already holds: a reset
-// forgets only what was received before it and not after a later reset,
-// a receipt from before a reset or of a subagent that ended is dropped,
-// a turn's start drops only what happened before it, an end is applied
-// once. Applied twice or in any order, events leave the same state; the
-// one exception, a reset applied after a later receipt of its own context,
-// forgets more, and cannot happen while that agent's hooks come one after
-// another.
+// Events are applied in the order they happened. Every update applies
+// the events it finds in the order of their times, and an event's file is
+// there from when it happened, so an update that finds a later event of
+// an agent finds every earlier one not yet applied: an agent's hooks come
+// one after another, each recording its event before it updates. What an
+// event undoes it undoes in that order: a reset forgets what its context
+// received, then an end gives what the context still holds to the trees.
+// An event applied again, as when its file could not be removed, changes
+// nothing, since each fact is kept with when it happened: a reset forgets
+// only what came before it and not after a later reset, a receipt from
+// before a reset, a floor or a subagent's end is dropped, an end is
+// applied once, a turn's start drops only what came before it, and an
+// edit before the turn's start belongs to the turn before. Facts of
+// different agents, the turn and the edits that may fall in it included,
+// leave the same state in either order. The order is the system clock's:
+// a clock set back between two hooks of one agent can apply them out of
+// order.
 type Event struct {
 	// At is when the hook witnessed it.
 	At time.Time `json:"at"`
@@ -1189,6 +1201,10 @@ func (e Event) valid() bool {
 
 // apply applies to s what happened in e (Event).
 func (s *State) apply(e Event) {
+	if e.unread {
+		s.forgetAll(e.At, ErrEventUnread.Error())
+		return
+	}
 	if e.Reset {
 		s.reset(e.Agent, e.At)
 	}
@@ -1298,8 +1314,10 @@ var ErrEventUnread = errors.New("a record of what happened in this session could
 // and its events, has changed for longer than age. A session is removed
 // under its own lock, taken without waiting: a session whose lock
 // another holds is left for a later prune. Under it each file is checked
-// again and only the files checked are removed, its state and events
-// first and its lock file last, as filelock.RemoveHeld can on the system:
+// again and only the files checked are removed, its state first, then its
+// events in the order they happened, so that a prune cut short leaves
+// nothing an earlier event would have undone (removeSession), and its
+// lock file last, as filelock.RemoveHeld can on the system:
 // filelock.Lock notices a removed lock file, so a hook that was waiting
 // for it locks a fresh one instead. An event recorded meanwhile stays,
 // and is applied to the session's next state; a lock file left alone, as
@@ -1354,15 +1372,47 @@ func Prune(age time.Duration) {
 		if err != nil {
 			continue
 		}
-		if !all(files, old) {
+		if !all(files, old) || !removeSession(dir, sid, files) {
 			release()
 			continue
 		}
-		for _, f := range files {
-			os.Remove(f)
-		}
 		filelock.RemoveHeld(lockPath, release)
 	}
+}
+
+// removeSession removes, of files, the session's state, then its events
+// in the order they happened, and stops at the first it cannot remove,
+// or at an event it did not check, recorded since. Whatever is left is
+// then a state with every event since it, or the latest events alone,
+// which a state started over applies with nothing they would have
+// undone missing. It reports whether every file of the session is gone.
+func removeSession(dir, sid string, files []string) bool {
+	checked := map[string]bool{}
+	for _, f := range files {
+		checked[f] = true
+	}
+	removed := func(f string) bool {
+		err := os.Remove(f)
+		return err == nil || errors.Is(err, fs.ErrNotExist)
+	}
+	if data := filepath.Join(dir, sid+".json"); checked[data] && !removed(data) {
+		return false
+	}
+	happened, paths, err := events(dir, sid, true)
+	if err != nil {
+		return false
+	}
+	order := make([]int, len(paths))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return happened[a].At.Compare(happened[b].At) })
+	for _, i := range order {
+		if !checked[paths[i]] || !removed(paths[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func all(files []string, ok func(string) bool) bool {

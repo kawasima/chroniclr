@@ -1,6 +1,8 @@
 package session
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -314,63 +316,90 @@ func at(n int) time.Time { return time.Date(2026, 1, 1, 0, 0, n, 0, time.UTC) }
 
 var receipt = []Receipt{{Decision: "D-1", Hash: "h"}}
 
-// Reviews of dc76458 and d20281b on PR #27: an event is applied by
-// whichever update comes next, so what events say must not depend on the
-// order they are applied in, nor on one being applied again when its file
-// could not be removed. Each case is checked in every order, and in every
-// order followed by all of its events again.
-func TestEventsTellTheSameInAnyOrderAndTwice(t *testing.T) {
+// Events applied in the order they happened leave a state that every
+// order an update can apply them in leaves too, with any of them applied
+// again after: one agent's events in the order they happened, an event
+// that could not be read in that order with every other, and the rest
+// in any order (Event). The states are compared whole.
+func TestEventsLeaveOneStateInEveryOrderTheyCanBeApplied(t *testing.T) {
 	// A tree is kept under its path resolved (State.Root), which an event
 	// names as a hook found it.
 	r, err := corpus.Resolve(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	tree := func(s *State) { s.Work.Trees = map[string]*Tree{r: {}} }
+	held := func(s *State) { tree(s); s.Agent("a1").Receive("D-1", "h") }
 	observed := func(since time.Time) func(*State) {
 		return func(s *State) {
 			s.Work.Trees = map[string]*Tree{r: {Met: true, Since: since, Last: &worktree.Snapshot{}}}
 		}
 	}
+	a1 := func(e Event) Event { e.Agent = "a1"; return e }
+	read := func(s *State) bool { return s.ExplainedByAnyone(r, "D-1", "h") }
 	for _, c := range []struct {
 		name   string
 		setup  func(*State)
 		events []Event
 		holds  func(*State) bool
 	}{
-		{"a receipt before a reset is forgotten", nil,
+		{"a receipt before a reset is forgotten", tree,
 			[]Event{{At: at(1), Received: receipt}, {At: at(2), Reset: true}},
-			func(s *State) bool { return !s.Explained("D-1", "h") }},
+			func(s *State) bool { return !read(s) }},
+		{"a receipt after a reset counts", tree,
+			[]Event{{At: at(1), Reset: true}, {At: at(2), Received: receipt}},
+			read},
+		{"a reset applied twice in either order forgets once", tree,
+			[]Event{{At: at(1), Reset: true}, {At: at(2), Received: receipt}, {At: at(3), Reset: true}, {At: at(4), Received: receipt}},
+			read},
 		{"a reset of a subagent forgets its context alone",
 			func(s *State) { s.Receive("D-1", "h"); s.Agent("a1").Receive("D-1", "h") },
-			[]Event{{At: at(1), Agent: "a1", Reset: true}},
+			[]Event{a1(Event{At: at(1), Reset: true})},
 			func(s *State) bool { return s.Explained("D-1", "h") && !s.Agent("a1").Explained("D-1", "h") }},
-		{"an end counts for a tree not settled since",
-			func(s *State) { s.Work.Trees = map[string]*Tree{r: {}}; s.Agent("a1").Receive("D-1", "h") },
-			[]Event{{At: at(2), Agent: "a1", End: true}},
+		{"a reset of one agent and a receipt of another", tree,
+			[]Event{a1(Event{At: at(1), Received: receipt}), {At: at(2), Reset: true}},
+			read},
+		{"what an agent received before it ended counts", tree,
+			[]Event{a1(Event{At: at(1), Received: receipt}), a1(Event{At: at(2), End: true})},
 			func(s *State) bool { return s.Agents["a1"] == nil && s.Work.Trees[r].Ended["D-1"].Has("h") }},
+		{"what an agent forgot before it ended does not count", held,
+			[]Event{a1(Event{At: at(1), Reset: true}), a1(Event{At: at(2), End: true})},
+			func(s *State) bool { return !read(s) }},
+		{"a receipt, a reset and an end", tree,
+			[]Event{a1(Event{At: at(1), Received: receipt}), a1(Event{At: at(2), Reset: true}), a1(Event{At: at(3), End: true})},
+			func(s *State) bool { return !read(s) }},
+		{"an end counts for a tree not settled since", held,
+			[]Event{a1(Event{At: at(2), End: true})},
+			read},
 		{"an end counts not for a tree settled since",
-			func(s *State) {
-				s.Work.Trees = map[string]*Tree{r: {Settled: at(3)}}
-				s.Agent("a1").Receive("D-1", "h")
-			},
-			[]Event{{At: at(2), Agent: "a1", End: true}},
+			func(s *State) { held(s); s.Work.Trees[r].Settled = at(3) },
+			[]Event{a1(Event{At: at(2), End: true})},
 			func(s *State) bool { return s.Work.Trees[r].Ended == nil }},
-		{"a receipt of a subagent that ended does not bring it back", nil,
-			[]Event{{At: at(1), Agent: "a1", Received: receipt}, {At: at(2), Agent: "a1", End: true}},
-			func(s *State) bool { return s.Agents["a1"] == nil && !s.ExplainedByAnyone(r, "D-1", "h") }},
+		{"what an agent that ended held is forgotten with what could not be read", held,
+			[]Event{a1(Event{At: at(1), End: true}), {At: at(2), unread: true}},
+			func(s *State) bool { return !read(s) }},
+		{"what could not be read forgets what an agent held before it ended", held,
+			[]Event{{At: at(1), unread: true}, a1(Event{At: at(2), End: true})},
+			func(s *State) bool { return !read(s) }},
+		{"a receipt after what could not be read counts", tree,
+			[]Event{{At: at(1), unread: true}, {At: at(2), Received: receipt}},
+			read},
 		{"an edit before a turn belongs to the turn before", nil,
 			[]Event{{At: at(1), Edited: []string{r}}, {At: at(2), Turn: true}},
 			func(s *State) bool { return !s.Turn.Edited() && len(s.Turn.Roots()) == 0 }},
-		{"an edit in a turn counts", nil,
-			[]Event{{At: at(2), Edited: []string{r}}, {At: at(1), Turn: true}},
+		{"a subagent's edit in a turn counts", nil,
+			[]Event{{At: at(1), Turn: true}, a1(Event{At: at(2), Edited: []string{r}})},
 			func(s *State) bool { return s.Turn.Edited() && slices.Equal(s.Turn.Roots(), []string{r}) }},
+		{"a subagent's edit before a turn belongs to the turn before", nil,
+			[]Event{a1(Event{At: at(1), Edited: []string{r}}), {At: at(2), Turn: true}},
+			func(s *State) bool { return !s.Turn.Edited() }},
 		{"a turn is not taken to have asked as the turn before did",
 			func(s *State) { s.Turn.Ask(at(1)) },
 			[]Event{{At: at(2), Turn: true}},
 			func(s *State) bool { return !s.Turn.Asked() }},
-		{"an earlier turn does not undo a later one",
+		{"an earlier turn applied again does not undo a later one",
 			func(s *State) { s.Turn.Ask(at(3)) },
-			[]Event{{At: at(2), Turn: true}, {At: at(1), Turn: true}},
+			[]Event{{At: at(1), Turn: true}, {At: at(2), Turn: true}},
 			func(s *State) bool { return s.Turn.Asked() && s.Turn.Started.Equal(at(2)) }},
 		{"a tree not recorded before the agent acted has a gap", nil,
 			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}},
@@ -379,26 +408,39 @@ func TestEventsTellTheSameInAnyOrderAndTwice(t *testing.T) {
 			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}},
 			func(s *State) bool { return s.Work.Trees[r].Gap == "w" }},
 		{"a tree observed from before has none", observed(at(0)),
-			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}},
+			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}, a1(Event{At: at(2), Unmet: []string{r}, Why: "w"})},
 			func(s *State) bool { return s.Work.Trees[r].Gap == "" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			state := func(order, again []Event) []byte {
+				s := &State{Context: Context{Decisions: map[string]Seen{}}}
+				if c.setup != nil {
+					c.setup(s)
+				}
+				for _, e := range slices.Concat(order, again) {
+					s.apply(e)
+				}
+				raw, err := json.Marshal(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw
+			}
+			s := &State{}
+			if err := json.Unmarshal(state(c.events, nil), s); err != nil {
+				t.Fatal(err)
+			}
+			if !c.holds(s) {
+				t.Fatal("does not hold in the order they happened")
+			}
+			want := state(c.events, nil)
 			for _, order := range orders(c.events) {
-				for _, again := range []bool{false, true} {
-					s := &State{Context: Context{Decisions: map[string]Seen{}}}
-					if c.setup != nil {
-						c.setup(s)
-					}
-					for _, e := range order {
-						s.apply(e)
-					}
-					if again {
-						for _, e := range c.events {
-							s.apply(e)
-						}
-					}
-					if !c.holds(s) {
-						t.Fatalf("applied in order %v, again %v", order, again)
+				if !applicable(order) {
+					continue
+				}
+				for _, again := range slices.Concat([][]Event{nil, c.events}, singles(c.events)) {
+					if got := state(order, again); !bytes.Equal(got, want) {
+						t.Fatalf("applied in order %v, then %v:\n%s\nwant\n%s", order, again, got, want)
 					}
 				}
 			}
@@ -406,19 +448,58 @@ func TestEventsTellTheSameInAnyOrderAndTwice(t *testing.T) {
 	}
 }
 
-// A receipt after a reset counts, applied again too. Both are one
-// agent's, whose hooks come one after another, the reset recorded before
-// its hook's update, so they are applied in the order they happened: in
-// the other, the reset would forget more (Event).
-func TestAReceiptAfterAResetCounts(t *testing.T) {
-	s := &State{Context: Context{Decisions: map[string]Seen{}}}
-	reset := Event{At: at(1), Reset: true}
-	for _, e := range []Event{reset, {At: at(2), Received: receipt}, reset} {
-		s.apply(e)
+// An update applies the events it finds in the order they happened,
+// whatever order their files are listed in.
+func TestAnUpdateAppliesEventsInTheOrderTheyHappened(t *testing.T) {
+	dir := stateDir(t)
+	r, err := corpus.Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !s.Explained("D-1", "h") {
-		t.Fatal("not counted")
+	Update(t.Context(), "s", true, Event{}, func(s *State) error {
+		s.Work.Trees = map[string]*Tree{r: {}}
+		s.Agent("a1").Receive("D-1", "h")
+		return nil
+	})
+	now := time.Now()
+	for name, e := range map[string]Event{
+		"0": {At: now.Add(2 * time.Millisecond), Agent: "a1", End: true},
+		"1": {At: now.Add(time.Millisecond), Agent: "a1", Reset: true},
+	} {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := filelock.WriteAtomic(filepath.Join(dir, "s"+eventInfix+name), raw); err != nil {
+			t.Fatal(err)
+		}
 	}
+	if load(t, "s").ExplainedByAnyone(r, "D-1", "h") {
+		t.Fatal("what the subagent forgot before it ended counts")
+	}
+}
+
+// applicable is whether an update can apply events in this order: one
+// agent's in the order they happened, and one that could not be read in
+// that order with every other (Event).
+func applicable(order []Event) bool {
+	for i, a := range order {
+		for _, b := range order[i+1:] {
+			if (a.Agent == b.Agent || a.unread || b.unread) && b.At.Before(a.At) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// singles returns each event alone.
+func singles(es []Event) [][]Event {
+	var out [][]Event
+	for _, e := range es {
+		out = append(out, []Event{e})
+	}
+	return out
 }
 
 // orders returns every order of es.
@@ -548,6 +629,44 @@ func TestAStateStartedOverCountsNoEarlierReceipt(t *testing.T) {
 // whole, its events with its state, and leaves whole a session one of
 // whose files is recent or whose lock is held; an event recorded while it
 // prunes stays.
+// A prune that cannot remove a file of a session stops there: its state
+// first, then its events in the order they happened, so that what is
+// left is never an event without one that came after it.
+func TestPruneLeavesTheLatestOfASessionItCannotRemoveWhole(t *testing.T) {
+	dir := stateDir(t)
+	old := func(n int) time.Time { return time.Now().Add(-48*time.Hour + time.Duration(n)*time.Minute) }
+	// A directory that holds a file cannot be removed as a file is.
+	stuck := func(path string, at time.Time) {
+		if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.Chtimes(path, at, at)
+	}
+	event := func(sid, name string, at time.Time) {
+		path := filepath.Join(dir, sid+eventInfix+name)
+		raw, _ := json.Marshal(Event{At: at, Reset: true})
+		os.WriteFile(path, raw, 0o644)
+		os.Chtimes(path, at, at)
+	}
+	stuck(filepath.Join(dir, "state.json"), old(0))
+	event("state", "a", old(1))
+	event("events", "c", old(1))
+	stuck(filepath.Join(dir, "events"+eventInfix+"b"), old(2))
+	event("events", "a", old(3))
+	Prune(24 * time.Hour)
+	for _, c := range []struct {
+		name string
+		left bool
+	}{
+		{"state.json", true}, {"state" + eventInfix + "a", true},
+		{"events" + eventInfix + "c", false}, {"events" + eventInfix + "b", true}, {"events" + eventInfix + "a", true},
+	} {
+		if _, err := os.Lstat(filepath.Join(dir, c.name)); (err == nil) != c.left {
+			t.Errorf("%s left: %v, want %v", c.name, err == nil, c.left)
+		}
+	}
+}
+
 func TestPruneRemovesASessionAsAWhole(t *testing.T) {
 	dir := stateDir(t)
 	old := time.Now().Add(-48 * time.Hour)
@@ -585,7 +704,7 @@ func TestPruneRemovesASessionAsAWhole(t *testing.T) {
 		files, _ := filepath.Glob(filepath.Join(dir, sid+".*"))
 		return len(files)
 	}
-	for sid, want := range map[string]int{"idle": 0, "orphan": 0, "resumed": 3, "held": 3, "racing": 1, "alone": 0} {
+	for sid, want := range map[string]int{"idle": 0, "orphan": 0, "resumed": 3, "held": 3, "racing": 2, "alone": 0} {
 		if n := left(sid); n != want {
 			files, _ := filepath.Glob(filepath.Join(dir, sid+".*"))
 			t.Errorf("%s: %d files left, want %d: %v", sid, n, want, files)

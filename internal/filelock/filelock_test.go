@@ -250,3 +250,25 @@ func TestALockIsNeverTakenOnceItsContextIsDone(t *testing.T) {
 		}
 	}
 }
+
+// TryLock tries once: a file removed by its holder after TryLock locked
+// it fails with ErrHeld, where Lock would start over. Where a file held
+// open cannot be removed, the file cannot change under the lock either.
+func TestTryLockTriesOnceWhenItsFileIsReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "l")
+	tries := 0
+	var removed error
+	lockedFile = func(p string) { tries++; removed = os.Remove(p) }
+	defer func() { lockedFile = func(string) {} }()
+	release, err := TryLock(path)
+	if !removableWhileOpen {
+		if removed == nil {
+			t.Fatal("a file held open was removed")
+		}
+		release()
+		return
+	}
+	if !errors.Is(err, ErrHeld) || tries != 1 {
+		t.Fatalf("err %v after %d tries, want ErrHeld after 1", err, tries)
+	}
+}
