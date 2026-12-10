@@ -1299,10 +1299,12 @@ var ErrEventUnread = errors.New("a record of what happened in this session could
 // under its own lock, taken without waiting: a session whose lock
 // another holds is left for a later prune. Under it each file is checked
 // again and only the files checked are removed, its state and events
-// first and its lock last, while still held; filelock.Lock notices a
-// removed lock file, so a hook that was waiting for it locks a fresh one
-// instead. An event recorded meanwhile stays, and is applied to the
-// session's next state. Pruning is upkeep, which any later start can do.
+// first and its lock file last, as filelock.RemoveHeld can on the system:
+// filelock.Lock notices a removed lock file, so a hook that was waiting
+// for it locks a fresh one instead. An event recorded meanwhile stays,
+// and is applied to the session's next state; a lock file left alone, as
+// where it could not be removed, goes at a later prune. Pruning is upkeep,
+// which any later start can do.
 func Prune(age time.Duration) {
 	dir, err := Dir()
 	if err != nil {
@@ -1332,6 +1334,13 @@ func Prune(age time.Duration) {
 			if safeID.MatchString(sid) {
 				sessions[sid] = append(sessions[sid], path)
 			}
+		case strings.HasSuffix(name, ".lock"):
+			// Taking a lock does not touch its file, so its age says
+			// nothing; a lock left without its session's state and events,
+			// as where it could not be removed while held, goes with them.
+			if sid := strings.TrimSuffix(name, ".lock"); safeID.MatchString(sid) && sessions[sid] == nil {
+				sessions[sid] = []string{}
+			}
 		}
 	}
 	for _, sid := range slices.Sorted(maps.Keys(sessions)) {
@@ -1345,13 +1354,14 @@ func Prune(age time.Duration) {
 		if err != nil {
 			continue
 		}
-		if all(files, old) {
-			for _, f := range files {
-				os.Remove(f)
-			}
-			os.Remove(lockPath)
+		if !all(files, old) {
+			release()
+			continue
 		}
-		release()
+		for _, f := range files {
+			os.Remove(f)
+		}
+		filelock.RemoveHeld(lockPath, release)
 	}
 }
 

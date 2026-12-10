@@ -1,0 +1,15 @@
+id: A-PYZ50QM5BNMF
+target:
+  decision: D-8N19ZNR9JRB1
+text: Windows does not remove a file another handle holds open, so pruning, which removed a session's lock file while it held it, left every pruned session's lock file there, and nothing pruned a lock file alone. filelock.RemoveHeld now removes a lock file while held where the system allows it, as on Unix, where removing it after could take a lock another holder has just taken, and after releasing it where it does not, as on Windows, where removing fails while any holder has it open; pruning removes a lock file left without its session's state and events. TestPruneRemovesASessionAsAWhole fails when a lone lock file is left.
+provenance:
+  source: 'code:internal/filelock/filelock.go and internal/session/state.go, and the windows-latest job of PR #27 CI'
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d94f422
+recorded:
+  at: '2026-12-10T02:48:35Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: d94f422001610ac2c8e270182877494a56422a23

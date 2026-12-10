@@ -83,6 +83,23 @@ func acquire(path string, take func(try func() (bool, error)) error) (release fu
 	}
 }
 
+// RemoveHeld removes the lock file at path, whose lock release releases,
+// and releases it. Where a file another process holds open can be
+// removed, as on Unix, it is removed while held: removed after, it could
+// be one another holder has just locked, whose lock nobody would then see
+// (Lock). Where it cannot, as on Windows, it is removed after, which
+// fails while any holder has it open, so a lock another holds is never
+// taken from it either.
+func RemoveHeld(path string, release func()) {
+	if removableWhileOpen {
+		os.Remove(path)
+		release()
+		return
+	}
+	release()
+	os.Remove(path)
+}
+
 // maxPause is the longest a waiter sleeps between two tries.
 const maxPause = 50 * time.Millisecond
 

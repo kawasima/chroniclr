@@ -27,3 +27,7 @@ func unlock(f *os.File) {
 	lk := unix.Flock_t{Type: unix.F_UNLCK, Whence: 0}
 	unix.FcntlFlock(f.Fd(), unix.F_SETLK, &lk)
 }
+
+// removableWhileOpen is whether a file another process holds open can be
+// removed (RemoveHeld).
+const removableWhileOpen = true

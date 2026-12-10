@@ -567,6 +567,8 @@ func TestPruneRemovesASessionAsAWhole(t *testing.T) {
 	make("resumed", true, true)
 	make("held", true, false)
 	make("racing", true, false)
+	// A lock file left alone, as where it could not be removed while held.
+	os.WriteFile(filepath.Join(dir, "alone.lock"), nil, 0o644)
 	release, err := filelock.Lock(t.Context(), filepath.Join(dir, "held.lock"))
 	if err != nil {
 		t.Fatal(err)
@@ -583,7 +585,7 @@ func TestPruneRemovesASessionAsAWhole(t *testing.T) {
 		files, _ := filepath.Glob(filepath.Join(dir, sid+".*"))
 		return len(files)
 	}
-	for sid, want := range map[string]int{"idle": 0, "orphan": 0, "resumed": 3, "held": 3, "racing": 1} {
+	for sid, want := range map[string]int{"idle": 0, "orphan": 0, "resumed": 3, "held": 3, "racing": 1, "alone": 0} {
 		if n := left(sid); n != want {
 			files, _ := filepath.Glob(filepath.Join(dir, sid+".*"))
 			t.Errorf("%s: %d files left, want %d: %v", sid, n, want, files)

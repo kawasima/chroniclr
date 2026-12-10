@@ -30,3 +30,7 @@ func unlock(f *os.File) {
 	ol := new(windows.Overlapped)
 	windows.UnlockFileEx(windows.Handle(f.Fd()), 0, allBytes, allBytes, ol)
 }
+
+// removableWhileOpen is whether a file another process holds open can be
+// removed (RemoveHeld).
+const removableWhileOpen = false
