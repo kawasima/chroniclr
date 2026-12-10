@@ -199,19 +199,22 @@ const (
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 func (c *recordCache) encode(id [sha256.Size]byte) []byte {
-	var b bytes.Buffer
-	b.WriteString(recordCacheMagic)
-	b.Write(binary.LittleEndian.AppendUint32(nil, recordCacheFormat))
-	b.Write(id[:])
+	size := len(recordCacheMagic) + 4 + sha256.Size + 4
+	for _, k := range c.keys {
+		size += 1 + sha256.Size + binary.MaxVarintLen64 + len(c.raw[k])
+	}
+	b := make([]byte, 0, size)
+	b = append(b, recordCacheMagic...)
+	b = binary.LittleEndian.AppendUint32(b, recordCacheFormat)
+	b = append(b, id[:]...)
 	for _, k := range c.keys {
 		raw := c.raw[k]
-		b.WriteByte(byte(k.kind))
-		b.Write(k.sum[:])
-		b.Write(binary.AppendUvarint(nil, uint64(len(raw))))
-		b.Write(raw)
+		b = append(b, byte(k.kind))
+		b = append(b, k.sum[:]...)
+		b = binary.AppendUvarint(b, uint64(len(raw)))
+		b = append(b, raw...)
 	}
-	b.Write(binary.LittleEndian.AppendUint32(nil, crc32.Checksum(b.Bytes(), castagnoli)))
-	return b.Bytes()
+	return binary.LittleEndian.AppendUint32(b, crc32.Checksum(b, castagnoli))
 }
 
 // decodeRecordCache returns the cache data holds when the build id wrote
