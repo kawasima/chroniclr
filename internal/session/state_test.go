@@ -320,9 +320,15 @@ var receipt = []Receipt{{Decision: "D-1", Hash: "h"}}
 // could not be removed. Each case is checked in every order, and in every
 // order followed by all of its events again.
 func TestEventsTellTheSameInAnyOrderAndTwice(t *testing.T) {
+	// A tree is kept under its path resolved (State.Root), which an event
+	// names as a hook found it.
+	r, err := corpus.Resolve(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	observed := func(since time.Time) func(*State) {
 		return func(s *State) {
-			s.Work.Trees = map[string]*Tree{"/r": {Met: true, Since: since, Last: &worktree.Snapshot{}}}
+			s.Work.Trees = map[string]*Tree{r: {Met: true, Since: since, Last: &worktree.Snapshot{}}}
 		}
 	}
 	for _, c := range []struct {
@@ -339,25 +345,25 @@ func TestEventsTellTheSameInAnyOrderAndTwice(t *testing.T) {
 			[]Event{{At: at(1), Agent: "a1", Reset: true}},
 			func(s *State) bool { return s.Explained("D-1", "h") && !s.Agent("a1").Explained("D-1", "h") }},
 		{"an end counts for a tree not settled since",
-			func(s *State) { s.Work.Trees = map[string]*Tree{"/r": {}}; s.Agent("a1").Receive("D-1", "h") },
+			func(s *State) { s.Work.Trees = map[string]*Tree{r: {}}; s.Agent("a1").Receive("D-1", "h") },
 			[]Event{{At: at(2), Agent: "a1", End: true}},
-			func(s *State) bool { return s.Agents["a1"] == nil && s.Work.Trees["/r"].Ended["D-1"].Has("h") }},
+			func(s *State) bool { return s.Agents["a1"] == nil && s.Work.Trees[r].Ended["D-1"].Has("h") }},
 		{"an end counts not for a tree settled since",
 			func(s *State) {
-				s.Work.Trees = map[string]*Tree{"/r": {Settled: at(3)}}
+				s.Work.Trees = map[string]*Tree{r: {Settled: at(3)}}
 				s.Agent("a1").Receive("D-1", "h")
 			},
 			[]Event{{At: at(2), Agent: "a1", End: true}},
-			func(s *State) bool { return s.Work.Trees["/r"].Ended == nil }},
+			func(s *State) bool { return s.Work.Trees[r].Ended == nil }},
 		{"a receipt of a subagent that ended does not bring it back", nil,
 			[]Event{{At: at(1), Agent: "a1", Received: receipt}, {At: at(2), Agent: "a1", End: true}},
-			func(s *State) bool { return s.Agents["a1"] == nil && !s.ExplainedByAnyone("/r", "D-1", "h") }},
+			func(s *State) bool { return s.Agents["a1"] == nil && !s.ExplainedByAnyone(r, "D-1", "h") }},
 		{"an edit before a turn belongs to the turn before", nil,
-			[]Event{{At: at(1), Edited: []string{"/r"}}, {At: at(2), Turn: true}},
+			[]Event{{At: at(1), Edited: []string{r}}, {At: at(2), Turn: true}},
 			func(s *State) bool { return !s.Turn.Edited() && len(s.Turn.Roots()) == 0 }},
 		{"an edit in a turn counts", nil,
-			[]Event{{At: at(2), Edited: []string{"/r"}}, {At: at(1), Turn: true}},
-			func(s *State) bool { return s.Turn.Edited() && slices.Equal(s.Turn.Roots(), []string{"/r"}) }},
+			[]Event{{At: at(2), Edited: []string{r}}, {At: at(1), Turn: true}},
+			func(s *State) bool { return s.Turn.Edited() && slices.Equal(s.Turn.Roots(), []string{r}) }},
 		{"a turn is not taken to have asked as the turn before did",
 			func(s *State) { s.Turn.Ask(at(1)) },
 			[]Event{{At: at(2), Turn: true}},
@@ -367,14 +373,14 @@ func TestEventsTellTheSameInAnyOrderAndTwice(t *testing.T) {
 			[]Event{{At: at(2), Turn: true}, {At: at(1), Turn: true}},
 			func(s *State) bool { return s.Turn.Asked() && s.Turn.Started.Equal(at(2)) }},
 		{"a tree not recorded before the agent acted has a gap", nil,
-			[]Event{{At: at(1), Unmet: []string{"/r"}, Why: "w"}},
-			func(s *State) bool { return s.Work.Trees["/r"].Gap == "w" }},
+			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}},
+			func(s *State) bool { return s.Work.Trees[r].Gap == "w" }},
 		{"a tree recorded only since has a gap", observed(at(2)),
-			[]Event{{At: at(1), Unmet: []string{"/r"}, Why: "w"}},
-			func(s *State) bool { return s.Work.Trees["/r"].Gap == "w" }},
+			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}},
+			func(s *State) bool { return s.Work.Trees[r].Gap == "w" }},
 		{"a tree observed from before has none", observed(at(0)),
-			[]Event{{At: at(1), Unmet: []string{"/r"}, Why: "w"}},
-			func(s *State) bool { return s.Work.Trees["/r"].Gap == "" }},
+			[]Event{{At: at(1), Unmet: []string{r}, Why: "w"}},
+			func(s *State) bool { return s.Work.Trees[r].Gap == "" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for _, order := range orders(c.events) {
