@@ -32,7 +32,7 @@ func TestATreeGitWaitsOnFailsWhenTheTimeIsOver(t *testing.T) {
 	os.WriteFile(filepath.Join(works, "b"), []byte("b2\n"), 0o644)
 	var last *Tree
 	began := time.Now()
-	err := Update(t.Context(), sid, false, func(s *State) error {
+	_, err := Update(t.Context(), sid, false, Event{}, func(s *State) error {
 		last = &Tree{Last: s.Work.Trees[waits].Last}
 		// The tree that works is observed in time, the other is not.
 		if err := s.Work.Observe(t.Context(), works); err != nil {

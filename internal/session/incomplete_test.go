@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 func hook(t *testing.T, fn func(w *Work)) *Work {
 	t.Helper()
 	var got *Work
-	if err := Update(t.Context(), testenv.SessionID(t, ""), true, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
+	if _, err := Update(t.Context(), testenv.SessionID(t, ""), true, Event{}, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got

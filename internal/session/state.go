@@ -12,6 +12,7 @@
 package session
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -91,13 +92,71 @@ func (hs Hashes) With(h string) Hashes {
 	return out
 }
 
-// Turn tracks one prompt and the responses that follow it.
+// Turn tracks one prompt and the responses that follow it. Each of its
+// facts is kept with when it happened, and a fact older than the turn's
+// start belongs to an earlier turn: a turn's start and an edit tell the
+// same whichever is applied first (Event), as do applying one twice.
 type Turn struct {
-	Edited   bool `json:"edited"`
-	Prompted bool `json:"prompted"`
-	// Roots are the repositories whose code the turn edited.
-	Roots []string `json:"roots,omitempty"`
+	// Started is when the turn's prompt was submitted.
+	Started time.Time `json:"started,omitzero"`
+	// EditedAt is when code was last found edited in the turn, or zero.
+	EditedAt time.Time `json:"editedAt,omitzero"`
+	// AskedAt is when the end of the turn asked whether to record, or
+	// zero: it asks once per turn.
+	AskedAt time.Time `json:"askedAt,omitzero"`
+	// RootsAt holds the repositories whose code the turn edited, each with
+	// when it was last found edited.
+	RootsAt map[string]time.Time `json:"rootsAt,omitempty"`
 }
+
+// start starts the turn whose prompt was submitted at at, unless a later
+// one started: what happened before it belongs to the turn before.
+func (t *Turn) start(at time.Time) {
+	if !at.After(t.Started) {
+		return
+	}
+	t.Started = at
+	if t.EditedAt.Before(at) {
+		t.EditedAt = time.Time{}
+	}
+	if t.AskedAt.Before(at) {
+		t.AskedAt = time.Time{}
+	}
+	maps.DeleteFunc(t.RootsAt, func(_ string, when time.Time) bool { return when.Before(at) })
+}
+
+// Mark records that code of the repository at root was found edited at
+// at, unless that was before the turn started.
+func (t *Turn) Mark(root string, at time.Time) {
+	if at.Before(t.Started) {
+		return
+	}
+	if at.After(t.EditedAt) {
+		t.EditedAt = at
+	}
+	if t.RootsAt == nil {
+		t.RootsAt = map[string]time.Time{}
+	}
+	if at.After(t.RootsAt[root]) {
+		t.RootsAt[root] = at
+	}
+}
+
+// Ask records that the end of the turn asked, at at.
+func (t *Turn) Ask(at time.Time) {
+	if at.After(t.AskedAt) {
+		t.AskedAt = at
+	}
+}
+
+// Edited reports whether code was found edited in the turn.
+func (t *Turn) Edited() bool { return !t.EditedAt.IsZero() }
+
+// Asked reports whether the end of the turn asked.
+func (t *Turn) Asked() bool { return !t.AskedAt.IsZero() }
+
+// Roots returns the repositories whose code the turn edited, in order.
+func (t *Turn) Roots() []string { return slices.Sorted(maps.Keys(t.RootsAt)) }
 
 // Work is what was changed in working trees and not yet settled, and what
 // agents read and were told while it was, per tree.
@@ -158,6 +217,12 @@ type Tree struct {
 	// agent whose end is applied later (event) held nothing for changes
 	// settled after it ended.
 	Settled time.Time `json:"settled,omitzero"`
+	// Since is when the record the tree has been observed from without a
+	// break began, or zero: every change made since is found, or is a
+	// gap. A hook that could not record the tree before the agent acted
+	// leaves a gap when the tree has not been observed since before then
+	// (Event.Unmet).
+	Since time.Time `json:"since,omitzero"`
 	// Told holds, per agent ID or EndOfTurn and per decision, which changes
 	// of this tree it was told the decision covers: what a check asks of a
 	// decision, to judge whether it bears on what changed, concerns those
@@ -270,6 +335,7 @@ func (w *Work) Meet(ctx context.Context, root string) {
 		}
 		w.Trees[root] = tree
 	}
+	began := time.Now()
 	snap, err := worktree.Take(ctx, root, tree.Last)
 	_, incomplete := errors.AsType[*worktree.Incomplete](err)
 	if err != nil && !errors.Is(err, worktree.ErrNotGit) && !incomplete {
@@ -288,7 +354,29 @@ func (w *Work) Meet(ctx context.Context, root string) {
 	if incomplete {
 		tree.gap(err.Error())
 	}
-	tree.Met, tree.Last, tree.Failed = true, snap, ""
+	tree.Met, tree.Last, tree.Failed, tree.Since = true, snap, "", began
+}
+
+// unmet is that a hook was to record the tree at root at the time at,
+// before the agent acted, and could not, for why. When the tree has not
+// been observed from a record taken before then, what the agent changed
+// in it until a record was taken is not known, which is a gap. A tree
+// outside Git has nothing observed to miss.
+func (w *Work) unmet(root string, at time.Time, why string) {
+	tree := w.Trees[root]
+	switch {
+	case tree == nil:
+		tree = &Tree{}
+		if w.Trees == nil {
+			w.Trees = map[string]*Tree{}
+		}
+		w.Trees[root] = tree
+	case tree.Met && tree.Last == nil && tree.Failed == "" && !tree.lost:
+		return // outside Git
+	case !tree.Since.IsZero() && !tree.Since.After(at):
+		return
+	}
+	tree.gap(why)
 }
 
 // ErrNotMet is returned by Observe for a tree that had not been recorded
@@ -503,6 +591,9 @@ func (w *Work) forget(agent string) {
 
 // Context is what one agent context received.
 type Context struct {
+	// Reset is when the context was last reset, or zero: it holds nothing
+	// received before then (Event).
+	Reset     time.Time       `json:"reset,omitzero"`
 	Decisions map[string]Seen `json:"decisions"`
 	// Problems holds, per corpus root, how far each problem the agent was
 	// told of in this context reached it, by fingerprint (see Fingerprint).
@@ -540,8 +631,15 @@ type State struct {
 	Context
 	// Agents holds the contexts of subagents, by agent ID.
 	Agents map[string]*Context `json:"agents,omitempty"`
-	Turn   Turn                `json:"turn"`
-	Work   Work                `json:"work"`
+	// Ended holds the subagents that ended, with when: a fact of one that
+	// comes later, applied late (Event), does not bring its context back.
+	Ended map[string]time.Time `json:"ended,omitempty"`
+	// Floor is when what every context received before was forgotten, or
+	// zero: the state was started over (ErrLost), or an event could not be
+	// read (ErrEventUnread). Nothing received before then counts.
+	Floor time.Time `json:"floor,omitzero"`
+	Turn  Turn      `json:"turn"`
+	Work  Work      `json:"work"`
 }
 
 // Root returns the path under which s keeps what concerns the repository at
@@ -559,7 +657,7 @@ func (s *State) Root(dir string) string {
 		dir = r
 	}
 	known := slices.Collect(maps.Keys(s.Work.Trees))
-	known = append(known, s.Turn.Roots...)
+	known = append(known, s.Turn.Roots()...)
 	for _, c := range append([]*Context{&s.Context}, slices.Collect(maps.Values(s.Agents))...) {
 		known = slices.AppendSeq(known, maps.Keys(c.Problems))
 	}
@@ -605,6 +703,13 @@ func (s *State) EndAgent(id string) { s.endAgent(id, time.Now()) }
 // What it held counts for the changes of each tree not settled since: the
 // changes settled after it ended, and those found after, were not its.
 func (s *State) endAgent(id string, at time.Time) {
+	if _, ended := s.Ended[id]; ended {
+		return
+	}
+	if s.Ended == nil {
+		s.Ended = map[string]time.Time{}
+	}
+	s.Ended[id] = at
 	if c := s.Agents[id]; c != nil {
 		for _, tree := range s.Work.Trees {
 			if tree.Settled.After(at) {
@@ -646,14 +751,77 @@ func (s *State) ExplainedByAnyone(root, id, hash string) bool {
 // main agent): after compaction it may no longer hold them, including what
 // it read and was told while the work was done. Other contexts keep
 // theirs.
-func (s *State) NextEpoch(agent string) {
+func (s *State) NextEpoch(agent string) { s.reset(agent, time.Now()) }
+
+// reset forgets what the context of agent received before at, unless it
+// was reset since or, for a subagent, ended: applied again, or after a
+// later reset, it forgets nothing more.
+func (s *State) reset(agent string, at time.Time) {
+	if _, ended := s.Ended[agent]; ended && agent != "" {
+		return
+	}
+	if c := s.peek(agent); c != nil && !at.After(c.Reset) {
+		return
+	}
+	fresh := Context{Reset: at, Decisions: map[string]Seen{}}
 	if agent == "" {
 		s.Epoch++
-		s.Context = Context{Decisions: map[string]Seen{}}
+		s.Context = fresh
 	} else {
-		delete(s.Agents, agent)
+		if s.Agents == nil {
+			s.Agents = map[string]*Context{}
+		}
+		s.Agents[agent] = &fresh
 	}
 	s.Work.forget(agent)
+}
+
+// peek returns the context of agent, or nil for a subagent that has none.
+func (s *State) peek(agent string) *Context {
+	if agent == "" {
+		return &s.Context
+	}
+	return s.Agents[agent]
+}
+
+// receive records that agent received the summary of an explanation at
+// at, unless its context was reset since, every context forgot since, or
+// the subagent ended.
+func (s *State) receive(agent string, r Receipt, at time.Time) {
+	if _, ended := s.Ended[agent]; ended && agent != "" {
+		return
+	}
+	if at.Before(s.Floor) {
+		return
+	}
+	if c := s.peek(agent); c != nil && at.Before(c.Reset) {
+		return
+	}
+	s.Agent(agent).Receive(r.Decision, r.Hash)
+}
+
+// forgetAll forgets what every context received before at, and takes
+// every fact of the turn and of the work that could have been lost with
+// it to tell more: the turn edited code and has not asked, and every tree
+// has a gap, for why. Applied again, or before a later one, it forgets
+// nothing received since: each reset forgets only what is older than it.
+func (s *State) forgetAll(at time.Time, why string) {
+	if at.After(s.Floor) {
+		s.Floor = at
+	}
+	s.reset("", at)
+	for _, agent := range slices.Sorted(maps.Keys(s.Agents)) {
+		s.reset(agent, at)
+	}
+	if at.After(s.Turn.EditedAt) {
+		s.Turn.EditedAt = at
+	}
+	if s.Turn.AskedAt.Before(at) {
+		s.Turn.AskedAt = time.Time{}
+	}
+	for _, tree := range s.Work.Trees {
+		tree.gap(why)
+	}
 }
 
 // Notify records that a one-line summary of the decision with this hash was shown.
@@ -817,107 +985,235 @@ func Dir() (string, error) {
 	return filepath.Join(cache, "chroniclr", "sessions"), nil
 }
 
-// Update loads the state of a session under an exclusive lock, applies fn
-// and stores the result atomically. Concurrent hooks are serialized; one
-// that does not have the lock once ctx is done fails without reading or
-// storing anything. ctx bounds the wait alone, never fn or the storing. When
-// create is false and the session has no state yet, fn is not called: a
-// session that never met a corpus has nothing to track.
-func Update(ctx context.Context, sessionID string, create bool, fn func(*State) error) error {
+// Update loads the state of a session under an exclusive lock, applies
+// what happened in the session's conversation (Event), then fn, and
+// stores the result atomically. Concurrent hooks are serialized; one that
+// does not have the lock once ctx is done fails without reading or
+// storing anything. ctx bounds the wait alone, never fn or the storing.
+// When create is false and the session has no state yet, fn is not
+// called: a session that never met a corpus has nothing to track.
+//
+// e is what the hook witnessed. It is recorded first, apart from the
+// state and without its lock (record), unless the session has neither a
+// state nor events and the hook may not create one, when what it tells
+// concerns nothing kept. Every update applies every event recorded for
+// the session, e among them, and removes their files once the state is
+// saved; one whose recording failed is applied by its own update. What e
+// says the hook was to record before the agent acted (Event.Unmet) is
+// recorded only when this update does not save. The error says when what
+// the hook witnessed is lost with it.
+//
+// Notes are facts the hook tells, not failures: they come with the state
+// saved.
+func Update(ctx context.Context, sessionID string, create bool, e Event, fn func(*State) error) (Notes, error) {
 	if !safeID.MatchString(sessionID) {
-		return fmt.Errorf("unusable session id %q", sessionID)
+		return Notes{}, fmt.Errorf("unusable session id %q", sessionID)
 	}
 	dir, err := Dir()
 	if err != nil {
-		return err
+		return Notes{}, err
 	}
 	data := filepath.Join(dir, sessionID+".json")
-	if !create {
-		if _, err := os.Stat(data); errors.Is(err, fs.ErrNotExist) {
-			return nil
+	_, err = os.Stat(data)
+	exists := err == nil
+	if !create && !exists && !hasEvents(dir, sessionID) {
+		return Notes{}, nil
+	}
+	if e.At.IsZero() {
+		e.At = time.Now()
+	}
+	seen, unmet := e.split()
+	var unrecorded error
+	if !seen.empty() {
+		unrecorded = record(dir, sessionID, seen)
+	}
+	notes, err := update(ctx, dir, sessionID, create || exists, seen, unrecorded, fn)
+	if err == nil {
+		return notes, nil
+	}
+	if !unmet.empty() {
+		unmet.Why = fmt.Sprintf("the trees were to be recorded before the agent acted, at %s, and could not be: %v", unmet.At.Format(time.RFC3339), err)
+		if rerr := record(dir, sessionID, unmet); rerr != nil {
+			err = fmt.Errorf("%w; and that the trees could not be recorded before the agent acted could not be kept, so a change made then may go unnoticed: %v", err, rerr)
 		}
 	}
+	if unrecorded != nil {
+		err = fmt.Errorf("%w; and what the hook witnessed could not be kept apart either, so a later hook will not know it: %v", err, unrecorded)
+	}
+	return Notes{}, err
+}
+
+// Notes are what an update tells besides what fn returns.
+type Notes struct {
+	// Lost is that the state could not be read and was started over
+	// (ErrLost).
+	Lost bool
+	// Unread is that an event could not be read and was applied as the
+	// most it could have meant (ErrEventUnread).
+	Unread bool
+}
+
+// update is Update once e is recorded, or failed to be (unrecorded).
+func update(ctx context.Context, dir, sessionID string, create bool, e Event, unrecorded error, fn func(*State) error) (Notes, error) {
+	data := filepath.Join(dir, sessionID+".json")
+	if !create {
+		return Notes{}, nil
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return Notes{}, err
 	}
 	lockPath := filepath.Join(dir, sessionID+".lock")
 	release, err := filelock.Lock(ctx, lockPath)
 	if err != nil {
-		return fmt.Errorf("the session's lock %s: %w", render.PathWord(lockPath), err)
+		return Notes{}, fmt.Errorf("the session's lock %s: %w", render.PathWord(lockPath), err)
 	}
 	defer release()
+	var notes Notes
 	s, err := read(data)
-	lost := errors.Is(err, ErrLost)
-	if err != nil && !lost {
-		return err
+	if errors.Is(err, ErrLost) {
+		// Nothing a context received before counts, whatever events
+		// are left to apply.
+		notes.Lost, s.Floor = true, time.Now()
+	} else if err != nil {
+		return Notes{}, err
 	}
 	s.Work.verify()
-	happened, files, err := events(dir, sessionID)
+	happened, files, err := events(dir, sessionID, true)
 	if err != nil {
-		return err
+		return Notes{}, err
 	}
-	for _, e := range happened {
-		s.apply(e)
+	if unrecorded != nil && !e.empty() {
+		happened = append(happened, e)
+	}
+	for _, h := range happened {
+		if h.unread {
+			notes.Unread = true
+			s.forgetAll(h.At, ErrEventUnread.Error())
+			continue
+		}
+		s.apply(h)
 	}
 	if err := fn(s); err != nil {
-		return err
+		return Notes{}, err
 	}
 	if err := write(data, s); err != nil {
-		return err
+		return Notes{}, err
 	}
-	// An event left behind is applied again by the next update, which
-	// forgets more than it need, never less.
+	// An event left behind is applied again by a later update, which
+	// changes nothing (Event).
 	for _, f := range files {
 		os.Remove(f)
 	}
-	if lost {
-		return ErrLost
-	}
-	return nil
+	return notes, nil
 }
 
-// An event is what happened to a context whose loss would leave the state
-// taking it to hold what it may no longer hold: a context reset, after
-// which it forgets what it read, and a subagent's end, after which its
-// context is gone. Every other fact a hook fails to record errs toward
-// telling the agent again. A hook records an event in a file of its own,
-// written without the session's lock, before it updates the state, so a
+// Event is what a hook witnessed of the session's conversation, which no
+// later hook can learn: a context reset, a subagent's end, a prompt, a
+// summary received, a file edited with an edit tool. Every other fact
+// the state keeps is observed again from the working trees and the
+// records by a later hook, or is a record of what a hook's own output
+// contained, whose loss errs toward telling again. A hook records its
+// event in a file of its own before it takes the session's lock, so a
 // hook that cannot have the lock or save the state leaves it to the next
-// update, which applies every event recorded before it read the state.
-type event struct {
-	// Kind is "reset" or "end".
-	Kind string `json:"kind"`
-	// Agent is the agent whose context it concerns, "" for the main agent.
-	Agent string `json:"agent"`
-	// At is when it happened.
+// update.
+//
+// Each fact is applied by when it happened, and applying it changes
+// nothing that a later fact of the kind it undoes already holds: a reset
+// forgets only what was received before it and not after a later reset,
+// a receipt from before a reset or of a subagent that ended is dropped,
+// a turn's start drops only what happened before it, an end is applied
+// once. Applied twice or in any order, events leave the same state; the
+// one exception, a reset applied after a later receipt of its own context,
+// forgets more, and cannot happen while that agent's hooks come one after
+// another.
+type Event struct {
+	// At is when the hook witnessed it.
 	At time.Time `json:"at"`
+	// Agent is the agent whose hook witnessed it, "" for the main agent.
+	Agent string `json:"agent,omitempty"`
+	// Reset is that the agent's context was reset, as by compaction.
+	Reset bool `json:"reset,omitempty"`
+	// End is that the subagent ended.
+	End bool `json:"end,omitempty"`
+	// Turn is that a prompt was submitted.
+	Turn bool `json:"turn,omitempty"`
+	// Received are the summaries of explanations the agent received.
+	Received []Receipt `json:"received,omitempty"`
+	// Edited are the repositories whose code the agent edited with an
+	// edit tool.
+	Edited []string `json:"edited,omitempty"`
+	// Unmet are the repositories whose working trees the hook was to
+	// record before the agent acted and could not, for Why. Only a hook
+	// that could not save records it, after it failed: one still waiting
+	// for the lock has not failed.
+	Unmet []string `json:"unmet,omitempty"`
+	Why   string   `json:"why,omitempty"`
+	// unread is that the event's file could not be read, or did not hold
+	// an event (ErrEventUnread).
+	unread bool
+}
+
+// Receipt is the summary of an explanation an agent received.
+type Receipt struct {
+	Decision string `json:"decision"`
+	Hash     string `json:"hash"`
+}
+
+// split returns what e says happened, recorded first, and what it says
+// the hook was to record, recorded only on failure.
+func (e Event) split() (seen, unmet Event) {
+	seen, unmet = e, Event{At: e.At, Agent: e.Agent, Unmet: e.Unmet}
+	seen.Unmet, seen.Why = nil, ""
+	return seen, unmet
+}
+
+func (e Event) empty() bool {
+	return !e.Reset && !e.End && !e.Turn && len(e.Received) == 0 && len(e.Edited) == 0 && len(e.Unmet) == 0
+}
+
+// valid reports whether e is an event at all: a time, an agent that can
+// be one, at least one fact, and facts that fit together.
+func (e Event) valid() bool {
+	ok := !e.At.IsZero() && !e.empty() &&
+		(e.Agent == "" || safeID.MatchString(e.Agent)) &&
+		!(e.End && e.Agent == "") &&
+		(len(e.Unmet) == 0) == (e.Why == "")
+	for _, r := range e.Received {
+		ok = ok && r.Decision != "" && r.Hash != ""
+	}
+	for _, root := range slices.Concat(e.Edited, e.Unmet) {
+		ok = ok && filepath.IsAbs(root)
+	}
+	return ok
+}
+
+// apply applies to s what happened in e (Event).
+func (s *State) apply(e Event) {
+	if e.Reset {
+		s.reset(e.Agent, e.At)
+	}
+	for _, r := range e.Received {
+		s.receive(e.Agent, r, e.At)
+	}
+	if e.End {
+		s.endAgent(e.Agent, e.At)
+	}
+	if e.Turn {
+		s.Turn.start(e.At)
+	}
+	for _, root := range e.Edited {
+		s.Turn.Mark(s.Root(root), e.At)
+	}
+	for _, root := range e.Unmet {
+		s.Work.unmet(s.Root(root), e.At, e.Why)
+	}
 }
 
 // eventInfix is between a session's ID and what tells its event files
 // apart.
 const eventInfix = ".event."
 
-// Reset records that the context of agent ("" for the main agent) was
-// reset, as by compaction: the next update of the session's state forgets
-// what it received (NextEpoch).
-func Reset(sessionID, agent string) error {
-	return record(sessionID, event{Kind: "reset", Agent: agent, At: time.Now()})
-}
-
-// End records that the subagent agent ended: the next update of the
-// session's state forgets its context (EndAgent).
-func End(sessionID, agent string) error {
-	return record(sessionID, event{Kind: "end", Agent: agent, At: time.Now()})
-}
-
-func record(sessionID string, e event) error {
-	if !safeID.MatchString(sessionID) {
-		return fmt.Errorf("unusable session id %q", sessionID)
-	}
-	dir, err := Dir()
-	if err != nil {
-		return err
-	}
+func record(dir, sessionID string, e Event) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
@@ -930,47 +1226,60 @@ func record(sessionID string, e event) error {
 	return filelock.WriteAtomic(filepath.Join(dir, sessionID+eventInfix+hex.EncodeToString(id[:])), raw)
 }
 
-// events returns the events recorded for the session, in the order they
-// happened, with their files. One that cannot be read fails: whether a
-// context was reset would not be known.
-func events(dir, sessionID string) ([]event, []string, error) {
+// hasEvents reports whether events are recorded for the session, or
+// whether that cannot be told.
+func hasEvents(dir, sessionID string) bool {
+	_, files, err := events(dir, sessionID, false)
+	return len(files) > 0 || err != nil && !errors.Is(err, fs.ErrNotExist)
+}
+
+// events returns the files of the events recorded for the session, and
+// when read is true the events they hold. One that cannot be read, or
+// does not hold an event, is returned as unread, at when its file was last
+// written, or now.
+func events(dir, sessionID string, read bool) ([]Event, []string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	var out []event
+	var out []Event
 	var files []string
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), sessionID+eventInfix) {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
+		if !read {
+			files = append(files, path)
+			continue
+		}
 		raw, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // applied by another update meanwhile
 		}
-		var ev event
-		if err == nil {
-			err = json.Unmarshal(raw, &ev)
-		}
-		if err != nil {
-			return nil, nil, fmt.Errorf("an event of the session, %s: %w", render.PathWord(path), err)
+		ev, ok := decode(raw)
+		if err != nil || !ok {
+			ev = Event{At: time.Now(), unread: true}
+			if fi, err := e.Info(); err == nil {
+				ev.At = fi.ModTime()
+			}
 		}
 		out = append(out, ev)
 		files = append(files, path)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
 	return out, files, nil
 }
 
-// apply applies to s what happened in e.
-func (s *State) apply(e event) {
-	switch e.Kind {
-	case "reset":
-		s.NextEpoch(e.Agent)
-	case "end":
-		s.endAgent(e.Agent, e.At)
+// decode reads one event, and reports whether raw holds one and nothing
+// else.
+func decode(raw []byte) (Event, bool) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	var e Event
+	if err := d.Decode(&e); err != nil || d.More() {
+		return Event{}, false
 	}
+	return e, e.valid()
 }
 
 // ErrLost says the state could not be read and was started over. The hook
@@ -978,13 +1287,22 @@ func (s *State) apply(e event) {
 // knew, which the agent and the person are told.
 var ErrLost = errors.New("the session's state could not be read and was started over, so changes observed earlier in this session are no longer known")
 
-// Prune removes the state of sessions whose state file has not changed for
-// longer than age, and their events. Each session is removed under its own
-// lock, after checking its age again, and the lock file goes last while
-// still held; filelock.Lock notices a removed lock file, so a hook that was
-// waiting for it locks a fresh one instead. Pruning is upkeep, which can be
-// done at any later start: it waits for no lock, and a session whose lock
-// another holds is left for a later prune.
+// ErrEventUnread says an event of the session could not be read, so what
+// it said happened to an agent's context, its turn or its work is not
+// known: every context forgets what it received, the turn counts as
+// having edited code and not asked, and every working tree as not
+// observed in full.
+var ErrEventUnread = errors.New("a record of what happened in this session could not be read, so what every agent read before is forgotten and part of the work may have gone unobserved")
+
+// Prune removes, as a whole, each session none of whose files, its state
+// and its events, has changed for longer than age. A session is removed
+// under its own lock, taken without waiting: a session whose lock
+// another holds is left for a later prune. Under it each file is checked
+// again and only the files checked are removed, its state and events
+// first and its lock last, while still held; filelock.Lock notices a
+// removed lock file, so a hook that was waiting for it locks a fresh one
+// instead. An event recorded meanwhile stays, and is applied to the
+// session's next state. Pruning is upkeep, which any later start can do.
 func Prune(age time.Duration) {
 	dir, err := Dir()
 	if err != nil {
@@ -998,35 +1316,47 @@ func Prune(age time.Duration) {
 		fi, err := os.Stat(path)
 		return err == nil && time.Since(fi.ModTime()) > age
 	}
+	sessions := map[string][]string{}
 	for _, e := range entries {
 		name := e.Name()
 		path := filepath.Join(dir, name)
 		switch {
-		case strings.HasPrefix(name, filelock.TempPrefix), strings.HasPrefix(name, ".state-"), strings.Contains(name, eventInfix):
-			// A temporary file left by a hook that died mid-write, .state-
-			// being the prefix earlier releases wrote, or an event of a
-			// session no update has come for since.
+		case strings.HasPrefix(name, filelock.TempPrefix), strings.HasPrefix(name, ".state-"):
+			// A temporary file left by a hook that died mid-write,
+			// .state- being the prefix earlier releases wrote.
 			if old(path) {
 				os.Remove(path)
 			}
-		case strings.HasSuffix(name, ".json"):
-			sid := strings.TrimSuffix(name, ".json")
-			if !safeID.MatchString(sid) || !old(path) {
-				continue
+		case strings.HasSuffix(name, ".json"), strings.Contains(name, eventInfix):
+			sid, _, _ := strings.Cut(name, ".")
+			if safeID.MatchString(sid) {
+				sessions[sid] = append(sessions[sid], path)
 			}
-			lockPath := filepath.Join(dir, sid+".lock")
-			pruneLocking(sid)
-			release, err := filelock.TryLock(lockPath)
-			if err != nil {
-				continue
-			}
-			if old(path) {
-				os.Remove(path)
-				os.Remove(lockPath)
-			}
-			release()
 		}
 	}
+	for _, sid := range slices.Sorted(maps.Keys(sessions)) {
+		files := sessions[sid]
+		if !all(files, old) {
+			continue
+		}
+		lockPath := filepath.Join(dir, sid+".lock")
+		pruneLocking(sid)
+		release, err := filelock.TryLock(lockPath)
+		if err != nil {
+			continue
+		}
+		if all(files, old) {
+			for _, f := range files {
+				os.Remove(f)
+			}
+			os.Remove(lockPath)
+		}
+		release()
+	}
+}
+
+func all(files []string, ok func(string) bool) bool {
+	return !slices.ContainsFunc(files, func(f string) bool { return !ok(f) })
 }
 
 // pruneLocking is called with a session Prune found idle, before it takes
