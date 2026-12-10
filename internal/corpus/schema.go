@@ -59,21 +59,31 @@ type Record interface {
 // record read or written by Chroniclr passes through here, so the schemas in
 // spec/ are the one definition of a record's shape.
 func DecodeRecord(k decision.Kind, generic any, v Record) error {
+	_, err := decodeRecord(k, generic, v)
+	return err
+}
+
+// decodeRecord is DecodeRecord, returning the JSON v was decoded from once
+// v passed every check: decoded again, it gives a record equal to v.
+func decodeRecord(k decision.Kind, generic any, v Record) ([]byte, error) {
 	all, err := schemas()
 	if err != nil {
-		return fmt.Errorf("load schemas: %w", err)
+		return nil, fmt.Errorf("load schemas: %w", err)
 	}
 	if err := all[k].validate(generic); err != nil {
-		return err
+		return nil, err
 	}
 	raw, err := json.Marshal(generic)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		return err
+		return nil, err
 	}
-	return v.Validate()
+	if err := v.Validate(); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // ToGeneric converts a record struct to a generic JSON value.

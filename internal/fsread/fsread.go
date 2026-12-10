@@ -66,12 +66,31 @@ func File(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil {
+	fi, err := f.Stat()
+	if err != nil {
 		return nil, err
-	} else if !fi.Mode().IsRegular() {
+	}
+	if !fi.Mode().IsRegular() {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: ErrKind}
 	}
-	return io.ReadAll(f)
+	// Read into a buffer of the size the file had when it was opened, and
+	// one byte more to see its end in the same read, as os.ReadFile does:
+	// growing a buffer from nothing allocates and copies the file several
+	// times. A file that grew meanwhile is still read to its end.
+	data := make([]byte, 0, max(fi.Size(), 0)+1)
+	for {
+		n, err := f.Read(data[len(data):cap(data)])
+		data = data[:len(data)+n]
+		if err == io.EOF {
+			return data, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(data) == cap(data) {
+			data = append(data, 0)[:len(data)]
+		}
+	}
 }
 
 // Dir reads the directory at path, as os.ReadDir does, following links;

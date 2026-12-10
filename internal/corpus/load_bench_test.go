@@ -2,6 +2,7 @@ package corpus
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -14,5 +15,19 @@ func BenchmarkLoad(b *testing.B) {
 	}
 	for b.Loop() {
 		Load(root)
+	}
+}
+
+// BenchmarkLoadCached is BenchmarkLoad with a record cache that holds every
+// record, as it does at a hook after another.
+func BenchmarkLoadCached(b *testing.B) {
+	root := os.Getenv("BENCH_ROOT")
+	if root == "" {
+		b.Skip()
+	}
+	cache := filepath.Join(b.TempDir(), "c.cache")
+	loadCached(root, cache, thisBuild)
+	for b.Loop() {
+		loadCached(root, cache, thisBuild)
 	}
 }

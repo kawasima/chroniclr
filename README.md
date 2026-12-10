@@ -50,7 +50,7 @@ In the repository you want to record decisions for:
 chroniclr init
 ```
 
-This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set, which must be an absolute path.
+This creates `.chroniclr/`. Commit it. `.chroniclr/.local/` holds the write lock and is ignored by Git. Hook state is kept per session in the user cache directory, or in `$CHRONICLR_STATE_DIR` if set, which must be an absolute path. The hooks keep the records they found valid in a cache per repository, in the user cache directory or in `$CHRONICLR_RECORD_CACHE_DIR` if set, which must be an absolute path; it can be removed at any time.
 
 ## Example
 

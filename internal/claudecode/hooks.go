@@ -161,14 +161,15 @@ func (h *handler) fail(err error) {
 	}
 }
 
-// corpus returns the corpus at root, loaded once per hook.
+// corpus returns the corpus at root, loaded once per hook, from the
+// record cache where it can be (corpus.LoadCached).
 func (h *handler) corpus(root string) *corpus.Corpus {
 	c := h.corpora[root]
 	if c == nil {
 		if h.corpora == nil {
 			h.corpora = map[string]*corpus.Corpus{}
 		}
-		c = corpus.Load(root)
+		c = corpus.LoadCached(root)
 		h.corpora[root] = c
 	}
 	return c

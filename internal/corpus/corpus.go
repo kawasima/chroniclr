@@ -4,6 +4,7 @@ package corpus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -121,13 +122,20 @@ func IsRoot(dir string) bool {
 // rest from loading, so loading never fails. The result does not depend
 // on the order the filesystem lists files in.
 func Load(root string) *Corpus {
+	return load(root, nil, nil)
+}
+
+// load is Load, taking each record that was, under this build, checked
+// with the content its file has now from from, which may be nil, and
+// adding to to, unless it is nil, every record it found valid.
+func load(root string, from, to *recordCache) *Corpus {
 	c := empty(root)
-	loadKind(c, decision.KindQuestion, c.Questions)
-	loadKind(c, decision.KindDecision, c.Decisions)
-	loadKind(c, decision.KindWithdrawal, c.Withdrawals)
-	loadKind(c, decision.KindAnnotation, c.Annotations)
-	loadKind(c, decision.KindReframing, c.Reframings)
-	loadKind(c, decision.KindExamination, c.Examinations)
+	loadKind(c, decision.KindQuestion, c.Questions, from, to)
+	loadKind(c, decision.KindDecision, c.Decisions, from, to)
+	loadKind(c, decision.KindWithdrawal, c.Withdrawals, from, to)
+	loadKind(c, decision.KindAnnotation, c.Annotations, from, to)
+	loadKind(c, decision.KindReframing, c.Reframings, from, to)
+	loadKind(c, decision.KindExamination, c.Examinations, from, to)
 	c.project()
 	return c
 }
@@ -145,11 +153,12 @@ func empty(root string) *Corpus {
 	}
 }
 
-// loadKind reads every file of kind k into into, keyed by ID.
+// loadKind reads every file of kind k into into, keyed by ID, as load
+// does with from and to.
 func loadKind[T any, PT interface {
 	*T
 	Record
-}](c *Corpus, k decision.Kind, into map[string]PT) {
+}](c *Corpus, k decision.Kind, into map[string]PT, from, to *recordCache) {
 	dir := filepath.Join(c.Root, DirName, KindDir(k))
 	paths, err := recordFiles(dir)
 	if err != nil {
@@ -166,8 +175,10 @@ func loadKind[T any, PT interface {
 	type result struct {
 		path string
 		rec  PT
-		sum  string
-		err  error
+		sum  [sha256.Size]byte
+		// raw is the JSON rec was decoded from, once it passed every check.
+		raw []byte
+		err error
 	}
 	results := make([]result, len(paths))
 	// Opening files dominates load time on some systems (it is a system
@@ -183,12 +194,11 @@ func loadKind[T any, PT interface {
 			defer wg.Done()
 			for i := range next {
 				p := paths[i]
-				v := PT(new(T))
-				sum, err := readRecord(p, k, v)
+				v, sum, raw, err := readRecord[T, PT](p, k, from)
 				if err == nil {
 					err = checkFileID(p, idOf(v))
 				}
-				results[i] = result{p, v, sum, err}
+				results[i] = result{p, v, sum, raw, err}
 			}
 		}()
 	}
@@ -204,12 +214,13 @@ func loadKind[T any, PT interface {
 				Subjects: []string{strings.TrimSuffix(filepath.Base(r.path), ".yaml")},
 				// The content is part of the violation: a file broken in a
 				// new way is a new problem.
-				Violations: []string{key("unreadable", rel, r.sum)},
+				Violations: []string{key("unreadable", rel, hex.EncodeToString(r.sum[:8]))},
 				Message:    fmt.Sprintf("%s could not be read: %v", rel, r.err),
 				kind:       k, cause: r.err})
 			continue
 		}
 		into[idOf(r.rec)] = r.rec
+		to.add(k, r.sum, r.raw)
 	}
 }
 
@@ -259,20 +270,32 @@ func recordFiles(dir string) ([]string, error) {
 	return out, nil
 }
 
-// readRecord decodes the record at path into v and returns a hash of the
-// file's content.
-func readRecord(path string, k decision.Kind, v Record) (string, error) {
+// readRecord decodes the record at path and returns it with the SHA-256
+// of the file's content and, once the record passed every check, the JSON
+// it was decoded from. A record that cache holds for that content, checked
+// under this build, is decoded from there without being checked again.
+func readRecord[T any, PT interface {
+	*T
+	Record
+}](path string, k decision.Kind, cache *recordCache) (PT, [sha256.Size]byte, []byte, error) {
 	data, err := fsread.File(path)
 	if err != nil {
-		return "", err
+		return nil, [sha256.Size]byte{}, nil, err
 	}
 	sum := sha256.Sum256(data)
-	h := hex.EncodeToString(sum[:8])
+	if raw := cache.lookup(k, sum); raw != nil {
+		v := PT(new(T))
+		if json.Unmarshal(raw, v) == nil {
+			return v, sum, raw, nil
+		}
+	}
+	v := PT(new(T))
 	g, err := ParseYAML(data)
 	if err != nil {
-		return h, err
+		return v, sum, nil, err
 	}
-	return h, DecodeRecord(k, g, v)
+	raw, err := decodeRecord(k, g, v)
+	return v, sum, raw, err
 }
 
 func checkFileID(path, id string) error {

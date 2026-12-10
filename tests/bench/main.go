@@ -78,9 +78,10 @@ func main() {
 				cmd.Dir = root
 				return cmd
 			}
-			report(s.name, n, "hook PostToolUse(Read)", measure(*runs, hook("PostToolUse", "Read")))
-			report(s.name, n, "hook PreToolUse(Edit)", measure(*runs, hook("PreToolUse", "Edit")))
-			report(s.name, n, "resolve", measure(*runs, resolve))
+			report(s.name, n, "hook PostToolUse(Read)", measure(*runs, hook("PostToolUse", "Read"), false))
+			report(s.name, n, "hook PreToolUse(Edit)", measure(*runs, hook("PreToolUse", "Edit"), false))
+			report(s.name, n, "hook PreToolUse(Edit), no record cache", measure(*runs, hook("PreToolUse", "Edit"), true))
+			report(s.name, n, "resolve", measure(*runs, resolve, false))
 			os.RemoveAll(root)
 		}
 	}
@@ -92,19 +93,29 @@ type result struct {
 	output int   // bytes of stdout of the last run
 }
 
-func measure(runs int, mk func(int) *exec.Cmd) result {
+// measure runs the command mk makes, five times to warm the file system
+// cache and the record cache, then runs times. When cold, each run has a
+// record cache of its own, empty, as the first hook in a corpus has. The
+// record cache is used only by a build of a commit with nothing changed.
+func measure(runs int, mk func(int) *exec.Cmd, cold bool) result {
 	stateDir, _ := os.MkdirTemp("", "chroniclr-bench-state-")
 	defer os.RemoveAll(stateDir)
-	env := append(os.Environ(), "CHRONICLR_STATE_DIR="+stateDir)
+	env := func(i int) []string {
+		cache := filepath.Join(stateDir, "records")
+		if cold {
+			cache = filepath.Join(stateDir, fmt.Sprintf("records-%d", i))
+		}
+		return append(os.Environ(), "CHRONICLR_STATE_DIR="+stateDir, "CHRONICLR_RECORD_CACHE_DIR="+cache)
+	}
 	for i := range 5 { // warm the file system cache
 		cmd := mk(-i - 1)
-		cmd.Env = env
+		cmd.Env = env(-i - 1)
 		cmd.Run()
 	}
 	var r result
 	for i := range runs {
 		cmd := mk(i)
-		cmd.Env = env
+		cmd.Env = env(i)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		start := time.Now()
