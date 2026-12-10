@@ -1,6 +1,7 @@
 package source
 
 import (
+	"context"
 	"net/url"
 	"strings"
 
@@ -17,8 +18,8 @@ import (
 // system's settings give it, or a rewrite of it (url.<base>.insteadOf),
 // says how this user reaches the repository, not which it is, and would
 // give one repository another identity for each user.
-func Origin(root string) (string, bool) {
-	out, err := gitcmd.Command(root, "config", "--local", "--includes", "--null", "--get-all", "remote.origin.url").Output()
+func Origin(ctx context.Context, root string) (string, bool) {
+	out, err := gitcmd.Command(ctx, root, "config", "--local", "--includes", "--null", "--get-all", "remote.origin.url").Output()
 	if err != nil {
 		return "", false
 	}

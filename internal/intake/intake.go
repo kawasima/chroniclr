@@ -81,8 +81,8 @@ func (w *Work) commonDir() (string, error) {
 
 // Open returns the work of the corpus c as the user's machine has it: its
 // configuration, the user's imports.yaml, the cache of sources and the
-// repository's origin.
-func Open(c *corpus.Corpus, now time.Time) (*Work, error) {
+// repository's origin. Git is run within ctx.
+func Open(ctx context.Context, c *corpus.Corpus, now time.Time) (*Work, error) {
 	cfg, err := corpus.ReadConfig(c.Root)
 	if err != nil {
 		return nil, err
@@ -91,19 +91,19 @@ func Open(c *corpus.Corpus, now time.Time) (*Work, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := sourcecache.Open()
+	store, err := sourcecache.Open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	identity, _ := source.Origin(c.Root)
-	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(c.Root), Stored: stored(c.Root), Now: now}, nil
+	identity, _ := source.Origin(ctx, c.Root)
+	return &Work{Corpus: c, Identity: identity, Config: cfg, Policy: policy, Store: store, Git: git(ctx, c.Root), Stored: stored(ctx, c.Root), Now: now}, nil
 }
 
 // git returns a function running git in dir, with its output trimmed of
 // the final line break and its stderr in the error.
-func git(dir string) func(args ...string) (string, error) {
+func git(ctx context.Context, dir string) func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
-		cmd := gitcmd.Command(dir, args...)
+		cmd := gitcmd.Command(ctx, dir, args...)
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
 		out, err := cmd.Output()
@@ -119,9 +119,9 @@ func git(dir string) func(args ...string) (string, error) {
 
 // stored compares the whole working tree dir is in with a commit, with
 // worktree.
-func stored(dir string) func(string) ([]worktree.Change, error) {
+func stored(ctx context.Context, dir string) func(string) ([]worktree.Change, error) {
 	return func(base string) ([]worktree.Change, error) {
-		return worktree.Stored(dir, base, textLimit)
+		return worktree.Stored(ctx, dir, base, textLimit)
 	}
 }
 

@@ -1,0 +1,15 @@
+id: A-51AVQRFECCWK
+target:
+  decision: D-GDZZS6M373KP
+text: 'A nested repository that was observed and that Git fails to compare with its earlier snapshot is not among the places where Git fails: every file under it may have changed, so its directory is reported as changed, and its snapshot is kept to compare the next with (D-9X9RKSAFP1CM). Keeping it as unknown made it a place unknown at the later snapshot only, reported once, and then compared with nothing.'
+provenance:
+  source: code:internal/worktree/worktree.go gather and TestANestedRepositoryThatCannotBeComparedIsReportedOnce
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d6a5bc2
+recorded:
+  at: '2026-12-09T08:19:02Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 2f31fa160b88e7310551aaae28c6ce8feb8229f1

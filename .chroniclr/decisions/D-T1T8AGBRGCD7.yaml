@@ -1,0 +1,63 @@
+id: D-T1T8AGBRGCD7
+question: Q-VCFQH5MP175V
+statement: 'Every file and directory that the worktree and corpus packages read, all of them paths of the user''s working tree or Git directory, is opened through internal/fsread, without waiting: on Unix with O_NONBLOCK, so that a FIFO opens at once. Once open, a file is read only when it is a regular file, and, where the caller examined it earlier, only when it is the file examined; a directory is read only as a directory. Anything else is an error, which the caller takes as a place that cannot be read. A test fails when a file of those packages opens a path itself.'
+rationale: Opening a FIFO to read waits for a writer, and a path examined as a file or a directory may hold a FIFO by the time it is opened, so any open of a path of the tree could make a hook wait without end. Hashing a file whose time had not settled made that open part of every observation on Linux and macOS, but the reads of directories, of the corpus's records and of the files Stored checks before Git stores them had the same open. Opening without waiting, then checking the open file's kind and identity, covers every way a path can change after it was examined, links included, with one check each; flags that refuse a link or anything but a directory at open made no difference any test could tell. Chroniclr's own files, the session's state and the plugin's manifest, are outside the tree and not read through it.
+force: precedent
+scope:
+  include:
+  - internal/fsread/**
+  - internal/worktree/**
+  - internal/corpus/**
+  exclude:
+  - '**/*_test.go'
+context: 'A review of PR #27, pasted into the session without an author, reproduced on Linux that os.Open waits when a FIFO replaces a regular file after Lstat, and that a link put there opens another file than the one examined. The person asked that a finding''s cause be found, the same cause looked for elsewhere, and the fix leave nothing to come back to.'
+options:
+- id: O1
+  text: One package opens every path of the tree without waiting and checks the open file's kind and identity; a test keeps the worktree and corpus packages from opening paths themselves
+  chosen: true
+- id: O2
+  text: Guard only the hash of a dirty file
+  chosen: false
+  rejectedBecause: The reads of directories, records and the files Stored checks open paths of the tree the same way, and the next open written would not be guarded.
+- id: O3
+  text: Open with O_NOFOLLOW for files and O_DIRECTORY for directories as well
+  chosen: false
+  rejectedBecause: The kind and identity of the open file already refuse what they would, so no test can tell they are there.
+- id: O4
+  text: Give up on a read that takes too long
+  chosen: false
+  rejectedBecause: The read that waits stays blocked in its goroutine, and how long is too long depends on the file.
+claims:
+- id: C1
+  text: TestAFIFOIsRefusedWithoutWaiting fails after five seconds when open drops O_NONBLOCK, and TestEachReadReadsOnlyWhatItReadsThere fails without the check of a file's kind or of its identity; TestTheWorkingTreeIsReadOnlyHere fails when the hash of a dirty file opens its path with os.Open.
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/fsread and mutation runs of go test ./internal/fsread ./internal/worktree ./internal/corpus ./internal/session
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: On Linux, os.Open of a path where a FIFO replaced a regular file after Lstat waits for a writer.
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of PR #27 pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - No hook waits on a FIFO or another file put in the tree while it reads.
+  acceptedTradeoffs:
+  - A file replaced between its examination and its reading, as by an editor saving through a rename, is a place that cannot be read at that observation.
+  - On Windows a file is opened following a link, and refused only when it is not the file examined.
+  reversal: Undoing it would put the opens back in each caller; little else is built on it.
+reconsiderWhen:
+- text: Chroniclr reads paths of the tree from another package than worktree and corpus.
+- text: A platform Chroniclr supports lets something that waits when opened stand in a directory, as Unix's FIFOs do.
+recorded:
+  at: '2026-12-09T06:22:11Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: e8fb059617ea891064b3a5a8ebe3a394d54753c4

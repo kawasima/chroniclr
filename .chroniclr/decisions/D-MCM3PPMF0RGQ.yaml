@@ -1,0 +1,114 @@
+id: D-MCM3PPMF0RGQ
+question: Q-SKSHWW0FD2TD
+statement: 'Every fact a hook witnesses of the conversation, which no later hook can learn (a context reset, a subagent''s end, a prompt, an explanation''s summary received, a file edited with an edit tool), is recorded by that hook as one event, in a file of its own beside the session''s state, written atomically without the session''s lock before the hook takes it, whenever the session has a state or events or the hook may create a state. Every update applies, before the hook''s own work, every event recorded for the session, and removes their files once the state is saved; a hook whose event could not be written applies it in its own update, and says so as a failure when it could do neither. Every update applies the events it finds in the order they happened, whatever order their files are listed in, and an event applied again changes nothing, as the state keeps each such fact with when it happened: a context keeps when it was last reset and a receipt from before is dropped, an ended subagent stays ended, a turn keeps when it started, when code was found edited and when it asked, and a fact older than the turn belongs to the turn before. A turn started late records no tree again. A hook that was to record working trees before the agent acted, and did not save, records that after it failed, and each such tree not observed from a record taken before then gets a gap. A file that does not hold a valid event is applied as the most it could have said: every context forgets what it received before it, what agents that ended held counts for no change, the turn counts as having edited code and not asked, and every tree gets a gap; a state started over keeps no receipt from before. Pruning removes a session as a whole, its state and events, only when none changed for the age, under its lock taken without waiting, removing only the files it checked: its state first, then its events in the order they happened, stopping at the first it cannot remove, so that what is left is never an event without those after it.'
+rationale: 'A hook''s input is the only way a fact about the conversation reaches Chroniclr; everything else the state keeps is either observed again from the working trees and the records by a later hook, or a record of what a hook''s own output contained, whose loss tells again. Classifying facts by whether losing them is safe missed a prompt, whose loss left the turn before''s question standing so the next end of a turn did not ask, and an edit, whose loss could keep it from asking; a line drawn by where a fact comes from needs no such judgment. Applying events in the order they were listed still lost facts across updates: a prompt''s event applied after a subagent''s edit in the new turn cleared the edit, and a receipt applied after its subagent''s end brought the context back. Keeping each fact with its time makes an event applied again change nothing, so a file that could not be removed needs no list of applied events, and makes facts of different agents leave one state in either order. One agent''s reset, receipts and end are not made to commute: an end gives the trees what its context holds, so an end applied before a reset of that context that came earlier gives what the reset forgot, and making them commute would take a time for every receipt and a generation for every context. They need not: an event''s file is there from when it happened and one agent''s hooks come one after another, so applying the events an update finds in the order they happened applies each agent''s events in that order. A floor raised by an unreadable event forgets what ended agents held too, since that event may have been a reset of one of them. Removing a pruned session''s events in the order they happened leaves, when a prune is cut short, only events with every later one, which undo nothing missing. A tree''s record before a command is taken at a moment only that hook has; recording that it was missed only after the hook failed keeps a hook still waiting for the lock from being taken for a failed one, and a record taken since then, not whether the tree was recorded in the turn, tells whether the change was observed. Treating an unreadable event as the most it could mean mirrors a state started over, and the time it is applied at makes it forget once. Events and state belong to one session, so pruning one without the other could drop a reset still to be applied.'
+force: precedent
+scope:
+  include:
+  - internal/session/state.go
+  - internal/claudecode/hooks.go
+  - internal/filelock/filelock.go
+context: 'D-1TDW4XQW39HY recorded only a context reset and a subagent''s end apart, applied them in the order they were listed by the next update, applied them again when their files were left, pruned events on their own age without the session''s lock, and consumed any file that decoded as JSON. A review of d20281b on PR #27, pasted into session 444836e4-2e60-4bad-8724-1b44f95d3b58 without an author, found that a prompt whose hook could not save left the turn taken to have asked (F11), that pruning could remove events of a session whose lock it could not take (F12), and that an event of no known kind was consumed as applied (F13). A review of the design by a subagent of that session found that applying in listing order lost facts across updates, that a late receipt could bring back an ended subagent, that a state started over replayed leftover receipts, that a tree recorded in the turn after the agent acted hid a missed record, and that pruning by pattern could remove an event recorded meanwhile. A review of 0b1ed56 on PR #27, pasted into the same session without an author, found that events listed by one update were applied in listing order, so a subagent''s end applied before an earlier reset of its context gave the trees what the reset forgot (F14); that the test of order compared only partial outcomes without trees (F15); that a prune cut short could remove events and leave the state (F16); that an unreadable event left what ended agents held (F17); and that TryLock started over when its file was replaced (F18). It advised narrowing the claim that any order gives the same state rather than building toward it.'
+options:
+- id: O1
+  text: Record every fact a hook witnesses as an event, apply the events an update finds in the order they happened, and keep each fact with its time so that an event applied again changes nothing
+  chosen: true
+- id: O2
+  text: Add a prompt's start to the events, applied in the order they are listed
+  chosen: false
+  rejectedBecause: Events listed by one update can be older than facts another update already applied, so a late prompt clears an edit made in its own turn; and the next fact whose loss matters is found only by another review.
+- id: O3
+  text: Keep the names of the events applied in the state, so each is applied once
+  chosen: false
+  rejectedBecause: It does not fix order across updates, and a state started over loses the names and replays what is left.
+- id: O4
+  text: Record every event only after the hook's update failed
+  chosen: false
+  rejectedBecause: A hook stopped while it saves records nothing, and a fact recorded late can be applied after later facts of another agent.
+- id: O5
+  text: Have a failed hook forget everything, as when the state is lost
+  chosen: false
+  rejectedBecause: Every lock held for ten seconds would ask agents to read again what they read, and the end of a turn could ask twice.
+- id: O6
+  text: Keep each receipt with its time and each context with a generation, so that one agent's events give one state in any order
+  chosen: false
+  rejectedBecause: 'Every receipt and every tree''s ended readings would carry times and generations for orders that cannot occur: an agent''s hooks come one after another, and each event''s file is there from when it happened.'
+claims:
+- id: C1
+  text: 'A review of d20281b on PR #27 found that a UserPromptSubmit that could not save left Turn.Prompted from the turn before, so the next Stop skipped its check and question; that Prune removed event files by their own age without the session''s lock; and that an event of no known kind was removed as if applied.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of d20281b (PR #27, "包括的再レビュー") pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C2
+  text: TestEventsLeaveOneStateInEveryOrderTheyCanBeApplied compares the whole state applied in every order an update can apply the events in, with each applied again, against their order, and fails when what ended agents held survives an unreadable event or an unreadable event is not applied as the most it could mean; TestAnUpdateAppliesEventsInTheOrderTheyHappened fails when an update applies events in the order their files are listed; TestPruneLeavesTheLatestOfASessionItCannotRemoveWhole fails when a prune removes a session's events in another order; TestTryLockTriesOnceWhenItsFileIsReplaced fails when TryLock starts over.
+  kind: fact
+  status: unverified
+  provenance:
+    source: mutation runs of go test ./internal/session ./internal/filelock
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:0b1ed56
+- id: C3
+  text: Claude Code's hook input carries no field that tells which generation of an agent's context a hook comes from.
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Read the hook input of SessionStart and PostToolUse before and after a compaction in an acceptance scenario.
+- id: C4
+  text: 'The hooks of one agent come one after another: Claude Code does not start an agent''s next hook before its last one ended.'
+  kind: fact
+  status: unverified
+  assumed: true
+  provenance:
+    source: https://code.claude.com/docs/en/hooks
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+  verifyBy: Log hook start and end times of one agent running tools back to back in an acceptance scenario.
+- id: C5
+  text: 'A review of 0b1ed56 on PR #27 found that events were applied in the order their files were listed, that the order test compared partial outcomes, that a prune cut short could leave a state without its events, that an unreadable event left what ended agents held, and that TryLock could try more than once.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: 'review of 0b1ed56 (PR #27, "包括的再レビュー") pasted into Claude Code session 444836e4-2e60-4bad-8724-1b44f95d3b58'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+consequences:
+  expected:
+  - A fact a hook witnessed is applied by the next update that saves the state, whatever failed in its own hook.
+  - A turn whose prompt hook failed asks at its end as any turn does.
+  acceptedTradeoffs:
+  - Every hook that witnesses something writes a file of its own besides the state, and the next update reads and removes it.
+  - A turn started late keeps the changes made since the last record with the work, the person's own edits between turns included.
+  - A hook still waiting for the lock is not known to have failed, so a tree it was to record is known to be missed only once it gives up.
+  - A file that does not hold a valid event, as one written by a newer release, makes every context read again what it read.
+  - Until a later hook applies an event neither recorded nor applied, what it would change still counts; the hook says so.
+  - 'One agent''s events are applied in the order of the system clock: a clock set back between two of its hooks can apply them out of order (C4).'
+  - An unreadable event makes what every agent that ended held count for no change, read again by whoever works on them.
+  reversal: Undoing it would take the event files, the times kept in the turn, the contexts and the trees, and their tests out of the session package and the hooks; nothing else is built on it.
+reconsiderWhen:
+- text: Claude Code's hook input comes to name a context's generation.
+  claims:
+  - C3
+- text: An agent's hooks turn out to run at the same time.
+  claims:
+  - C4
+- text: A hook comes to witness a fact of the conversation the events do not hold.
+supersedes:
+- D-8N19ZNR9JRB1
+recorded:
+  at: '2026-12-10T03:18:19Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 0b1ed5602d4c6ffc71b50455fdeaae506ceb9815

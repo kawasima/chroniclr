@@ -36,7 +36,7 @@ func sourcesRepo(t *testing.T, name string) (dir, scope string) {
 // keep puts a snapshot in the cache, as a read would.
 func keep(t *testing.T, id, scope, revision string) {
 	t.Helper()
-	s, err := sourcecache.Open()
+	s, err := sourcecache.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

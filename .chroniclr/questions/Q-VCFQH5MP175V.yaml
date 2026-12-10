@@ -1,0 +1,8 @@
+id: Q-VCFQH5MP175V
+text: How does Chroniclr open what a path of a working tree holds, which other processes may change while it reads?
+background: 'A review of PR #27 found that a FIFO put where a dirty file had been examined made opening it to hash wait for a writer, and so the hook; the observation reads the tree while commands and background processes change it.'
+recorded:
+  at: '2026-12-09T06:21:41Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: e8fb059617ea891064b3a5a8ebe3a394d54753c4

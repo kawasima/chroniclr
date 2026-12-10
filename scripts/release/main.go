@@ -17,6 +17,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -136,7 +137,7 @@ func ruleAt(at string) (*decision.Decision, error) {
 			objects.WriteString(f[2] + "\n")
 		}
 	}
-	cmd := gitcmd.Command("", "cat-file", "--batch")
+	cmd := gitcmd.Command(context.Background(), "", "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(objects.String())
 	blobs, err := cmd.Output()
 	if err != nil {
@@ -224,7 +225,7 @@ func released(p string, scopes []decision.Scope) bool {
 }
 
 func git(args ...string) ([]byte, error) {
-	out, err := gitcmd.Command("", args...).Output()
+	out, err := gitcmd.Command(context.Background(), "", args...).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

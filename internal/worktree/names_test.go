@@ -86,7 +86,7 @@ func TestSinceSeesADirectoryWhateverItIsNamed(t *testing.T) {
 				at = filepath.Join(at, name)
 			}
 			asked := filepath.Join(append([]string{top}, c.asked...)...)
-			before, err := Take(asked, nil)
+			before, err := Take(t.Context(), asked, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +158,7 @@ func TestSinceLeavesOutADirectoryNamedAlikeOrLinked(t *testing.T) {
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "init")
 			mod := filepath.Join(top, "module")
-			before, err := Take(mod, nil)
+			before, err := Take(t.Context(), mod, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -201,7 +201,7 @@ func TestSinceComparesOnlySnapshotsOfOneTree(t *testing.T) {
 	n := filepath.Join(top, "n")
 	nest(t, n)
 	put(t, filepath.Join(n, "sub", "a"), "dirty\n")
-	before, err := Take(n, nil)
+	before, err := Take(t.Context(), n, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestWhatGitCannotReadElsewhereLeavesTheDirectoryObserved(t *testing.T) {
 			t.Parallel()
 			top := repo(t)
 			sub := filepath.Join(top, "sub")
-			before, err := Take(sub, nil)
+			before, err := Take(t.Context(), sub, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +235,7 @@ func TestWhatGitCannotReadElsewhereLeavesTheDirectoryObserved(t *testing.T) {
 			os.Chmod(dir, 0)
 			t.Cleanup(func() { os.Chmod(dir, 0o755) })
 			put(t, filepath.Join(sub, "a"), "changed\n")
-			changed, _, err := Since(sub, before)
+			changed, _, err := Since(t.Context(), sub, before)
 			_, incomplete := errors.AsType[*Incomplete](err)
 			inside := blocked != "elsewhere"
 			if !slices.Contains(changed, "a") || incomplete != inside || (err != nil && !incomplete) {
@@ -281,7 +281,7 @@ func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
 			}
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "mid")
-			before, err := Take(sub, nil)
+			before, err := Take(t.Context(), sub, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +290,7 @@ func TestWhatGitCannotReadAboveTheDirectoryLeavesItIncomplete(t *testing.T) {
 			was, _ := os.Stat(locked)
 			os.Chmod(locked, c.mode)
 			t.Cleanup(func() { os.Chmod(locked, was.Mode()) })
-			changed, _, err := Since(sub, before)
+			changed, _, err := Since(t.Context(), sub, before)
 			_, incomplete := errors.AsType[*Incomplete](err)
 			if !(slices.Equal(changed, []string{"new"}) && err == nil) && !(slices.Equal(changed, []string{"./"}) && incomplete) {
 				t.Errorf("got %q, %v; want new, or ./ and incomplete", changed, err)
@@ -314,7 +314,7 @@ func TestAFileOfRulesUnreadUnderAnUntrackedCacheIsTold(t *testing.T) {
 	// only where it is set to.
 	run(t, top, "config", "core.untrackedCache", "true")
 	run(t, top, "config", "status.showUntrackedFiles", "all")
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +325,7 @@ func TestAFileOfRulesUnreadUnderAnUntrackedCacheIsTold(t *testing.T) {
 	then := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	os.Chtimes(filepath.Join(top, "sub"), then, then)
 	run(t, top, "status")
-	if _, _, err := Since(top, before); !errors.As(err, new(*Incomplete)) {
+	if _, _, err := Since(t.Context(), top, before); !errors.As(err, new(*Incomplete)) {
 		t.Fatalf("got %v, want the tree incomplete", err)
 	}
 }
@@ -353,14 +353,14 @@ func TestSinceObservesADirectoryRenamedInCase(t *testing.T) {
 		}
 		t.Skip("the file system tells the two names apart")
 	}
-	before, err := Take(key, nil)
+	before, err := Take(t.Context(), key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	os.Rename(filepath.Join(top, "sub"), filepath.Join(top, "tmp"))
 	os.Rename(filepath.Join(top, "tmp"), filepath.Join(top, "SUB"))
 	put(t, filepath.Join(top, "SUB", "a"), "changed\n")
-	if changed, _, err := Since(key, before); err != nil || !slices.Contains(changed, "a") {
+	if changed, _, err := Since(t.Context(), key, before); err != nil || !slices.Contains(changed, "a") {
 		t.Errorf("got %q, %v, want a", changed, err)
 	}
 }
@@ -376,7 +376,7 @@ func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
 	put(t, filepath.Join(top, ".gitignore"), "build/\n")
-	before, err := Take(sub, nil)
+	before, err := Take(t.Context(), sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,18 +386,19 @@ func TestAnIgnoredDirectoryThatCannotBeReadIsNoGap(t *testing.T) {
 		t.Cleanup(func() { os.Chmod(d, 0o755) })
 	}
 	put(t, filepath.Join(sub, "a"), "changed\n")
-	if changed, _, err := Since(sub, before); err != nil || !slices.Equal(changed, []string{"a"}) {
+	if changed, _, err := Since(t.Context(), sub, before); err != nil || !slices.Equal(changed, []string{"a"}) {
 		t.Errorf("got %q, %v, want a and no gap", changed, err)
 	}
 }
 
-// A file Git cannot read in the directory watched is no gap, whatever
-// else in the tree Git could not read and in whichever form the index
-// names it: Git takes it for one that differs and says nothing, and its
-// metadata tells whether it changed, as for a file the status asked about
-// the directory leaves out, where the index names it in another form than
-// the directory stores, as on macOS, where git add may write an index name
-// in NFC for a name stored in NFD.
+// A file Git cannot read in the directory watched is no gap of Git's,
+// whatever else in the tree Git could not read and in whichever form the
+// index names it: Git takes it for one that differs and says nothing, as
+// for a file the status asked about the directory leaves out, where the
+// index names it in another form than the directory stores, as on macOS,
+// where git add may write an index name in NFC for a name stored in NFD.
+// Its mode changed just now, so its metadata do not tell what it holds and
+// it is not known itself, which is a change.
 func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -414,7 +415,7 @@ func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 				put(t, filepath.Join(dir, "a"), "a\n")
 				run(t, top, "-c", fmt.Sprintf("core.precomposeunicode=%v", precompose), "add", ".")
 				run(t, top, "commit", "-qm", "dir")
-				before, err := Take(dir, nil)
+				before, err := Take(t.Context(), dir, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -426,9 +427,15 @@ func TestAFileGitCannotReadIsNoGap(t *testing.T) {
 				os.Chmod(locked, 0)
 				t.Cleanup(func() { os.Chmod(locked, 0o644) })
 				put(t, filepath.Join(dir, "a"), "changed\n")
-				changed, _, err := Since(dir, before)
-				if err != nil || !slices.Equal(changed, []string{"a", "locked"}) {
-					t.Errorf("got %q, %v, want a and locked, whose mode changed, and no gap", changed, err)
+				changed, _, err := Since(t.Context(), dir, before)
+				var inc *Incomplete
+				if !errors.As(err, &inc) || len(inc.Unknown) != 1 || !slices.Equal(changed, []string{"a", "locked"}) {
+					t.Fatalf("got %q, %v, want a and locked, and only locked unknown", changed, err)
+				}
+				for rel := range inc.Unknown {
+					if !strings.HasSuffix(rel, "/locked") {
+						t.Errorf("unknown: %v", inc.Unknown)
+					}
 				}
 			})
 		}
@@ -561,7 +568,7 @@ func TestWhatGitCouldNotReadIsSortedByTheDirectoryObserved(t *testing.T) {
 				os.Chmod(d, mode)
 				t.Cleanup(func() { os.Chmod(d, 0o755) })
 			}
-			s, err := take(top, c.observed, nil)
+			s, err := take(t.Context(), top, c.observed, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -618,7 +625,7 @@ func TestEveryDirectoryGitCouldNotReadIsKnown(t *testing.T) {
 					os.Chmod(d, 0)
 					t.Cleanup(func() { os.Chmod(d, 0o755) })
 				}
-				s, err := Take(top, nil)
+				s, err := Take(t.Context(), top, nil)
 				got := slices.Sorted(maps.Keys(s.holes()))
 				if !slices.Equal(got, want) {
 					t.Errorf("unknown %q, want %q (%v)", got, want, err)
@@ -645,7 +652,7 @@ func TestADirectoryGitDoesNotTakeForARepositoryIsNotObservedAsOne(t *testing.T) 
 			s := filepath.Join(top, parent, "s")
 			put(t, filepath.Join(s, "a"), "a\n")
 			os.Mkdir(filepath.Join(s, ".git"), 0o755)
-			if snap, err := Take(s, nil); err == nil {
+			if snap, err := Take(t.Context(), s, nil); err == nil {
 				t.Errorf("observed %v, want a failure", snap.Dirty)
 			}
 		})
@@ -662,7 +669,7 @@ func TestLineEndingsGitWouldChangeAreNoPlaceNotRead(t *testing.T) {
 	put(t, filepath.Join(top, "a"), "1\n")
 	run(t, top, "add", ".")
 	run(t, top, "commit", "-qm", "a")
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -674,7 +681,7 @@ func TestLineEndingsGitWouldChangeAreNoPlaceNotRead(t *testing.T) {
 	run(t, top, "add", "a")
 	put(t, filepath.Join(top, "a"), "1\r\n")
 	// What a holds is what the earlier commit did, as Git compares it.
-	if changed, now, err := Since(top, before); err != nil || len(now.Unknown) > 0 || len(changed) > 0 {
+	if changed, now, err := Since(t.Context(), top, before); err != nil || len(now.Unknown) > 0 || len(changed) > 0 {
 		t.Errorf("got %v %v, unknown %v", changed, err, now.Unknown)
 	}
 }
@@ -694,7 +701,7 @@ func TestGitsAdviceIsNoWarning(t *testing.T) {
 	if out, _ := cmd.CombinedOutput(); strings.Contains(string(out), "hint:") {
 		t.Skip("this Git gives advice whatever GIT_ADVICE says")
 	}
-	if _, err := Take(top, nil); err != nil {
+	if _, err := Take(t.Context(), top, nil); err != nil {
 		t.Errorf("got %v, want a complete record", err)
 	}
 }
@@ -709,7 +716,7 @@ func TestAFileNamedOtherwiseIsOneFile(t *testing.T) {
 	if a, err := os.Lstat(filepath.Join(top, "File")); err != nil || !sameAs(t, a, filepath.Join(top, "file")) {
 		t.Skip("the file system tells the two names apart")
 	}
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +725,7 @@ func TestAFileNamedOtherwiseIsOneFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(t, top, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(string(blob))+",File")
-	if got, _, err := Since(top, before); err != nil || len(got) > 0 {
+	if got, _, err := Since(t.Context(), top, before); err != nil || len(got) > 0 {
 		t.Errorf("got %q, %v; want nothing changed", got, err)
 	}
 }
@@ -786,7 +793,7 @@ func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
 			put(t, filepath.Join(top, "sub", "s"), "s\n")
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "rules")
-			before, err := take(top, c.observed, nil)
+			before, err := take(t.Context(), top, c.observed, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -794,7 +801,7 @@ func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
 			run(t, top, "commit", "-qam", "f")
 			// Dirty now, it is compared with what the earlier commit held.
 			put(t, filepath.Join(top, "rules", "f"), "1\n")
-			now, err := take(top, c.observed, before)
+			now, err := take(t.Context(), top, c.observed, before)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -802,7 +809,7 @@ func TestWhatGitCannotReadToCompareIsKnown(t *testing.T) {
 			attrs := filepath.Join(top, "rules", ".gitattributes")
 			os.Chmod(attrs, 0)
 			t.Cleanup(func() { os.Chmod(attrs, 0o644) })
-			if _, err := now.since(before); err != nil {
+			if _, err := compared(now, before); err != nil {
 				t.Fatal(err)
 			}
 			if _, ok := now.Unknown[c.observed]; ok != c.unknown || len(now.Unknown) > 1 {
@@ -967,7 +974,7 @@ func TestStoredIsWhatFilesHoldWhateverTheIndexSays(t *testing.T) {
 			run(t, top, "commit", "-qm", "e")
 			c.do(t, top)
 			state := gitState(t, top)
-			changes, err := Stored(top, "HEAD", 1<<20)
+			changes, err := Stored(t.Context(), top, "HEAD", 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1065,7 +1072,7 @@ func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
 	// A file larger than the limit is left out, which is not unknown.
 	put(t, filepath.Join(clone, "sub", "big"), "0123456789")
 	state := gitState(t, clone)
-	changes, err := Stored(clone, "HEAD~1", 4)
+	changes, err := Stored(t.Context(), clone, "HEAD~1", 4)
 	var inc *Incomplete
 	if !errors.As(err, &inc) || len(inc.Unknown) != 1 || inc.Unknown["sub/a"] == "" {
 		t.Fatalf("what the clone lacks: %v", err)
@@ -1086,7 +1093,7 @@ func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
 	run(t, top, "config", "filter.fail.required", "true")
 	put(t, filepath.Join(top, ".gitattributes"), "sub/a filter=fail\n")
 	put(t, filepath.Join(top, "sub", "a"), "a five\n")
-	if _, err := Stored(top, "HEAD", 1<<20); err == nil || errors.As(err, &inc) {
+	if _, err := Stored(t.Context(), top, "HEAD", 1<<20); err == nil || errors.As(err, &inc) {
 		t.Fatalf("a filter that failed: %v", err)
 	}
 	os.Remove(filepath.Join(top, ".gitattributes"))
@@ -1095,7 +1102,7 @@ func TestStoredTellsWhatTheRepositoryLacks(t *testing.T) {
 	linked := filepath.Join(t.TempDir(), "linked")
 	run(t, top, "worktree", "add", "-q", linked)
 	put(t, filepath.Join(linked, "sub", "a"), "a4\n")
-	changes, err = Stored(linked, "HEAD~1", 1<<20)
+	changes, err = Stored(t.Context(), linked, "HEAD~1", 1<<20)
 	if err != nil || len(changes) != 1 || string(changes[0].Before.Data) != "a\n" || string(changes[0].After.Data) != "a4\n" {
 		t.Fatalf("a linked working tree: %+v %v", changes, err)
 	}
@@ -1113,7 +1120,7 @@ func TestStoredReadsAnyObjectFormat(t *testing.T) {
 	run(t, top, "commit", "-qm", "init")
 	os.Remove(filepath.Join(top, "b"))
 	put(t, filepath.Join(top, "a"), "a2\n")
-	changes, err := Stored(top, "HEAD", 1<<20)
+	changes, err := Stored(t.Context(), top, "HEAD", 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1149,7 +1156,7 @@ func TestStoredLeavesWhatCannotBeRead(t *testing.T) {
 			locked := filepath.Join(top, "sub", "a")
 			os.Chmod(locked, 0)
 			t.Cleanup(func() { os.Chmod(locked, 0o644) })
-			changes, err := Stored(top, "HEAD", 1<<20)
+			changes, err := Stored(t.Context(), top, "HEAD", 1<<20)
 			var inc *Incomplete
 			if !errors.As(err, &inc) || inc.Unknown["sub/a"] == "" {
 				t.Fatalf("a file that cannot be read: %v", err)
@@ -1185,7 +1192,7 @@ func TestStoredReadsWhatTheIndexCannotVouchFor(t *testing.T) {
 	run(t, top, "update-index", "sub/a")
 	restate(t, index, "sub/a", strings.TrimSpace(gitOut(t, top, "rev-parse", "HEAD:sub/a")))
 	os.Chtimes(index, then, then)
-	changes, err := Stored(top, "HEAD", 1<<20)
+	changes, err := Stored(t.Context(), top, "HEAD", 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1240,14 +1247,14 @@ func TestStoredFindsTheRepositoryWhateverItsPath(t *testing.T) {
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "init")
 			put(t, filepath.Join(top, "a"), "a2\n")
-			changes, err := Stored(top, "HEAD", 1<<20)
+			changes, err := Stored(t.Context(), top, "HEAD", 1<<20)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if len(changes) != 1 || changes[0].Path != "a" || string(changes[0].After.Data) != "a2\n" {
 				t.Fatalf("%+v", changes)
 			}
-			s, err := Take(top, nil)
+			s, err := Take(t.Context(), top, nil)
 			if err != nil || len(s.Dirty) != 1 || len(s.Unknown) > 0 {
 				t.Fatalf("%v %+v", err, s)
 			}

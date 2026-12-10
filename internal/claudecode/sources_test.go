@@ -79,7 +79,7 @@ func TestAHookSurveysWithoutRunningAnAdapter(t *testing.T) {
 	}
 	f.WriteString("[remote \"origin\"]\n\turl = https://example.com/me/hooked.git\n")
 	f.Close()
-	store, err := sourcecache.Open()
+	store, err := sourcecache.Open(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestAHookSurveysWithoutRunningAnAdapter(t *testing.T) {
 
 	// The hook has observed the tree: a file not yet added names me/hooked#7.
 	write(t, root, "notes.md", "see me/hooked#7\n")
-	r := survey(corpus.Load(root))
+	r := survey(t.Context(), corpus.Load(root))
 	var got []string
 	for _, e := range r.Entries {
 		got = append(got, e.Name()+" "+string(e.Status))
@@ -114,7 +114,7 @@ func TestACorpusWithoutSourcesIsNotSurveyed(t *testing.T) {
 	// Even an unreadable imports.yaml does not reach a corpus that uses no
 	// source.
 	t.Setenv("CHRONICLR_CONFIG_DIR", "relative")
-	if r := survey(corpus.Load(root)); r != nil {
+	if r := survey(t.Context(), corpus.Load(root)); r != nil {
 		t.Fatalf("%+v", r)
 	}
 }

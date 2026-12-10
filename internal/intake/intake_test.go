@@ -803,10 +803,12 @@ func TestCurrentWorkIsWhatTheFilesHold(t *testing.T) {
 			os.Mkdir(corpusDir, 0o755)
 			x := setup(t, day(10))
 			x.w.Git = func(args ...string) (string, error) {
-				out, err := gitcmd.Command(corpusDir, args...).Output()
+				out, err := gitcmd.Command(t.Context(), corpusDir, args...).Output()
 				return strings.TrimSuffix(string(out), "\n"), err
 			}
-			x.w.Stored = func(base string) ([]worktree.Change, error) { return worktree.Stored(corpusDir, base, 1<<20) }
+			x.w.Stored = func(base string) ([]worktree.Change, error) {
+				return worktree.Stored(t.Context(), corpusDir, base, 1<<20)
+			}
 			d := map[string]source.Description{"demo": {Patterns: x.f.Patterns}}
 			found := func() []string {
 				t.Helper()
@@ -1003,10 +1005,12 @@ func TestCurrentWorkIsReadAsGitStoresIt(t *testing.T) {
 	corpusDir := filepath.Join(top, "corpus")
 	os.Mkdir(corpusDir, 0o755)
 	x.w.Git = func(args ...string) (string, error) {
-		out, err := gitcmd.Command(corpusDir, args...).Output()
+		out, err := gitcmd.Command(t.Context(), corpusDir, args...).Output()
 		return strings.TrimSuffix(string(out), "\n"), err
 	}
-	x.w.Stored = func(base string) ([]worktree.Change, error) { return worktree.Stored(corpusDir, base, 1<<20) }
+	x.w.Stored = func(base string) ([]worktree.Change, error) {
+		return worktree.Stored(t.Context(), corpusDir, base, 1<<20)
+	}
 	d := map[string]source.Description{"demo": {Patterns: append([]source.Pattern{{Regexp: `r\x{e9}f([0-9]+)`, Locator: "demo:${host}/corp/lib#$1", Scope: "demo:${host}/corp/lib"}}, x.f.Patterns[1])}}
 	refs, err := x.w.CurrentWork(d)
 	if err != nil {

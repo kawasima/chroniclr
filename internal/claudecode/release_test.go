@@ -146,7 +146,8 @@ func TestThePluginRegistersWhatTheHooksHandle(t *testing.T) {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	const one = `{"hooks":[{"type":"command","command":"chroniclr hook"}]}`
+	// Each with the timeout the bounds of a hook are counted back from.
+	one := fmt.Sprintf(`{"hooks":[{"type":"command","command":"chroniclr hook","timeout":%d}]}`, int(hookTimeout.Seconds()))
 	for ev, hs := range f.Hooks {
 		if events[ev] == nil {
 			t.Errorf("%s is registered but not handled", ev)

@@ -1,0 +1,74 @@
+id: D-HNXJZFGF6Z29
+question: Q-E78E1ADY1DKG
+statement: 'Find changes from the Git working tree between observations held by the session''s work, not by a turn or a command: it records a tree when it first meets the repository and compares it after each shell command, succeeded or failed, and when a subagent stops, keeping every file found changed. A dirty file is identified by its metadata with its change time where the file system keeps one, and by a hash of its content too where that time is not two seconds older than when the observation began and the file can be read, by which it is compared at the next observation, its content hashed then if need be; where there is no change time, by a hash of its content alone; a file that cannot be examined is not known: it is compared with nothing, reported as changed when it could be examined at one of two observations only, and the rest of the tree is observed. Commands are not parsed, and Claude Code''s own report of changed files is not relied on.'
+rationale: A file that cannot be examined says nothing about the other files. Failing the observation for it discarded the changes found elsewhere in the same command, and a file dirty before and unreadable now kept the whole tree unobserved for as long as it stayed so. Keeping it as unknown, compared with nothing, loses only what it holds, and the session tells the tree as partly unobserved. A file system keeps times in steps, Linux before 6.13 one scheduler tick, HFS+ a second and FAT two, so a file written again within the step of its last write, to the same size, keeps its metadata, and an observation between the two writes missed the second. Git guards its own stat data the same way, reading a file that changed no earlier than its index was written; two seconds after the observation began, the step of the coarsest file system supported, a later write cannot keep the time of an earlier one, so only files written just before are read, at most once more.
+force: preferred
+scope:
+  include:
+  - internal/worktree/**
+  - internal/session/state.go
+context: 'A review of c449baa on PR #21 found that a file dirty at one observation and unreadable at the next failed the whole observation, so a valid change to another file of the same command was not kept; take, look and nested repositories did the same. A fifth review of PR #26 found that Chroniclr''s copy of the index lost the time by which Git judges its stat data; looking for the same cause elsewhere found that the identity of a dirty file trusted its metadata with no such guard, which the person approved guarding as Git does (A-G9N1NV0HMH7E).'
+options:
+- id: O1
+  text: Identify a dirty file by its metadata, and by a hash too while its change time has not settled; keep a file that cannot be examined as unknown, compare it with nothing, and observe the rest
+  chosen: true
+- id: O2
+  text: Fail the observation when a file cannot be examined
+  chosen: false
+  rejectedBecause: It discards every change found elsewhere in the tree for one file it cannot read.
+- id: O3
+  text: Hash every dirty file at every observation
+  chosen: false
+  rejectedBecause: A large untracked file would be read after every shell command, where its metadata settle whether it changed once its time has settled.
+- id: O4
+  text: Learn the file system's clock by writing a file, as Git compares with the time its index was written
+  chosen: false
+  rejectedBecause: Reading a working tree writes nothing in it, and a temporary directory may be on another file system with another step.
+claims:
+- id: C1
+  text: A review of c449baa reports that a file dirty before and unreadable now makes the observation fail and lose a valid change to another file.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: 'review of c449baa (PR #21, "包括的再レビュー") pasted into Claude Code session deb00e90-11ae-48a8-a9e8-42ececc8e901'
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+- id: C2
+  text: Linux before 6.13 dates a file's writes by a clock that moves once a scheduler tick, and HFS+ and FAT keep times to one and two seconds; with Linux 7.2 and on APFS, 1000 rewrites of one size each moved the change time.
+  kind: fact
+  status: unverified
+  provenance:
+    source: Linux's multigrain timestamps of 6.13 and a Go program rewriting one file in the session's scratchpad, run on macOS and under Linux 7.2
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: inference
+- id: C3
+  text: 'TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds and TestAFileWhoseTimeSettledIsNotRead pass, and each of these changes fails a test of internal/worktree: trusting every change time, trusting one as soon as the observation began, not hashing a file whose earlier identity has a hash, comparing by the hash when the earlier time had settled, ignoring the metadata, and failing on a file that cannot be read.'
+  kind: fact
+  status: unverified
+  provenance:
+    source: code:internal/worktree/worktree_test.go and mutation runs of go test ./internal/worktree ./internal/session ./internal/claudecode
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:f839949
+consequences:
+  expected:
+  - A file written twice within the step its file system keeps times in is found changed.
+  acceptedTradeoffs:
+  - Each file written in the two seconds before an observation is read once more, a large untracked one included.
+  - A file that cannot be read, and a file on a file system whose clock is more than two seconds behind the hooks', are still identified by their metadata alone.
+  reversal: Every check after a change, the session's snapshots and the worktree package are built on finding changes from the Git working tree between observations, and the identity of a dirty file is kept in the session's state. Undoing it means rewriting how changes are found, that state and the worktree tests.
+reconsiderWhen:
+- text: Claude Code's report of the files a shell command changed covers background commands and every changed file, and leaves beta.
+- text: git status makes each Bash command noticeably slower on a large repository.
+- text: A supported file system keeps times in steps longer than two seconds, or a clock behind the hooks' by more.
+- text: Hashing the files written just before an observation makes the hooks noticeably slower.
+supersedes:
+- D-JNGY9P1H09PK
+recorded:
+  at: '2026-12-09T05:04:06Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: 5e44336662e5e853c9da344fba66a3339d17c211

@@ -1,0 +1,8 @@
+id: Q-SKSHWW0FD2TD
+text: How is what happens to an agent's context kept when the hook that tells it cannot update the session's state?
+background: 'A review of dc76458 on PR #27 found that a context reset was applied only by the SessionStart hook that told it, so when that hook could not have the session''s lock, as when pruning spent its seconds, the reset was lost and an agent that had not read a required decision since could edit as if it had.'
+recorded:
+  at: '2026-12-09T13:25:09Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: dc764589c40fc17f255edc2026bbb32c0f74e49e

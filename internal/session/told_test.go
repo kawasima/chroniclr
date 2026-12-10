@@ -1,7 +1,6 @@
 package session
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -129,11 +128,11 @@ func TestAStateOfTheFormerFormIsStartedOverAndTold(t *testing.T) {
 			os.WriteFile(filepath.Join(dir, "s1.json"), []byte(`{"context":{"decisions":{}},"work":{"trees":{"/r":`+c.tree+`}}}`), 0o644)
 			var told bool
 			var at uint64
-			err := Update("s1", false, func(s *State) error {
+			notes, err := Update(t.Context(), "s1", false, Event{}, func(s *State) error {
 				told, at = s.Work.ToldOf("/r", "", "D-1", "h", "x"), s.Work.LastTold("/r", "", "D-1", "h")
 				return nil
 			})
-			if errors.Is(err, ErrLost) != c.lost || told == c.lost || (at == 7) == c.lost {
+			if err != nil || notes.Lost != c.lost || told == c.lost || (at == 7) == c.lost {
 				t.Fatalf("err %v, read back: told %v at %d", err, told, at)
 			}
 		})

@@ -51,7 +51,7 @@ func TestMain(m *testing.M) {
 func hook(t *testing.T, fn func(w *Work)) *Work {
 	t.Helper()
 	var got *Work
-	if err := Update(testenv.SessionID(t, ""), true, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
+	if _, err := Update(t.Context(), testenv.SessionID(t, ""), true, Event{}, func(s *State) error { fn(&s.Work); got = &s.Work; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return got
@@ -95,7 +95,7 @@ func TestWhatCouldNotBeReadIsToldAsItIs(t *testing.T) {
 			if c.unread != "observation" {
 				unlock = lock(t, blocked)
 			}
-			hook(t, func(w *Work) { w.Meet(root) })
+			hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 			unlock()
 			// Every kind of file there changes.
 			os.WriteFile(filepath.Join(blocked, "tracked"), []byte("changed"), 0o644)
@@ -104,7 +104,7 @@ func TestWhatCouldNotBeReadIsToldAsItIs(t *testing.T) {
 			if c.unread != "record" {
 				unlock = lock(t, blocked)
 			}
-			w := hook(t, func(w *Work) { w.Observe(root) })
+			w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 			unlock()
 			if got := w.Changed(root); !slices.Equal(got, c.want) {
 				t.Errorf("changed %v, want %v", got, c.want)
@@ -126,10 +126,10 @@ func TestWhatCannotBeReadLeavesTheRestObserved(t *testing.T) {
 				exec.Command("git", "init", "-q", "--template=", filepath.Join(root, "blocked")).Run()
 			}
 			os.WriteFile(filepath.Join(root, "blocked", "b"), []byte("dirty\n"), 0o644)
-			hook(t, func(w *Work) { w.Meet(root) })
+			hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 			lock(t, filepath.Join(root, "blocked"))
 			os.WriteFile(filepath.Join(root, "a"), []byte("changed\n"), 0o644)
-			w := hook(t, func(w *Work) { w.Observe(root) })
+			w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 			if !slices.Equal(w.Changed(root), []string{"a", "blocked/"}) || w.Unobserved()[root] == "" {
 				t.Errorf("changed %v, unobserved %q, want a, blocked/ and a gap", w.Changed(root), w.Unobserved()[root])
 			}
@@ -150,9 +150,9 @@ func TestATreeWhoseDirectoryIsGoneIsTold(t *testing.T) {
 		t.Run(then, func(t *testing.T) {
 			t.Parallel()
 			root := gitTree(t, "a")
-			hook(t, func(w *Work) { w.Meet(root) })
+			hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 			os.WriteFile(filepath.Join(root, "a"), []byte("changed\n"), 0o644)
-			hook(t, func(w *Work) { w.Observe(root) })
+			hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 			moved := root + "-moved"
 			os.Rename(root, moved)
 			t.Cleanup(func() { os.RemoveAll(moved) })
@@ -163,7 +163,7 @@ func TestATreeWhoseDirectoryIsGoneIsTold(t *testing.T) {
 			case "outside Git":
 				os.Mkdir(root, 0o755)
 			}
-			w := hook(t, func(w *Work) { w.Restart(); w.ObserveAll() })
+			w := hook(t, func(w *Work) { w.Restart(t.Context()); w.ObserveAll(t.Context()) })
 			why := w.Unobserved()[root]
 			if then == "outside Git" {
 				if why == "" || !slices.Equal(w.Changed(root), []string{"a"}) {
@@ -199,12 +199,12 @@ func TestAnIncompleteObservationKeepsWhatItFound(t *testing.T) {
 	os.Chmod(blocked, 0)
 	t.Cleanup(func() { os.Chmod(blocked, 0o755) })
 	var w Work
-	w.Meet(root)
+	w.Meet(t.Context(), root)
 	if w.Trees[root].Last == nil || w.Trees[root].Gap == "" {
 		t.Fatalf("met: last %v, gap %q", w.Trees[root].Last != nil, w.Trees[root].Gap)
 	}
 	os.WriteFile(filepath.Join(root, "a"), []byte("changed\n"), 0o644)
-	if err := w.Observe(root); err != nil {
+	if err := w.Observe(t.Context(), root); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(w.Changed(root), "a") || w.Unobserved()[root] == "" {
@@ -231,14 +231,14 @@ func TestAChangeIsFoundWhereverTheUnreadPlacesMove(t *testing.T) {
 	t.Parallel()
 	root := gitTree(t, "x/f", "y/g")
 	unlockX := lock(t, filepath.Join(root, "x"))
-	hook(t, func(w *Work) { w.Meet(root) })
+	hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 	unlockX()
 	unlockY := lock(t, filepath.Join(root, "y"))
-	hook(t, func(w *Work) { w.Observe(root) })
+	hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 	os.WriteFile(filepath.Join(root, "x", "f"), []byte("changed\n"), 0o644)
-	hook(t, func(w *Work) { w.Observe(root) })
+	hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 	unlockY()
-	w := hook(t, func(w *Work) { w.Observe(root) })
+	w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 	if got := w.Changed(root); !slices.Contains(got, "x/f") {
 		t.Errorf("changed %v, want x/f among them", got)
 	}
@@ -250,15 +250,15 @@ func TestAChangeIsFoundWhereverTheUnreadPlacesMove(t *testing.T) {
 func TestAChangeHiddenBeforeTheTurnEndsIsTold(t *testing.T) {
 	t.Parallel()
 	root := gitTree(t, "a", "x/f")
-	hook(t, func(w *Work) { w.Meet(root) })
+	hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 	os.WriteFile(filepath.Join(root, "x", "f"), []byte("changed\n"), 0o644)
 	unlock := lock(t, filepath.Join(root, "x"))
-	w := hook(t, func(w *Work) { w.Observe(root) })
+	w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 	if got := w.Changed(root); !slices.Equal(got, []string{"x/"}) {
 		t.Errorf("changed %v, want x/", got)
 	}
 	unlock()
-	w = hook(t, func(w *Work) { w.Restart(); w.Meet(root); w.Observe(root) })
+	w = hook(t, func(w *Work) { w.Restart(t.Context()); w.Meet(t.Context(), root); w.Observe(t.Context(), root) })
 	if got := w.Changed(root); !slices.Contains(got, "x/") {
 		t.Errorf("changed after the next prompt %v, want x/ kept", got)
 	}
@@ -274,10 +274,10 @@ func TestUnreadRulesOutsideTheTreeLeaveNothingKnown(t *testing.T) {
 	os.MkdirAll(filepath.Dir(exclude), 0o755)
 	os.WriteFile(exclude, []byte("junk\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "junk"), nil, 0o644)
-	hook(t, func(w *Work) { w.Meet(root) })
+	hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 	lock(t, filepath.Join(root, "x"))
 	lock(t, exclude)
-	w := hook(t, func(w *Work) { w.Observe(root) })
+	w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 	if got := w.Changed(root); !slices.Equal(got, []string{"./"}) {
 		t.Errorf("changed %v, want the whole tree, ./, since nothing of it is known", got)
 	}
@@ -306,10 +306,10 @@ func TestAPlaceGitNeedsNotIsNoGap(t *testing.T) {
 			}
 			lock(t, locked)
 			unlockY := lock(t, filepath.Join(root, "y"))
-			hook(t, func(w *Work) { w.Meet(root) })
+			hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 			unlockY()
 			os.WriteFile(filepath.Join(root, "a"), []byte("changed\n"), 0o644)
-			w := hook(t, func(w *Work) { w.Observe(root) })
+			w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 			if got := w.Changed(root); !slices.Equal(got, []string{"a", "y/"}) {
 				t.Errorf("changed %v, want a and y/", got)
 			}
@@ -328,10 +328,10 @@ func TestUnreadRulesAboveTheDirectoryLeaveNothingKnown(t *testing.T) {
 	dir := filepath.Join(root, "a")
 	unlockRules := lock(t, filepath.Join(root, ".gitignore"))
 	unlockY := lock(t, filepath.Join(dir, "y"))
-	hook(t, func(w *Work) { w.Meet(dir) })
+	hook(t, func(w *Work) { w.Meet(t.Context(), dir) })
 	unlockRules()
 	unlockY()
-	w := hook(t, func(w *Work) { w.Observe(dir) })
+	w := hook(t, func(w *Work) { w.Observe(t.Context(), dir) })
 	if got := w.Changed(dir); !slices.Equal(got, []string{"./"}) {
 		t.Errorf("changed %v, want the whole directory, ./", got)
 	}
@@ -350,9 +350,9 @@ func TestARepositoryInAPlaceNotReadIsNotCompared(t *testing.T) {
 	os.WriteFile(filepath.Join(nested, "f"), []byte("x\n"), 0o644)
 	exec.Command("git", "-C", nested, "init", "-q", "--template=").Run()
 	lock(t, filepath.Join(root, ".gitignore"))
-	hook(t, func(w *Work) { w.Meet(root) })
+	hook(t, func(w *Work) { w.Meet(t.Context(), root) })
 	os.WriteFile(filepath.Join(nested, "f"), []byte("y\n"), 0o644)
-	w := hook(t, func(w *Work) { w.Observe(root) })
+	w := hook(t, func(w *Work) { w.Observe(t.Context(), root) })
 	if got := w.Changed(root); len(got) > 0 {
 		t.Errorf("changed %v, want none: the tree was not known at either observation", got)
 	}

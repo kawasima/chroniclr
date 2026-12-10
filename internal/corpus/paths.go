@@ -2,6 +2,7 @@ package corpus
 
 import (
 	"errors"
+	"github.com/kawasima/chroniclr/internal/fsread"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -438,14 +439,13 @@ func (n *Names) names(dir string) ([]string, error) {
 	if names, ok := n.listed[dir]; ok {
 		return names, nil
 	}
-	f, err := os.Open(dir)
+	entries, err := fsread.Dir(dir)
 	if err != nil {
 		return nil, err
 	}
-	names, err := f.Readdirnames(-1)
-	f.Close()
-	if err != nil {
-		return nil, err
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
 	}
 	if n.listed == nil {
 		n.listed = map[string][]string{}

@@ -1,6 +1,9 @@
 package filelock
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,7 +130,7 @@ func child(t *testing.T) bool {
 	if os.Getenv("FILELOCK_ROLE") == "wait" {
 		os.WriteFile(filepath.Join(dir, name+".ready"), nil, 0o644)
 	}
-	unlock, err := Lock(path)
+	unlock, err := Lock(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +171,7 @@ func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := Lock(path)
+			release, err := Lock(t.Context(), path)
 			if err != nil {
 				t.Error(err)
 				return
@@ -187,5 +190,85 @@ func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {
 	wg.Wait()
 	if most != 1 {
 		t.Fatalf("%d holders at once", most)
+	}
+}
+
+// Design review of PR #27: a waiter gives up once its context is done,
+// whether another process or another goroutine holds the lock, and the
+// holder keeps it.
+func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
+	if child(t) {
+		return
+	}
+	l := newLocks(t)
+	l.holder(false)
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if release, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
+		if err == nil {
+			release()
+		}
+		t.Fatalf("took a lock another process holds: %v", err)
+	}
+	l.release()
+	l.check(1)
+
+	release, err := Lock(t.Context(), l.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if again, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
+		if err == nil {
+			again()
+		}
+		t.Fatalf("took a lock this process holds: %v", err)
+	}
+}
+
+// A lock is not taken once the time to take it is over, though nobody
+// holds it, and no lock file is made for it.
+func TestALockIsNeverTakenOnceItsContextIsDone(t *testing.T) {
+	t.Parallel()
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"canceled": canceled, "expired": expired} {
+		path := filepath.Join(t.TempDir(), "lock")
+		release, err := Lock(ctx, path)
+		if err == nil {
+			release()
+		}
+		if !errors.Is(err, ctx.Err()) || errors.Is(err, ErrHeld) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s: a lock file was made: %v", name, err)
+		}
+	}
+}
+
+// TryLock tries once: a file removed by its holder after TryLock locked
+// it fails with ErrHeld, where Lock would start over. Where a file held
+// open cannot be removed, the file cannot change under the lock either.
+func TestTryLockTriesOnceWhenItsFileIsReplaced(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "l")
+	tries := 0
+	var removed error
+	lockedFile = func(p string) { tries++; removed = os.Remove(p) }
+	defer func() { lockedFile = func(string) {} }()
+	release, err := TryLock(path)
+	if !removableWhileOpen {
+		if removed == nil {
+			t.Fatal("a file held open was removed")
+		}
+		release()
+		return
+	}
+	if !errors.Is(err, ErrHeld) || tries != 1 {
+		t.Fatalf("err %v after %d tries, want ErrHeld after 1", err, tries)
 	}
 }

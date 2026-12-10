@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/kawasima/chroniclr/internal/decision"
+	"github.com/kawasima/chroniclr/internal/fsread"
 )
 
 // DirName is the corpus directory at the repository root.
@@ -231,7 +232,7 @@ func idOf(v any) string {
 }
 
 func recordFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := fsread.Dir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Windows reports a file where the directory, or the directory
 		// of records above it, belongs as missing. Only nothing there, in
@@ -261,7 +262,7 @@ func recordFiles(dir string) ([]string, error) {
 // readRecord decodes the record at path into v and returns a hash of the
 // file's content.
 func readRecord(path string, k decision.Kind, v Record) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := fsread.File(path)
 	if err != nil {
 		return "", err
 	}

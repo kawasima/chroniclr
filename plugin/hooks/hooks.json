@@ -1,12 +1,12 @@
 {
   "description": "Chroniclr: deliver design decisions when code they cover is read or edited, and ask for new decisions to be recorded. Requires the chroniclr binary on PATH.",
   "hooks": {
-    "SessionStart": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
-    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
-    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }],
-    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "chroniclr hook" }] }]
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "chroniclr hook", "timeout": 60 }] }]
   }
 }

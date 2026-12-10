@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kawasima/chroniclr/internal/decision"
 	"github.com/kawasima/chroniclr/internal/render"
@@ -710,11 +711,10 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 	root := gitFixture(t)
 	start(t, root)
 	write(t, root, "src/ast/Node.java", "x")
-	session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
+	session.Update(t.Context(), testenv.SessionID(t, ""), false, session.Event{}, func(s *session.State) error {
 		for i := range HookBudget / 64 { // their lines alone exceed the budget
-			s.Turn.Roots = append(s.Turn.Roots, fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i))
+			s.Turn.Mark(fmt.Sprintf("/elsewhere/a-repository-with-a-rather-long-name-%03d", i), time.Now())
 		}
-		s.Turn.Edited = true
 		return nil
 	})
 	// Review of PR #22, fourth round: where records belong is told at
@@ -724,7 +724,7 @@ func TestStopStaysWithinTheBudgetWithManyRepositories(t *testing.T) {
 	if o.Decision != "block" || len(o.Reason) > HookBudget || !strings.HasSuffix(o.Reason, StopChecklist) || !strings.Contains(o.Reason, "name-000 ...") || !strings.Contains(o.Reason, preferredID) {
 		t.Fatalf("len %d:\n%.400s", len(o.Reason), o.Reason)
 	}
-	session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
+	session.Update(t.Context(), testenv.SessionID(t, ""), false, session.Event{}, func(s *session.State) error {
 		if changed := s.Work.Changed(s.Root(root)); len(changed) != 0 {
 			t.Errorf("not settled: %v", changed)
 		}
@@ -927,7 +927,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 			write(t, root, "src/hot/A.java", "x")
 			stop(t, root)
 			var kept []string
-			session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
+			session.Update(t.Context(), testenv.SessionID(t, ""), false, session.Event{}, func(s *session.State) error {
 				for _, r := range s.Work.Roots() {
 					kept = append(kept, s.Work.Changed(r)...)
 				}
@@ -942,7 +942,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 		t.Parallel()
 		root := gitFixture(t)
 		start(t, root)
-		session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
+		session.Update(t.Context(), testenv.SessionID(t, ""), false, session.Event{}, func(s *session.State) error {
 			for _, r := range s.Work.Roots() {
 				s.Work.Trees[r].Gap = "a gap"
 			}
@@ -950,7 +950,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 		})
 		fillNotice(t, root)
 		stop(t, root)
-		session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
+		session.Update(t.Context(), testenv.SessionID(t, ""), false, session.Event{}, func(s *session.State) error {
 			if s.Work.Unobserved()[s.Root(root)] == "" {
 				t.Error("settled a gap that was not told")
 			}
@@ -964,7 +964,7 @@ func TestAnEndOfATurnSettlesOnlyWhatItCheckedToTheEnd(t *testing.T) {
 // of its notice, so that root's gap is not told.
 func fillNotice(t *testing.T, root string) {
 	t.Helper()
-	session.Update(testenv.SessionID(t, ""), false, func(s *session.State) error {
+	session.Update(t.Context(), testenv.SessionID(t, ""), false, session.Event{}, func(s *session.State) error {
 		for i := range HookBudget / 32 {
 			dir := filepath.Join(filepath.Dir(s.Root(root)), fmt.Sprintf("000-a-repository-with-a-rather-long-name-%03d", i))
 			if err := os.Mkdir(dir, 0o755); err != nil {

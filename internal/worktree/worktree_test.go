@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -98,7 +99,7 @@ func TestMain(m *testing.M) {
 
 func since(t *testing.T, dir string, before *Snapshot) ([]string, *Snapshot) {
 	t.Helper()
-	changed, now, err := Since(dir, before)
+	changed, now, err := Since(t.Context(), dir, before)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
 	put(t, filepath.Join(sub, "dirty"), "untracked before\n")
-	before, err := Take(sub, nil)
+	before, err := Take(t.Context(), sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestSinceSeesEveryKindOfChangeUnderTheDirectory(t *testing.T) {
 func TestSinceReportsTheWholeTreeWhenItsCommitIsGone(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +162,7 @@ func TestTakeBeforeTheFirstCommit(t *testing.T) {
 			top, _ := filepath.EvalSymlinks(t.TempDir())
 			run(t, top, "init", "-q", "--template=", "--object-format="+format)
 			put(t, filepath.Join(top, "with space"), "x\n")
-			s, err := Take(top, nil)
+			s, err := Take(t.Context(), top, nil)
 			if err != nil || s.Head != "" || s.Dirty["with space"] == (File{}) {
 				t.Fatalf("initial: %+v %v", s, err)
 			}
@@ -170,14 +171,14 @@ func TestTakeBeforeTheFirstCommit(t *testing.T) {
 			put(t, filepath.Join(top, "made later"), "y\n")
 			run(t, top, "add", ".")
 			run(t, top, "commit", "-qm", "first")
-			changed, s, err := Since(top, s)
+			changed, s, err := Since(t.Context(), top, s)
 			if err != nil || len(changed) != 1 || changed[0] != "made later" {
 				t.Fatalf("after the first commit: %v %v", changed, err)
 			}
 			// The throwaway index is made in the repository's object format.
 			run(t, top, "rm", "-q", "--cached", "made later")
 			put(t, filepath.Join(top, "made later"), "z\n")
-			if changed, _, err := Since(top, s); err != nil || len(changed) != 1 || changed[0] != "made later" {
+			if changed, _, err := Since(t.Context(), top, s); err != nil || len(changed) != 1 || changed[0] != "made later" {
 				t.Fatalf("compared with the commit: %v %v", changed, err)
 			}
 		})
@@ -195,7 +196,7 @@ func TestTakeWithAConflict(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if s, err := Take(top, nil); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
+	if s, err := Take(t.Context(), top, nil); err != nil || s.Dirty["with space"] == (File{}) || s.Head == "" {
 		t.Fatalf("conflict not recorded: %+v %v", s, err)
 	}
 }
@@ -205,7 +206,7 @@ const blobA = "78981922613b2afb6025042ff6bd878ac1994e85"
 
 func TestTakeOutsideGit(t *testing.T) {
 	t.Parallel()
-	if _, err := Take(t.TempDir(), nil); err != ErrNotGit {
+	if _, err := Take(t.Context(), t.TempDir(), nil); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -218,7 +219,7 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	path := filepath.Join(top, "sub", "a")
 	put(t, path, "one\n")
 	fi, _ := os.Stat(path)
-	before, _ := Take(top, nil)
+	before, _ := Take(t.Context(), top, nil)
 	put(t, path, "two\n")
 	os.Chtimes(path, fi.ModTime(), fi.ModTime())
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a"}) {
@@ -226,25 +227,191 @@ func TestSinceSeesARewriteThatKeepsSizeAndTimes(t *testing.T) {
 	}
 }
 
-// Where the file system keeps a change time, files are not read: a large
-// untracked file costs nothing to record.
-func TestFilesWithAChangeTimeAreNotRead(t *testing.T) {
+// changedAt returns when rel in s last changed, as the file system says,
+// and skips where it keeps no change time.
+func changedAt(t *testing.T, s *Snapshot, rel string) time.Time {
+	t.Helper()
+	path := filepath.Join(s.Top, filepath.FromSlash(rel))
+	_, m, changed, err := describe(path, mustStat(t, path))
+	if err != nil || m == "" {
+		t.Skipf("no change time on this file system: %v", err)
+	}
+	return changed
+}
+
+// identified identifies rel in s as a snapshot would that began when it
+// last changed, its change time not settled, or once it had settled,
+// whenever the test runs.
+func identified(t *testing.T, s *Snapshot, rel string, settledThen bool) File {
+	t.Helper()
+	s.start = changedAt(t, s, rel)
+	if settledThen {
+		s.start = s.start.Add(settled + time.Second)
+	}
+	f, err := s.file(rel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// A file system keeps times in steps, so a file written again within the
+// step of its last write may keep its metadata: a file whose change time
+// had not settled when a snapshot began is compared by what it holds,
+// whether it has settled at the next snapshot or not; one gone by then is
+// gone, and one that cannot be read then is not known.
+func TestAFileWrittenWithinTheStepOfItsTimeIsComparedByWhatItHolds(t *testing.T) {
 	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		then       func(File) File
+		settledNow bool
+		gone       bool
+		unreadable bool
+		changed    bool
+		unknown    bool
+	}{
+		{"same, not settled now", nil, false, false, false, false, false},
+		{"same, settled now", nil, true, false, false, false, false},
+		{"other, not settled now", other, false, false, false, true, false},
+		{"other, settled now", other, true, false, false, true, false},
+		{"settled then", func(f File) File { return File{Meta: f.Meta} }, false, false, false, false, false},
+		{"gone since", nil, true, true, false, true, false},
+		// Hashed then, as a file read before its permissions changed;
+		// unchanged since, it cannot be read now, so what it holds is not
+		// known, which is a change as far as is known.
+		{"cannot be read now", other, true, false, true, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			top := repo(t)
+			path := filepath.Join(top, "n")
+			put(t, path, "n1\n")
+			then, err := Take(t.Context(), top, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := identified(t, then, "n", false)
+			if c.then != nil {
+				f = c.then(f)
+			}
+			then.Dirty = map[string]File{"n": f}
+			if c.unreadable {
+				if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+					t.Skip("permissions do not keep a file from being read here")
+				}
+				os.Chmod(path, 0)
+				t.Cleanup(func() { os.Chmod(path, 0o644) })
+			}
+			now, err := take(t.Context(), top, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now.Dirty["n"] = identified(t, now, "n", c.settledNow)
+			if c.gone {
+				os.Remove(path)
+			}
+			changed, err := compared(now, then)
+			if err != nil || (now.Unknown["n"] != "") != c.unknown || len(now.Unknown) > 1 {
+				t.Fatalf("unknown %v: %v", now.Unknown, err)
+			}
+			if changed["n"] != c.changed {
+				t.Fatalf("changed %v", changed)
+			}
+		})
+	}
+}
+
+// other is f with the hash of other content.
+func other(f File) File { return File{Meta: f.Meta, Sum: strings.Repeat("0", 64)} }
+
+// A file whose change time settled before the snapshot began is not read:
+// a large untracked file costs nothing to record.
+func TestAFileWhoseTimeSettledIsNotRead(t *testing.T) {
+	t.Parallel()
+	top := repo(t)
+	put(t, filepath.Join(top, "n"), "n\n")
+	s, err := Take(t.Context(), top, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := changedAt(t, s, "n")
+	for _, c := range []struct {
+		start time.Time
+		read  bool
+	}{
+		{changed, true},
+		{changed.Add(time.Second), true},
+		{changed.Add(settled - time.Nanosecond), true},
+		{changed.Add(settled), true},
+		{changed.Add(settled + time.Nanosecond), false},
+		{changed.Add(time.Hour), false},
+	} {
+		s.start = c.start
+		f, err := s.file("n")
+		if err != nil || (f.Sum != "") != c.read {
+			t.Fatalf("began %v after the change: %+v %v", c.start.Sub(changed), f, err)
+		}
+	}
+}
+
+// A file's metadata tell what it holds only once its change time has
+// settled and no hash of it is asked for: a file that cannot be read is
+// known then, by its metadata, and not known otherwise.
+func TestAFileThatCannotBeReadIsKnownOnlyByMetadataThatTellWhatItHolds(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read here")
+	}
 	top := repo(t)
 	path := filepath.Join(top, "unreadable")
 	put(t, path, "x")
 	os.Chmod(path, 0)
 	defer os.Chmod(path, 0o644)
-	if m, _ := metadata(path, mustStat(t, path)); m == "" {
-		t.Skip("no change time on this file system")
+	s := &Snapshot{Top: top}
+	changed := changedAt(t, s, "unreadable")
+	for _, c := range []struct{ settled, hashed, known bool }{
+		{false, false, false},
+		{true, false, true},
+		{true, true, false},
+	} {
+		s.start = changed
+		if c.settled {
+			s.start = changed.Add(settled + time.Second)
+		}
+		f, _, err := s.identify("unreadable", c.hashed)
+		if (err == nil) != c.known || c.known && (f.Meta == "" || f.Sum != "") {
+			t.Fatalf("%+v: %+v %v", c, f, err)
+		}
 	}
-	s, err := Take(top, nil)
+}
+
+// A file written just before an observation that could not read it is not
+// known there, and is reported as changed once it can be read.
+func TestAFileNotKnownForWantOfReadingIsChangedOnceRead(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions do not keep a file from being read here")
+	}
+	top := repo(t)
+	path := filepath.Join(top, "unreadable")
+	put(t, path, "x")
+	os.Chmod(path, 0)
+	// The observation begins when the file was last changed, whenever the
+	// test gets there: its time has not settled.
+	ctx := context.WithValue(t.Context(), beganKey{}, changedAt(t, &Snapshot{Top: top}, "unreadable"))
+	then, err := Take(ctx, top, nil)
+	var inc *Incomplete
+	if !errors.As(err, &inc) || inc.Unknown["unreadable"] == "" {
+		t.Fatalf("a file not read was known: %v", err)
+	}
+	os.Chmod(path, 0o644)
+	now, err := take(t.Context(), top, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := s.Dirty["unreadable"]
-	if f.Meta == "" || f.Sum != "" {
-		t.Fatalf("file was read: %+v", f)
+	if changed, err := compared(now, then); err != nil || !changed["unreadable"] {
+		t.Fatalf("%v %v", changed, err)
 	}
 }
 
@@ -262,7 +429,7 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 func TestOutsideGitWhateverTheLocale(t *testing.T) {
 	t.Setenv("LC_ALL", "ja_JP.UTF-8")
 	t.Setenv("LANGUAGE", "ja")
-	if _, err := Take(t.TempDir(), nil); err != ErrNotGit {
+	if _, err := Take(t.Context(), t.TempDir(), nil); err != ErrNotGit {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -526,7 +693,7 @@ func TestSinceReportsWhatFilesHoldNotWhatGitSays(t *testing.T) {
 			var before *Snapshot
 			unchanged(func() {
 				var err error
-				if before, err = Take(top, nil); err != nil {
+				if before, err = Take(t.Context(), top, nil); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -617,7 +784,7 @@ func TestSinceComparesOnlyUnderTheDirectory(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
 	sub := filepath.Join(top, "sub")
-	before, err := Take(sub, nil)
+	before, err := Take(t.Context(), sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,11 +809,12 @@ func TestDifferFromFindsWhatTheCommitHolds(t *testing.T) {
 	run(t, top, "init", "-q", "--template=")
 	run(t, top, "-c", "core.precomposeunicode=false", "add", ".")
 	run(t, top, "commit", "-qm", "init")
-	s, err := Take(top, nil)
+	s, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	put(t, filepath.Join(top, nfd, "b"), "changed\n")
+	s.ctx = t.Context()
 	differ, err := s.differFrom(s.Head, []string{nfd + "/a", nfd + "/b"})
 	if err != nil || !slices.Equal(differ, []string{nfd + "/b"}) {
 		t.Fatalf("got %q %v, want only b", differ, err)
@@ -658,10 +826,14 @@ func TestDifferFromFindsWhatTheCommitHolds(t *testing.T) {
 func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	t.Parallel()
 	top := repo(t)
-	s, err := Take(top, nil)
+	s, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := s.held(s.Head); !errors.Is(err, errObserved) {
+		t.Fatalf("a snapshot taken ran Git: %v", err)
+	}
+	s.ctx = t.Context()
 	if got, ok, err := s.held(s.Head); got != s.Head || !ok || err != nil {
 		t.Fatalf("held: %q %v %v", got, ok, err)
 	}
@@ -671,7 +843,7 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	if _, ok, err := s.held(strings.Repeat("0", len(s.Head))); ok || err != nil {
 		t.Fatalf("gone: %v %v", ok, err)
 	}
-	broken := &Snapshot{Top: t.TempDir()}
+	broken := &Snapshot{Top: t.TempDir(), ctx: t.Context()}
 	if _, _, err := broken.held(s.Head); err == nil {
 		t.Fatal("a repository Git cannot read was taken to hold no commit")
 	}
@@ -688,7 +860,7 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "clone")
 	run(t, top, "clone", "-q", "--depth=1", "--filter=blob:none", "file://"+url, clone)
 	gitDir := gitState(t, clone)
-	if _, ok, err := (&Snapshot{Top: clone}).held(first); ok || err != nil {
+	if _, ok, err := (&Snapshot{Top: clone, ctx: t.Context()}).held(first); ok || err != nil {
 		t.Fatalf("a commit only the remote holds: %v %v", ok, err)
 	}
 	if after := gitState(t, clone); after != gitDir {
@@ -702,7 +874,7 @@ func TestHeldTellsAGoneCommitFromAFailure(t *testing.T) {
 // commit is gone. It sets the environment, so it runs alone.
 func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	top, other := repo(t), repo(t)
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,6 +897,7 @@ func TestSinceIgnoresTheGitEnvironmentItRunsIn(t *testing.T) {
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"sub/a", "sub/b"}) {
 		t.Fatalf("got %v", changed)
 	}
+	before.ctx = t.Context()
 	if _, ok, err := before.held(strings.Repeat("0", len(before.Head))); ok || err != nil {
 		t.Fatalf("gone: %v %v", ok, err)
 	}
@@ -737,7 +910,7 @@ func TestChangesInNestedRepositoriesAreSeen(t *testing.T) {
 	t.Parallel()
 	top, mod := module(t)
 	nest(t, filepath.Join(top, "inner"))
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -771,7 +944,7 @@ func TestSettingsOfGitOutputChangeNothing(t *testing.T) {
 		run(t, top, "config", kv[0], kv[1])
 	}
 	sub := filepath.Join(top, "sub")
-	before, err := Take(sub, nil)
+	before, err := Take(t.Context(), sub, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,7 +965,7 @@ func TestWhatGitCannotReadIsAnError(t *testing.T) {
 	top := repo(t)
 	run(t, top, "config", "core.repositoryformatversion", "1")
 	run(t, top, "config", "extensions.chroniclrTest", "x")
-	if _, err := Take(top, nil); err == nil || errors.Is(err, ErrNotGit) {
+	if _, err := Take(t.Context(), top, nil); err == nil || errors.Is(err, ErrNotGit) {
 		t.Errorf("a repository Git refuses: %v", err)
 	}
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -802,7 +975,7 @@ func TestWhatGitCannotReadIsAnError(t *testing.T) {
 	put(t, filepath.Join(top, "locked", "f"), "x")
 	os.Chmod(filepath.Join(top, "locked"), 0)
 	defer os.Chmod(filepath.Join(top, "locked"), 0o755)
-	if _, err := Take(top, nil); err == nil {
+	if _, err := Take(t.Context(), top, nil); err == nil {
 		t.Error("a directory Git could not open was observed")
 	}
 }
@@ -814,13 +987,13 @@ func TestWhatGitCannotReadIsAnError(t *testing.T) {
 func TestSubmodulesAreSeenWhenClean(t *testing.T) {
 	t.Parallel()
 	top, mod := module(t)
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	step := func(what string, want ...string) {
 		t.Helper()
-		changed, now, err := Since(top, before)
+		changed, now, err := Since(t.Context(), top, before)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
@@ -903,7 +1076,7 @@ func TestSinceReportsANestedRepositoryWhoseCommitIsGone(t *testing.T) {
 	run(t, mod, "init", "-q", "--template=")
 	run(t, mod, "add", ".")
 	run(t, mod, "commit", "-qm", "old")
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -926,7 +1099,7 @@ func TestSinceLooksWhereTheStatusFoundNoFile(t *testing.T) {
 	put(t, filepath.Join(top, "r"), "a file\n")
 	run(t, top, "add", "r")
 	run(t, top, "commit", "-qm", "r")
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -944,7 +1117,7 @@ func TestSinceTakesNothingGitIgnoresInADirectoryPutInPlaceOfAFile(t *testing.T) 
 	t.Parallel()
 	top := repo(t)
 	put(t, filepath.Join(top, ".git", "info", "exclude"), "other/\n")
-	before, err := Take(top, nil)
+	before, err := Take(t.Context(), top, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -953,4 +1126,14 @@ func TestSinceTakesNothingGitIgnoresInADirectoryPutInPlaceOfAFile(t *testing.T) 
 	if changed, _ := since(t, top, before); !slices.Equal(changed, []string{"other"}) {
 		t.Fatalf("got %v", changed)
 	}
+}
+
+// compared is what comparing now, taken and not yet over, with before
+// finds, as Since compares them.
+func compared(now, before *Snapshot) (map[string]bool, error) {
+	c, err := now.gather(before)
+	if err != nil {
+		return nil, err
+	}
+	return compare(c), nil
 }

@@ -1,0 +1,15 @@
+id: A-7Z8C9YG7TEG6
+target:
+  decision: D-WNTJT52TCHBF
+text: 'A prompt whose hook could not save the state does not record the trees afresh: its start is applied by a later hook (D-8N19ZNR9JRB1), and recording then would take a baseline after changes the agent made since the prompt, so the trees keep their last record and the changes made since stay with the work, the person''s own edits between turns included. The question asked once per turn and whether code changed in a turn are now kept by when they happened, so a turn whose prompt was applied late asks as any turn does.'
+provenance:
+  source: code:internal/session/state.go and internal/claudecode/hooks.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:d20281b
+recorded:
+  at: '2026-12-10T02:39:23Z'
+  by: agent:claude-code
+  session: 444836e4-2e60-4bad-8724-1b44f95d3b58
+  baseCommit: d20281b8298a054383497549843246bb9c8fdaae
