@@ -1,0 +1,124 @@
+id: D-54DQ5D8KA6E5
+question: Q-P63857VKJCV6
+statement: The hooks keep, per corpus, the JSON of each record they found valid, keyed by its kind and the SHA-256 of its file's content and stored with the identity of the build that checked it, and decode a record whose content that build checked before from there without parsing or checking it again; which files there are, whether each can be read and what the records mean together are found anew at every load, invalid records are not kept, and a build is identified only when its build information names its sources, a released module with its checksum or a commit with nothing changed and no dependency replaced by a directory.
+rationale: 'Parsing and checking one record depends only on its content and on the build that does it, so its result can be kept by those and needs no invalidation; what records mean together changes with records added beside them, and project() costs about 2% of the allocation of a load, so it is not worth keeping. Content, not path or stat data, decides a hit: a record taken from the cache must be what the file holds now, and stat data would bring the racy cases internal/worktree handles. Go stamps a build in a checkout with a version from its commit, adding +dirty and vcs.modified=true for changes not committed, so the version alone cannot tell two builds with different changes apart; a build the information does not name uses no cache. The file ends with a CRC-32C because a change inside a record''s JSON still decodes.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/cache.go
+  - internal/corpus/corpus.go
+  - internal/claudecode/hooks.go
+context: 'Issue #17 measured every hook parsing and checking the whole corpus. A design proposal and its review were pasted into the session without an author; they proposed a content-addressed cache of validated records, one file per corpus, and pointed out that a check of the version alone accepts a dirty local build.'
+criteria:
+- id: K1
+  text: A hook knows and decides the same with or without the cache, whatever state the cache is in
+  priority: must
+- id: K2
+  text: A hook does not parse or check again a record whose file did not change
+  priority: high
+- id: K3
+  text: No invalidation that follows relations between records
+  priority: high
+options:
+- id: O1
+  text: Keep each valid record's JSON by kind, content hash and build identity, one file per corpus, and project anew at every load
+  chosen: true
+- id: O2
+  text: Keep records by path and stat data
+  chosen: false
+  rejectedBecause: A file rewritten with the same size and time would be served stale, and telling that apart needs the racy-identity handling of internal/worktree; the opens it would save are measured separately.
+- id: O3
+  text: Keep the projected corpus
+  chosen: false
+  rejectedBecause: A record added changes the lifecycle and force of others whose files did not change, so it needs invalidation by relations, for 2% of the allocation.
+- id: O4
+  text: Identify the build by Main.Version when it is not (devel)
+  chosen: false
+  rejectedBecause: Go gives a local build a version from its commit, so two dirty builds with different changes would share an identity.
+- id: O5
+  text: 'Allocate less per record: parse YAML without a node tree and skip the JSON round trip'
+  chosen: false
+  rejectedBecause: Every record is still parsed and checked at every hook, and the YAML subset Chroniclr accepts is defined on the node tree.
+arguments:
+- option: O1
+  criterion: K2
+  stance: pro
+  text: A load with every record in the cache allocates about a fifth and takes about 40% of the time of a full load.
+  claims:
+  - C1
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Tests hold the cached load equal to Load and refuse a cache of another build, a damaged cache and a record edited since.
+  claims:
+  - C2
+- option: O4
+  criterion: K1
+  stance: con
+  text: A dirty local build has a version.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: On an Apple M3 Max, BenchmarkLoad and BenchmarkLoadCached take 48 and 20 ms, 104 and 22 MB, on a generated corpus of 1,000 decisions, and 307 and 140 ms, 956 and 141 MB, on one of 10,000.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/load_bench_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:864906c
+- id: C2
+  text: TestALoadFromTheCacheIsTheLoad, TestTheCacheServesOnlyTheContentAndBuildItWasCheckedFor and TestOnlyABuildOfNamedSourcesIsIdentified pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/cache_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:864906c
+- id: C3
+  text: go build with Go 1.27.4 in a checkout with a change not committed stamps the main module with version v0.0.0-20261210034256-988830fb21f7+dirty and vcs.modified=true, and a test binary with (devel) and no vcs settings.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: go version -m of builds made in the session
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:988830f
+- id: C4
+  text: With every record in the cache, most of a load's CPU time on 10,000 decisions goes to opening and reading the record files.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: CPU profile of BenchmarkLoadCached in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:864906c
+consequences:
+  expected:
+  - A hook after another in an unchanged corpus parses and checks no record.
+  - A build with changes not committed, a test binary and go run of a local checkout always load in full.
+  acceptedTradeoffs:
+  - Each working tree of a repository has its own cache, so its first hook loads in full.
+  - Caches of working trees removed stay in the user cache directory until removed by hand.
+  - Every record file is still opened at every hook (C4).
+  - A build made with -overlay or other inputs build information does not record is taken for the build it names.
+  reversal: 'Little is built on it: the cache files are expendable and CHRONICLR_RECORD_CACHE_DIR is documented in the README and spec/semantics.md.'
+reconsiderWhen:
+- text: Opening the record files dominates hook latency on corpora people use, so stat data are worth their racy cases.
+  claims:
+  - C4
+- text: Go changes what build information records of a local build, so that a build with changes not committed can no longer be told.
+  claims:
+  - C3
+- text: Projecting the corpus comes to cost a large part of a load.
+recorded:
+  at: '2026-12-10T23:56:29Z'
+  by: agent:claude-code
+  session: e9914aa4-fdf7-4b31-a16f-139a6618c37c
+  baseCommit: 864906c3c3e8ec8380a95e2882ea425d46932019
