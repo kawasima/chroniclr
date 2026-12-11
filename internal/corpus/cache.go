@@ -19,7 +19,7 @@ import (
 	"github.com/kawasima/chroniclr/internal/fsread"
 )
 
-// The record cache keeps, in Chroniclr's own cache directory (cacheDir),
+// The record cache keeps, in Chroniclr's own cache directory (caches),
 // one file for each corpus, every record a load found valid, as the JSON
 // it was decoded from, keyed by its kind and the SHA-256 of its file's
 // content, under the build that checked it. It keeps no conclusion: which
@@ -31,8 +31,9 @@ import (
 // a load fail or wait for another process: a cache that is missing,
 // cannot be read, is larger than recordCacheLimit, is found damaged by its
 // checksum or was written by another build costs a full load; one that
-// cannot be replaced at once, or would hold more than its limit, is not
-// written; and a load keeps no more for it than its limit (recordCache).
+// cannot be replaced at once is not written; and what a load keeps to
+// write is bounded by the limit, as the file it reads is, past which it
+// still takes what it read and writes nothing (recordCache).
 
 // recordCacheLimit is the most a record cache may hold, about twice the
 // cache of a corpus of 10,000 decisions; a larger corpus loads in full.
@@ -65,12 +66,8 @@ type cacheFile struct {
 // in cacheDir, named by root with its symbolic links resolved, so that two
 // spellings of a root that the links make one share it.
 func cacheFor(root string) (cacheFile, bool) {
-	id, ok := buildID()
+	id, dir, ok := caches()
 	if !ok {
-		return cacheFile{}, false
-	}
-	dir, err := cacheDir()
-	if err != nil {
 		return cacheFile{}, false
 	}
 	path, err := cachePath(dir, root)
@@ -78,6 +75,22 @@ func cacheFor(root string) (cacheFile, bool) {
 		return cacheFile{}, false
 	}
 	return cacheFile{path, id, recordCacheLimit}, true
+}
+
+// caches returns this build and the directory where record caches are
+// kept, chroniclr/records under the user's cache directory, when this
+// build uses them: one whose sources cannot be identified (buildID) reads,
+// writes and prunes none.
+func caches() (build [sha256.Size]byte, dir string, ok bool) {
+	build, ok = buildID()
+	if !ok {
+		return build, "", false
+	}
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return build, "", false
+	}
+	return build, filepath.Join(d, "chroniclr", "records"), true
 }
 
 // cachePath is where in dir the record cache of the corpus at root is.
@@ -90,23 +103,13 @@ func cachePath(dir, root string) (string, error) {
 	return filepath.Join(dir, hex.EncodeToString(sum[:16])+cacheSuffix), nil
 }
 
-// cacheDir is where record caches are kept: chroniclr/records under the
-// user's cache directory.
-func cacheDir() (string, error) {
-	d, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(d, "chroniclr", "records"), nil
-}
-
 const cacheSuffix = ".cache"
 
 // PruneCaches removes the record caches, and the temporary files a writer
 // that died left, not written for age. A cache that is read but has no
 // reason to be written is removed too, costing one full load.
 func PruneCaches(age time.Duration) {
-	if dir, err := cacheDir(); err == nil {
+	if _, dir, ok := caches(); ok {
 		pruneCaches(dir, age)
 	}
 }
@@ -197,11 +200,11 @@ type recordKey struct {
 // a load found valid (found), in the order found, which is the order they
 // are written. A nil cache holds nothing and takes nothing.
 //
-// What a load keeps for the cache is charged, as its size in the file,
-// against room, when a record is read (keep); once a record does not fit,
-// the cache keeps nothing more, drops what it kept and is not written, and
-// the load goes on as one without a cache would. A record whose content
-// two files hold is charged twice.
+// What a load keeps to write is charged, as its size in the file, against
+// room, once a record is found valid under its file's name (keep); once a
+// record does not fit, the cache keeps nothing more to write, drops what
+// it kept and is not written, and the load goes on taking records from
+// read. A record whose content two files hold is charged twice.
 type recordCache struct {
 	read  map[recordKey][]byte
 	found map[recordKey][]byte

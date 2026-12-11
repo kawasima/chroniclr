@@ -338,3 +338,33 @@ func TestPruningRemovesOnlyOldCaches(t *testing.T) {
 		t.Errorf("left %v, want %v", left, want)
 	}
 }
+
+// A record that is not valid under its file's name is not kept to write,
+// so it takes no room from the records that are.
+func TestOnlyValidRecordsTakeRoomInTheCache(t *testing.T) {
+	t.Parallel()
+	root, f := cachedRoot(t)
+	loadCached(root, f)
+	data, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(f.path)
+	exact := f
+	exact.limit = int64(len(data))
+	copied, _ := os.ReadFile(recordPath(root, "D-0000000000A1"))
+	put(t, root, "D-0000000000E5", string(copied))
+	loadCached(root, exact)
+	if after, _ := os.ReadFile(f.path); !bytes.Equal(after, data) {
+		t.Error("a record under another's name took room from the valid ones")
+	}
+}
+
+// A test binary is a build that cannot be identified, so it reads, writes
+// and prunes no cache in the user's cache directory.
+func TestABuildNotIdentifiedHasNoCaches(t *testing.T) {
+	t.Parallel()
+	if _, dir, ok := caches(); ok {
+		t.Errorf("this build uses the caches in %s", dir)
+	}
+}

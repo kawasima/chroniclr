@@ -197,6 +197,9 @@ func loadKind[T any, PT interface {
 				if err == nil {
 					err = checkFileID(p, idOf(r.rec))
 				}
+				if err != nil || !cache.keep(r.raw) {
+					r.raw = nil
+				}
 				results[i] = result{p, r, err}
 			}
 		}()
@@ -310,10 +313,7 @@ func readRecord[T any, PT interface {
 	if raw := cache.lookup(k, sum); raw != nil {
 		r.rec = PT(new(T))
 		if json.Unmarshal(raw, r.rec) == nil {
-			r.fromCache = true
-			if cache.keep(raw) {
-				r.raw = raw
-			}
+			r.raw, r.fromCache = raw, true
 			return r, nil
 		}
 	}
@@ -323,7 +323,7 @@ func readRecord[T any, PT interface {
 		return r, err
 	}
 	raw, err := decodeRecord(k, g, r.rec)
-	if err == nil && cache.keep(raw) {
+	if cache != nil {
 		r.raw = raw
 	}
 	return r, err
