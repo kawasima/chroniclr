@@ -25,7 +25,7 @@ func BenchmarkLoadCached(b *testing.B) {
 	if root == "" {
 		b.Skip()
 	}
-	cache := filepath.Join(b.TempDir(), "c.cache")
+	cache := filepath.Join(b.TempDir(), "records.cache")
 	loadCached(root, cache, thisBuild)
 	for b.Loop() {
 		loadCached(root, cache, thisBuild)

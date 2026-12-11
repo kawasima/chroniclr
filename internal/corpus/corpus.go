@@ -120,22 +120,24 @@ func IsRoot(dir string) bool {
 // Load reads every record under root/.chroniclr. What cannot be read, a
 // file or a directory of records, becomes a problem and does not stop the
 // rest from loading, so loading never fails. The result does not depend
-// on the order the filesystem lists files in.
+// on the order the filesystem lists files in. It trusts nothing kept from
+// an earlier load, so a check others rely on, such as validate or a
+// write, reads with it; LoadCached is for readers whose answer guides.
 func Load(root string) *Corpus {
-	return load(root, nil, nil)
+	return load(root, nil)
 }
 
-// load is Load, taking each record that was, under this build, checked
-// with the content its file has now from from, which may be nil, and
-// adding to to, unless it is nil, every record it found valid.
-func load(root string, from, to *recordCache) *Corpus {
+// load is Load, taking from cache, unless it is nil, each record this
+// build checked with the content its file has now, and adding to it every
+// record found valid.
+func load(root string, cache *recordCache) *Corpus {
 	c := empty(root)
-	loadKind(c, decision.KindQuestion, c.Questions, from, to)
-	loadKind(c, decision.KindDecision, c.Decisions, from, to)
-	loadKind(c, decision.KindWithdrawal, c.Withdrawals, from, to)
-	loadKind(c, decision.KindAnnotation, c.Annotations, from, to)
-	loadKind(c, decision.KindReframing, c.Reframings, from, to)
-	loadKind(c, decision.KindExamination, c.Examinations, from, to)
+	loadKind(c, decision.KindQuestion, c.Questions, cache)
+	loadKind(c, decision.KindDecision, c.Decisions, cache)
+	loadKind(c, decision.KindWithdrawal, c.Withdrawals, cache)
+	loadKind(c, decision.KindAnnotation, c.Annotations, cache)
+	loadKind(c, decision.KindReframing, c.Reframings, cache)
+	loadKind(c, decision.KindExamination, c.Examinations, cache)
 	c.project()
 	return c
 }
@@ -154,11 +156,11 @@ func empty(root string) *Corpus {
 }
 
 // loadKind reads every file of kind k into into, keyed by ID, as load
-// does with from and to.
+// does with cache.
 func loadKind[T any, PT interface {
 	*T
 	Record
-}](c *Corpus, k decision.Kind, into map[string]PT, from, to *recordCache) {
+}](c *Corpus, k decision.Kind, into map[string]PT, cache *recordCache) {
 	dir := filepath.Join(c.Root, DirName, KindDir(k))
 	paths, err := recordFiles(dir)
 	if err != nil {
@@ -194,7 +196,7 @@ func loadKind[T any, PT interface {
 			defer wg.Done()
 			for i := range next {
 				p := paths[i]
-				v, sum, raw, err := readRecord[T, PT](p, k, from)
+				v, sum, raw, err := readRecord[T, PT](p, k, cache)
 				if err == nil {
 					err = checkFileID(p, idOf(v))
 				}
@@ -220,7 +222,7 @@ func loadKind[T any, PT interface {
 			continue
 		}
 		into[idOf(r.rec)] = r.rec
-		to.add(k, r.sum, r.raw)
+		cache.add(k, r.sum, r.raw)
 	}
 }
 

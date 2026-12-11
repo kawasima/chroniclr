@@ -59,10 +59,12 @@ func runValidate(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	c, err := loadCorpus(env)
+	// Others rely on what validate finds, so it reads the files alone.
+	root, err := corpusRoot(env)
 	if err != nil {
 		return err
 	}
+	c := corpus.Load(root)
 	errs := 0
 	var b strings.Builder
 	for _, d := range c.Diagnostics {

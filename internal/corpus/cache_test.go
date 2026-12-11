@@ -21,7 +21,7 @@ func cachedRoot(t *testing.T) (root, cache string) {
 	if err := os.WriteFile(broken, []byte("id: [\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return root, filepath.Join(t.TempDir(), "records", "c.cache")
+	return root, filepath.Join(root, DirName, ".local", "records.cache")
 }
 
 var thisBuild = sha256.Sum256([]byte("this build"))
@@ -35,9 +35,8 @@ func TestALoadFromTheCacheIsTheLoad(t *testing.T) {
 			t.Errorf("%s: the corpus differs from Load's", when)
 		}
 	}
-	c := readRecordCache(cache, thisBuild)
-	if c == nil || len(c.keys) != 2 {
-		t.Fatalf("the cache holds %v, want the two valid records", c)
+	if c := readRecordCache(cache, thisBuild); len(c.read) != 2 {
+		t.Fatalf("the cache holds %d records, want the two valid ones", len(c.read))
 	}
 }
 
@@ -45,15 +44,12 @@ func TestALoadFromTheCacheIsTheLoad(t *testing.T) {
 // path with s, keeping the cache whole, and returns what the file holds.
 func edit(t *testing.T, path, s string) []byte {
 	t.Helper()
-	c := readRecordCache(path, thisBuild)
-	if c == nil {
-		t.Fatal("no cache of this build")
+	c := newRecordCache()
+	for k, raw := range readRecordCache(path, thisBuild).read {
+		c.add(k.kind, k.sum, bytes.Replace(raw, []byte("statement of D-7K3F9Q2M8X4C"), []byte(s), 1))
 	}
-	for _, k := range c.keys {
-		raw := c.raw[k]
-		if bytes.Contains(raw, []byte(`"D-7K3F9Q2M8X4C"`)) {
-			c.raw[k] = bytes.Replace(raw, []byte("statement of D-7K3F9Q2M8X4C"), []byte(s), 1)
-		}
+	if len(c.keys) == 0 {
+		t.Fatal("no cache of this build")
 	}
 	if err := writeRecordCache(path, thisBuild, c); err != nil {
 		t.Fatal(err)
