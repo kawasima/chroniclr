@@ -120,9 +120,9 @@ func IsRoot(dir string) bool {
 // Load reads every record under root/.chroniclr. What cannot be read, a
 // file or a directory of records, becomes a problem and does not stop the
 // rest from loading, so loading never fails. The result does not depend
-// on the order the filesystem lists files in. It trusts nothing kept from
-// an earlier load, so a check others rely on, such as validate or a
-// write, reads with it; LoadCached is for readers whose answer guides.
+// on the order the filesystem lists files in. It reads the files alone, as
+// validate and every write do, since others rely on what they find
+// (LoadCached).
 func Load(root string) *Corpus {
 	return load(root, nil)
 }

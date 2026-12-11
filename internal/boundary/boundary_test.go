@@ -214,8 +214,8 @@ func TestOnlyTheListedFunctionsNameTheCachedLoader(t *testing.T) {
 		}
 		found := uses(f, cached)
 		if strings.HasPrefix(rel, "internal/corpus/") {
-			// Inside the package LoadCached is called by its bare name.
-			found = append(found, calls(f, "LoadCached")...)
+			// Inside the package LoadCached is named bare.
+			found = append(found, named(f, "LoadCached")...)
 		}
 		for _, u := range found {
 			where := rel + ":" + u.fn
@@ -237,9 +237,9 @@ func TestOnlyTheListedFunctionsNameTheCachedLoader(t *testing.T) {
 	}
 }
 
-// calls returns every call in f of the function name of f's own package,
-// with the function it is in.
-func calls(f *ast.File, name string) []use {
+// named returns every use in f of the name of f's own package, called or
+// not, as uses does for another package's, with the function it is in.
+func named(f *ast.File, name string) []use {
 	var out []use
 	for _, decl := range f.Decls {
 		fn := ""
@@ -249,14 +249,27 @@ func calls(f *ast.File, name string) []use {
 				fn = receiver(d.Recv.List[0].Type) + "." + fn
 			}
 		}
-		ast.Inspect(decl, func(n ast.Node) bool {
-			if c, ok := n.(*ast.CallExpr); ok {
-				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == name {
-					out = append(out, use{c.Pos(), name, fn})
+		var visit func(ast.Node) bool
+		visit = func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.FuncDecl:
+				// Its name declares the function; only its body uses names.
+				if x.Body != nil {
+					ast.Inspect(x.Body, visit)
+				}
+				return false
+			case *ast.SelectorExpr:
+				// What is selected from something is not the package's name.
+				ast.Inspect(x.X, visit)
+				return false
+			case *ast.Ident:
+				if x.Name == name {
+					out = append(out, use{x.Pos(), name, fn})
 				}
 			}
 			return true
-		})
+		}
+		ast.Inspect(decl, visit)
 	}
 	return out
 }
