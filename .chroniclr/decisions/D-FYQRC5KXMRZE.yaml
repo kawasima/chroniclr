@@ -1,4 +1,4 @@
-id: D-T4MA0FB2983Z
+id: D-FYQRC5KXMRZE
 question: Q-P63857VKJCV6
 statement: 'Each command names how it loads the corpus: the hooks, resolve, explain, challenge, render and the sources commands, whose findings nobody else relies on, through corpus.LoadCached, and validate and every write, examine included, through corpus.Load, which reads the files alone. LoadCached keeps, per corpus in chroniclr/records under the user cache directory, named by the root with its links resolved, the JSON of each record found valid, keyed by its kind and the SHA-256 of its file''s content and stored with the identity of the build that checked it, and decodes a record whose content that build checked before from there without parsing or checking it again; nothing in the working tree is read as a cache. Which files there are, whether each can be read and what the records mean together are found anew at every load, invalid records are not kept, and a build is identified only when its build information names its sources. Nothing the cache does makes a load fail, and Chroniclr waits for no other process to replace it; a load keeps for it no more than 64 MiB, charged as each record is read, the cache file is read no further, and a cache not written for 30 days is removed at the start of a session.'
 rationale: 'Parsing and checking one record depends only on its content and on the build that does it, so its result can be kept by those and needs no invalidation; what records mean together changes with records added beside them, and project() costs about 2% of the allocation of a load, so it is not kept. Content, not path or stat data, decides a hit. The cache is a file no check reads, and build information does not record every input of a build (-overlay, a file Git ignores), so a check others rely on, validate in CI and the check before a write, reads the files alone; a reader whose answer guides gains the speed and risks only guidance. Kept in .chroniclr/.local/, which init already has Git ignore, the cache goes with its working tree: nothing to prune, no directory to configure, and one cache however the root is spelled. Go stamps a build in a checkout with a version from its commit, adding +dirty and vcs.modified=true for changes not committed, so the version alone cannot tell two builds apart. The file ends with a CRC-32C because a change inside a record''s JSON still decodes. A review found that the cache could still fail or delay a load where a full load would not, an unbounded read, a write that waited for a reader on Windows, a damaged entry never written again, JSON kept by a load without a cache, because each failure had been handled as it was thought of; every use of the cache is therefore bounded and gives up, so the property holds of the operations, not of a list of failures. A second review found that the cache, kept in the working tree, could be supplied by whoever supplies the repository, its build ID and checksum being no secret, so the hooks could follow records validate never saw; that the limit was on the file, not on what a load kept for it; that fsread could read past its limit into capacity the buffer grew to; and that the loader was chosen inside helpers examine shared. Each came from a property held of a proxy: trust held of what the cache says of itself rather than of who could write it, a limit held of files rather than of what the work holds and reads, and a policy held inside shared helpers rather than where a command is. So the cache is kept where only the user writes, as the session state, which already decides whether an edit is refused, and the source cache are; what remains between LoadCached and Load is that others rely on what validate and writes find, and build information does not record every input of a build.'
@@ -104,7 +104,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:efebd64
+    revision: git:4613c4a
 - id: C3
   text: Go's build information records no -overlay setting, and vcs.modified follows git status, which leaves out files Git ignores.
   kind: fact
@@ -171,7 +171,7 @@ reconsiderWhen:
 supersedes:
 - D-TS8SKWXB8H5N
 recorded:
-  at: '2026-12-11T01:00:24Z'
+  at: '2026-12-11T01:00:38Z'
   by: agent:claude-code
   session: e9914aa4-fdf7-4b31-a16f-139a6618c37c
-  baseCommit: efebd64aea7399531f13a26dfc503024fb1ebb69
+  baseCommit: 4613c4a54e8d44edafff4c845066ee99028724f0
