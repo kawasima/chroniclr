@@ -158,7 +158,14 @@ const TempPrefix = ".tmp-"
 // the old content or the new one, never a part of either: data is written
 // to a temporary file beside it, which is then renamed over it. On Windows
 // the rename waits a moment for a reader that holds the file open.
-func WriteAtomic(path string, data []byte) error {
+func WriteAtomic(path string, data []byte) error { return write(path, data, rename) }
+
+// TryWriteAtomic is WriteAtomic for a file that may as well not be
+// written: where a reader holds it open on Windows, it fails at once
+// rather than waiting.
+func TryWriteAtomic(path string, data []byte) error { return write(path, data, os.Rename) }
+
+func write(path string, data []byte, rename func(from, to string) error) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), TempPrefix+"*")
 	if err != nil {
 		return err

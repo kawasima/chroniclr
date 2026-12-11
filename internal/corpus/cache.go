@@ -21,33 +21,47 @@ import (
 // by its kind and the SHA-256 of its file's content, under the build that
 // checked it. It keeps no conclusion: which files there are, whether each
 // can be read and what the records mean together are found anew at every
-// load. It is expendable: a cache that is missing, cannot be read, is
-// damaged or was written by another build costs a full load, and one that
-// cannot be written costs nothing. Only readers whose answer guides use it;
-// a check others rely on reads the files alone (Load).
+// load. It is expendable, and every use of it is bounded and gives up
+// rather than wait or fail: a cache that is missing, cannot be read, is
+// larger than recordCacheLimit, is found damaged or was written by another
+// build costs a full load, one that cannot be written at once costs
+// nothing, and a load that does not use it keeps nothing for it. It is
+// only as trustworthy as the file, which no check reads: a cache rewritten
+// with a valid checksum is believed. So only readers whose answer guides
+// use it; a check others rely on reads the files alone (Load).
+
+// recordCacheLimit is the most a record cache may hold, about twice the
+// cache of a corpus of 10,000 decisions; a larger corpus loads in full.
+const recordCacheLimit = 64 << 20
 
 // LoadCached is Load, taking each record whose file holds content this
 // build has checked before from the record cache, without parsing or
 // checking it again. A build whose sources cannot be identified (buildID)
 // never uses the cache. It is for readers whose answer guides, such as the
-// hooks, explain and resolve: what it takes from the cache is only as
-// trustworthy as the cache, a file in the working tree that no check
-// reads.
+// hooks, explain and resolve.
 func LoadCached(root string) *Corpus {
 	id, ok := buildID()
 	if !ok {
 		return Load(root)
 	}
-	return loadCached(root, filepath.Join(root, DirName, ".local", "records.cache"), id)
+	return loadCached(root, cacheFile{filepath.Join(root, DirName, ".local", "records.cache"), id, recordCacheLimit})
 }
 
-// loadCached is LoadCached with the cache at path, written by the build id.
-func loadCached(root, path string, id [sha256.Size]byte) *Corpus {
-	cache := readRecordCache(path, id)
+// A cacheFile is where a record cache is kept, the build whose records it
+// keeps and the most it may hold.
+type cacheFile struct {
+	path  string
+	build [sha256.Size]byte
+	limit int64
+}
+
+// loadCached is LoadCached with the cache f.
+func loadCached(root string, f cacheFile) *Corpus {
+	cache := f.read()
 	c := load(root, cache)
 	if cache.changed() {
 		// The corpus loaded is what it is whether the cache is written.
-		_ = writeRecordCache(path, id, cache)
+		_ = f.write(cache)
 	}
 	return c
 }
@@ -114,6 +128,9 @@ type recordCache struct {
 	read  map[recordKey][]byte
 	found map[recordKey][]byte
 	keys  []recordKey
+	// fresh is whether a record found was decoded from its file rather
+	// than taken from read, as one read cannot be when it is damaged.
+	fresh bool
 }
 
 func newRecordCache() *recordCache {
@@ -130,11 +147,12 @@ func (c *recordCache) lookup(k decision.Kind, sum [sha256.Size]byte) []byte {
 }
 
 // add records that the record of kind k with content sum was found valid,
-// decoded from raw.
-func (c *recordCache) add(k decision.Kind, sum [sha256.Size]byte, raw []byte) {
+// decoded from raw, taken from read or not.
+func (c *recordCache) add(k decision.Kind, sum [sha256.Size]byte, raw []byte, fromCache bool) {
 	if c == nil {
 		return
 	}
+	c.fresh = c.fresh || !fromCache
 	key := recordKey{k, sum}
 	if _, ok := c.found[key]; ok {
 		return
@@ -143,18 +161,11 @@ func (c *recordCache) add(k decision.Kind, sum [sha256.Size]byte, raw []byte) {
 	c.keys = append(c.keys, key)
 }
 
-// changed reports whether the records found differ from those read: the
-// JSON of a key, checked by one build, is the same in both.
+// changed reports whether what was found is not what was read: a record
+// was decoded from its file, or one read was not found. Every record found
+// otherwise was taken from read, so the two are the same.
 func (c *recordCache) changed() bool {
-	if len(c.found) != len(c.read) {
-		return true
-	}
-	for k := range c.found {
-		if _, ok := c.read[k]; !ok {
-			return true
-		}
-	}
-	return false
+	return c.fresh || len(c.found) != len(c.read)
 }
 
 // The file of a record cache is the magic, the format, the build that
@@ -169,10 +180,17 @@ const (
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
-func (c *recordCache) encode(id [sha256.Size]byte) []byte {
-	size := len(recordCacheMagic) + 4 + sha256.Size + 4
+// encode returns the file of the records found by the build id, or nil
+// when it would hold more than limit bytes, which is known before any of
+// it is made.
+func (c *recordCache) encode(id [sha256.Size]byte, limit int64) []byte {
+	size := int64(len(recordCacheMagic) + 4 + sha256.Size + 4)
 	for _, k := range c.keys {
-		size += 1 + sha256.Size + binary.MaxVarintLen64 + len(c.found[k])
+		raw := c.found[k]
+		size += int64(1 + sha256.Size + len(binary.AppendUvarint(nil, uint64(len(raw)))) + len(raw))
+	}
+	if size > limit {
+		return nil
 	}
 	b := make([]byte, 0, size)
 	b = append(b, recordCacheMagic...)
@@ -223,19 +241,25 @@ func decodeRecordCache(data []byte, id [sha256.Size]byte) *recordCache {
 	return c
 }
 
-// readRecordCache returns a cache that has read the one at path, written
-// by the build id, or nothing when there is none that can be used.
-func readRecordCache(path string, id [sha256.Size]byte) *recordCache {
-	data, err := fsread.File(path)
+// read returns a cache that has read the file f, or nothing when there is
+// none that can be used.
+func (f cacheFile) read() *recordCache {
+	data, err := fsread.FileAtMost(f.path, f.limit)
 	if err != nil {
 		return newRecordCache()
 	}
-	return decodeRecordCache(data, id)
+	return decodeRecordCache(data, f.build)
 }
 
-func writeRecordCache(path string, id [sha256.Size]byte, c *recordCache) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+// write replaces the file f with the records c found, unless they would
+// hold more than its limit, without waiting for a reader of it.
+func (f cacheFile) write(c *recordCache) error {
+	data := c.encode(f.build, f.limit)
+	if data == nil {
+		return fsread.ErrTooLarge
+	}
+	if err := os.MkdirAll(filepath.Dir(f.path), 0o755); err != nil {
 		return err
 	}
-	return filelock.WriteAtomic(path, c.encode(id))
+	return filelock.TryWriteAtomic(f.path, data)
 }

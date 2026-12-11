@@ -79,3 +79,21 @@ func TestAFileReplacedByALinkToItIsNotTheFileExamined(t *testing.T) {
 		t.Fatalf("a link to the file examined: %v", err)
 	}
 }
+
+// FileAtMost reads a file of up to its limit whole, and refuses a larger
+// one; File reads a file of any size whole.
+func TestFileAtMostReadsNoMoreThanItsLimit(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(file, []byte("0123456789"), 0o644)
+	for _, c := range []struct {
+		limit int64
+		want  string
+		err   error
+	}{{-1, "0123456789", nil}, {10, "0123456789", nil}, {9, "", ErrTooLarge}, {0, "", ErrTooLarge}} {
+		got, err := read(file, c.limit)
+		if string(got) != c.want || !errors.Is(err, c.err) {
+			t.Errorf("limit %d: read %q, %v; want %q, %v", c.limit, got, err, c.want, c.err)
+		}
+	}
+}

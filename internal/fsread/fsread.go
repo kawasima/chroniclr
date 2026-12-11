@@ -60,7 +60,20 @@ func Open(path string, examined fs.FileInfo) (*os.File, error) {
 
 // File reads the regular file at path, as os.ReadFile does, following
 // links.
-func File(path string) ([]byte, error) {
+func File(path string) ([]byte, error) { return read(path, -1) }
+
+// ErrTooLarge is the error for a file larger than the most the caller
+// reads.
+var ErrTooLarge = errors.New("larger than the most read")
+
+// FileAtMost is File for a file of at most limit bytes: a larger one, or
+// one that grows past it while read, fails with ErrTooLarge before more
+// than limit bytes are held.
+func FileAtMost(path string, limit int64) ([]byte, error) { return read(path, limit) }
+
+// read reads the regular file at path, at most limit bytes of it unless
+// limit is negative.
+func read(path string, limit int64) ([]byte, error) {
 	f, err := open(path, false)
 	if err != nil {
 		return nil, err
@@ -73,14 +86,22 @@ func File(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: ErrKind}
 	}
+	size := max(fi.Size(), 0)
+	if limit >= 0 && size > limit {
+		return nil, &fs.PathError{Op: "read", Path: path, Err: ErrTooLarge}
+	}
 	// Read into a buffer of the size the file had when it was opened, and
 	// one byte more to see its end in the same read, as os.ReadFile does:
 	// growing a buffer from nothing allocates and copies the file several
-	// times. A file that grew meanwhile is still read to its end.
-	data := make([]byte, 0, max(fi.Size(), 0)+1)
+	// times. A file that grew meanwhile is still read to its end, or to
+	// limit.
+	data := make([]byte, 0, size+1)
 	for {
 		n, err := f.Read(data[len(data):cap(data)])
 		data = data[:len(data)+n]
+		if limit >= 0 && int64(len(data)) > limit {
+			return nil, &fs.PathError{Op: "read", Path: path, Err: ErrTooLarge}
+		}
 		if err == io.EOF {
 			return data, nil
 		}
@@ -88,7 +109,11 @@ func File(path string) ([]byte, error) {
 			return nil, err
 		}
 		if len(data) == cap(data) {
-			data = append(data, 0)[:len(data)]
+			more := cap(data)
+			if limit >= 0 {
+				more = min(more, int(limit)+1-len(data))
+			}
+			data = slices.Grow(data, max(more, 1))
 		}
 	}
 }

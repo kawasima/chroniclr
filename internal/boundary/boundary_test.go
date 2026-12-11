@@ -90,7 +90,7 @@ var allowed = map[string]string{
 	"internal/source/exec.go:Exec":                  "runs an adapter, bounded by its timeout",
 	"internal/source/external.go:FindExternal":      "looks for an adapter's program on PATH, which runs nothing",
 	"internal/filelock/filelock.go:acquire":         "opens and creates lock files in Chroniclr's own directories",
-	"internal/filelock/filelock.go:WriteAtomic":     "creates a temporary file beside the file it replaces",
+	"internal/filelock/filelock.go:write":           "creates a temporary file beside the file it replaces",
 	"internal/session/state.go:Prune":               "lists the sessions' states, in Chroniclr's own directory",
 	"internal/session/state.go:read":                "reads the session's state, in Chroniclr's own directory",
 	"internal/session/state.go:events":              "reads the events of the session's contexts, in Chroniclr's own directory",
@@ -142,7 +142,7 @@ func TestOnlyTheBoundedPlacesOpenFilesOrStartProcesses(t *testing.T) {
 		for _, p := range unlisted(f) {
 			t.Errorf("%s imports %s, which packages does not list: list the names in it that open files or start processes", rel, p)
 		}
-		for _, u := range uses(f) {
+		for _, u := range uses(f, packages) {
 			where := rel
 			if u.fn != "" {
 				where += ":" + u.fn
@@ -163,6 +163,95 @@ func TestOnlyTheBoundedPlacesOpenFilesOrStartProcesses(t *testing.T) {
 			t.Errorf("%s is allowed to open files or start processes and does not: take it off the list", where)
 		}
 	}
+}
+
+// cachedReaders are the functions that may load the corpus from the record
+// cache, by file and name as allowed is, and why each may: its answer
+// guides. validate and every write read the files alone (corpus.Load),
+// since others rely on what they find and the cache is a file no check
+// reads.
+var cachedReaders = map[string]string{
+	"internal/claudecode/hooks.go:handler.corpus": "loads for the hooks, which tell an agent what to read",
+	"internal/cli/cli.go:loadCorpus":              "loads for resolve, explain, challenge and render, never for validate",
+	"internal/cli/sources.go:work":                "loads for the sources commands; examine writes through corpus.Publish",
+}
+
+// Only the readers listed load the corpus from the record cache.
+func TestOnlyReadersWhoseAnswerGuidesUseTheRecordCache(t *testing.T) {
+	root := filepath.Join("..", "..")
+	cached := map[string][]string{module + "/internal/corpus": {"LoadCached"}}
+	used := map[string]bool{}
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		r, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(r)
+		if d.IsDir() {
+			top, _, _ := strings.Cut(rel, "/")
+			if rel != "." && (top != "internal" && top != "cmd" && top != "scripts" || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, p, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		found := uses(f, cached)
+		if strings.HasPrefix(rel, "internal/corpus/") {
+			// Inside the package LoadCached is called by its bare name.
+			found = append(found, calls(f, "LoadCached")...)
+		}
+		for _, u := range found {
+			where := rel + ":" + u.fn
+			if _, ok := cachedReaders[where]; ok {
+				used[where] = true
+				continue
+			}
+			t.Errorf("%s: %s in %s, which cachedReaders does not list", fset.Position(u.pos), u.name, where)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, where := range slices.Sorted(maps.Keys(cachedReaders)) {
+		if !used[where] {
+			t.Errorf("%s is listed as loading from the record cache and does not: take it off the list", where)
+		}
+	}
+}
+
+// calls returns every call in f of the function name of f's own package,
+// with the function it is in.
+func calls(f *ast.File, name string) []use {
+	var out []use
+	for _, decl := range f.Decls {
+		fn := ""
+		if d, ok := decl.(*ast.FuncDecl); ok {
+			fn = d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				fn = receiver(d.Recv.List[0].Type) + "." + fn
+			}
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CallExpr); ok {
+				if id, ok := c.Fun.(*ast.Ident); ok && id.Name == name {
+					out = append(out, use{c.Pos(), name, fn})
+				}
+			}
+			return true
+		})
+	}
+	return out
 }
 
 // unlisted returns the packages f imports that packages does not list, but
@@ -188,7 +277,7 @@ type use struct {
 // uses returns every use in f of a name of packages that opens, called or
 // not, through the name its package is imported under, a dot import
 // included, with the function it is in.
-func uses(f *ast.File) []use {
+func uses(f *ast.File, packages map[string][]string) []use {
 	names, dotted := map[string]string{}, []string{}
 	for _, imp := range f.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
@@ -302,7 +391,7 @@ func (*T[K]) m() { filepath.WalkDir(".", nil) }`
 		t.Fatal(err)
 	}
 	var got []string
-	for _, u := range uses(f) {
+	for _, u := range uses(f, packages) {
 		got = append(got, u.name+" in "+u.fn)
 	}
 	want := []string{"os.OpenFile in ", "golang.org/x/sys/unix.Openat in f", "os.Open in f", "os/exec.Command in f", "os/exec.CommandContext in f", "path/filepath.WalkDir in T.m", "os/exec imported with a dot in "}
