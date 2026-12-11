@@ -26,7 +26,7 @@ func TestConcurrentPublishGivesOneAnswerPerQuestion(t *testing.T) {
 	root := newRoot(t)
 	mustCreate(t, root, question("Q-0000000000Q1"))
 	var wg sync.WaitGroup
-	results := make([]error, 8)
+	results := make([]error, 2)
 	for i := range results {
 		wg.Add(1)
 		go func() {

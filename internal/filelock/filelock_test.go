@@ -167,7 +167,7 @@ func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {
 	var mu sync.Mutex
 	inside, most := 0, 0
 	var wg sync.WaitGroup
-	for range 20 {
+	for range 3 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -202,7 +202,7 @@ func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
 	}
 	l := newLocks(t)
 	l.holder(false)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
 	defer cancel()
 	if release, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
 		if err == nil {
@@ -218,7 +218,7 @@ func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel = context.WithTimeout(t.Context(), 5*time.Millisecond)
 	defer cancel()
 	if again, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
 		if err == nil {

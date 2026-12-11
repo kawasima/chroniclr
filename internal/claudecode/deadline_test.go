@@ -29,7 +29,7 @@ func TestAHookThatCannotHaveTheLockSaysSoAndWritesNothing(t *testing.T) {
 		since time.Duration
 	}{
 		// Its time for the lock is nearly over, and another holds it.
-		{"held", true, "UserPromptSubmit", lockBy - 50*time.Millisecond},
+		{"held", true, "UserPromptSubmit", lockBy - 5*time.Millisecond},
 		// Its time for the lock is over, as pruning may spend it: a lock
 		// nobody holds is not taken either.
 		{"late", false, "SessionStart", lockBy + time.Second},
