@@ -162,7 +162,8 @@ func (h *handler) fail(err error) {
 }
 
 // corpus returns the corpus at root, loaded once per hook, from the
-// record cache where it can be (corpus.LoadCached).
+// record cache where it can be (corpus.LoadCached): what a hook finds is
+// the session's, which nobody else relies on.
 func (h *handler) corpus(root string) *corpus.Corpus {
 	c := h.corpora[root]
 	if c == nil {
@@ -433,6 +434,7 @@ func (h *handler) sessionStart() *output {
 	root, found := h.findRoot(h.input.Cwd)
 	// Pruning other sessions comes after this one's state, which it must
 	// not keep waiting.
+	defer corpus.PruneCaches(sessionsKept)
 	defer session.Prune(sessionsKept)
 	return h.witnessed(found, session.Event{Reset: reset}, func(s *session.State) *output {
 		if !found {

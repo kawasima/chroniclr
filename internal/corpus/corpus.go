@@ -310,7 +310,10 @@ func readRecord[T any, PT interface {
 	if raw := cache.lookup(k, sum); raw != nil {
 		r.rec = PT(new(T))
 		if json.Unmarshal(raw, r.rec) == nil {
-			r.raw, r.fromCache = raw, true
+			r.fromCache = true
+			if cache.keep(raw) {
+				r.raw = raw
+			}
 			return r, nil
 		}
 	}
@@ -320,7 +323,7 @@ func readRecord[T any, PT interface {
 		return r, err
 	}
 	raw, err := decodeRecord(k, g, r.rec)
-	if cache != nil {
+	if err == nil && cache.keep(raw) {
 		r.raw = raw
 	}
 	return r, err

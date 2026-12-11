@@ -165,18 +165,25 @@ func TestOnlyTheBoundedPlacesOpenFilesOrStartProcesses(t *testing.T) {
 	}
 }
 
-// cachedReaders are the functions that may load the corpus from the record
-// cache, by file and name as allowed is, and why each may: its answer
-// guides. validate and every write read the files alone (corpus.Load),
-// since others rely on what they find and the cache is a file no check
-// reads.
+// cachedReaders are the functions that name corpus.LoadCached, called or
+// passed as the loader of a command, by file and name as allowed is, and
+// why each may: what it finds is the session's or the user's, and nobody
+// else relies on it. validate and every write name corpus.Load, since
+// others rely on what they find and build information does not record
+// every input of a build. Each is where a command or a hook chooses how it
+// loads, so a function not listed reaches the cache only through one that
+// is.
 var cachedReaders = map[string]string{
-	"internal/claudecode/hooks.go:handler.corpus": "loads for the hooks, which tell an agent what to read",
-	"internal/cli/cli.go:loadCorpus":              "loads for resolve, explain, challenge and render, never for validate",
-	"internal/cli/sources.go:work":                "loads for the sources commands; examine writes through corpus.Publish",
+	"internal/claudecode/hooks.go:handler.corpus": "loads for the hooks, whose findings are the session's",
+	"internal/cli/commands.go:runResolve":         "tells which decisions cover a path",
+	"internal/cli/commands.go:runExplain":         "shows a decision",
+	"internal/cli/commands.go:runChallenge":       "shows what a decision rests on",
+	"internal/cli/commands.go:runRender":          "renders the corpus for reading",
+	"internal/cli/sources.go:runSourcesPending":   "observes sources into the user's own source cache",
+	"internal/cli/sources.go:runSourcesRead":      "reads a source",
 }
 
-// Only the readers listed load the corpus from the record cache.
+// Only the functions listed name the loader of the record cache.
 func TestOnlyReadersWhoseAnswerGuidesUseTheRecordCache(t *testing.T) {
 	root := filepath.Join("..", "..")
 	cached := map[string][]string{module + "/internal/corpus": {"LoadCached"}}

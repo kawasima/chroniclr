@@ -4,15 +4,16 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/kawasima/chroniclr/internal/decision"
-	"github.com/kawasima/chroniclr/internal/fsread"
+	"github.com/kawasima/chroniclr/internal/filelock"
 )
 
 var thisBuild = sha256.Sum256([]byte("this build"))
@@ -27,7 +28,7 @@ func cachedRoot(t *testing.T) (string, cacheFile) {
 	mustCreate(t, root, sampleDecision("D-7K3F9Q2M8X4C", "a/**"))
 	mustCreate(t, root, sampleDecision("D-0000000000A1", "b/**"))
 	put(t, root, "D-0000000000B2", broken)
-	return root, cacheFile{filepath.Join(root, DirName, ".local", "records.cache"), thisBuild, recordCacheLimit}
+	return root, cacheFile{filepath.Join(t.TempDir(), "records", "corpus"+cacheSuffix), thisBuild, recordCacheLimit}
 }
 
 func recordPath(root, id string) string {
@@ -199,8 +200,9 @@ func TestARecordTheCacheCannotGiveIsWrittenAgain(t *testing.T) {
 	}
 }
 
-// A cache larger than its limit is neither read nor written: the load is
-// the full one.
+// A cache larger than its limit is not read, and a load that finds more
+// than it can keep keeps nothing for the cache and does not write it: the
+// load is the full one.
 func TestACacheIsNoLargerThanItsLimit(t *testing.T) {
 	t.Parallel()
 	root, f := cachedRoot(t)
@@ -211,8 +213,62 @@ func TestACacheIsNoLargerThanItsLimit(t *testing.T) {
 	if got := statement(loadCached(root, small)); got != original {
 		t.Errorf("a cache over the limit gave statement %q", got)
 	}
-	if err := small.write(found(f, original)); !errors.Is(err, fsread.ErrTooLarge) {
-		t.Errorf("writing a cache over the limit: %v", err)
+	if after, _ := os.ReadFile(f.path); !bytes.Equal(after, data) {
+		t.Error("a cache over the limit was written")
+	}
+	cache := small.read()
+	if c := load(root, cache); !reflect.DeepEqual(c, Load(root)) || cache.changed() || len(cache.found) > 0 {
+		t.Errorf("a load over the limit kept %d records for the cache, or differs from Load", len(cache.found))
+	}
+}
+
+// The cache of a corpus is in the directory of caches, never in the
+// working tree, which whoever supplies the repository writes, and two
+// spellings of a root that a link makes one share it.
+func TestACacheIsKeptOutsideTheWorkingTree(t *testing.T) {
+	t.Parallel()
+	root, dir := newRoot(t), t.TempDir()
+	p, err := cachePath(dir, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(p) != dir {
+		t.Errorf("the cache of %s is at %s, not in %s", root, p, dir)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skip("no symbolic links here:", err)
+	}
+	if q, err := cachePath(dir, link); err != nil || q != p {
+		t.Errorf("through a link the cache is at %s (%v), not %s", q, err, p)
+	}
+}
+
+// Loads at once, each writing the cache as the others read it, each find
+// what Load finds.
+func TestLoadsAtOnceAreEachTheLoad(t *testing.T) {
+	t.Parallel()
+	root, f := cachedRoot(t)
+	want := Load(root)
+	var wg sync.WaitGroup
+	got := make([]*Corpus, 8)
+	for i := range got {
+		wg.Go(func() {
+			if i%2 == 1 {
+				// Half find a cache to read, whatever the others write.
+				os.Remove(f.path)
+			}
+			got[i] = loadCached(root, f)
+		})
+	}
+	wg.Wait()
+	for i, c := range got {
+		if !reflect.DeepEqual(c, want) {
+			t.Errorf("load %d differs from Load", i)
+		}
+	}
+	if got := loadCached(root, f); !reflect.DeepEqual(got, want) {
+		t.Error("a load from the cache they left differs from Load")
 	}
 }
 
@@ -256,5 +312,29 @@ func TestOnlyABuildOfNamedSourcesIsIdentified(t *testing.T) {
 	b, _ := identify(&debug.BuildInfo{Main: debug.Module{Version: "v0.3.1", Sum: "h1:main"}})
 	if a == b {
 		t.Error("two versions are identified alike")
+	}
+}
+
+// Pruning removes the caches and a writer's temporary files not written
+// for its age, and nothing else.
+func TestPruningRemovesOnlyOldCaches(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	old := time.Now().Add(-48 * time.Hour)
+	for name, aged := range map[string]bool{"a" + cacheSuffix: true, "b" + cacheSuffix: false, filelock.TempPrefix + "x": true, "other": true} {
+		p := filepath.Join(dir, name)
+		os.WriteFile(p, nil, 0o644)
+		if aged {
+			os.Chtimes(p, old, old)
+		}
+	}
+	pruneCaches(dir, 24*time.Hour)
+	var left []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if want := []string{"b" + cacheSuffix, "other"}; !reflect.DeepEqual(left, want) {
+		t.Errorf("left %v, want %v", left, want)
 	}
 }

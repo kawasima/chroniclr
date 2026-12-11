@@ -90,16 +90,29 @@ func read(path string, limit int64) ([]byte, error) {
 	if limit >= 0 && size > limit {
 		return nil, &fs.PathError{Op: "read", Path: path, Err: ErrTooLarge}
 	}
+	return fill(f, size, limit, path)
+}
+
+// fill reads r, which says it holds size bytes, to its end, refusing
+// more than limit bytes when limit is not negative; path names it in an
+// error.
+func fill(r io.Reader, size, limit int64, path string) ([]byte, error) {
 	// Read into a buffer of the size the file had when it was opened, and
 	// one byte more to see its end in the same read, as os.ReadFile does:
 	// growing a buffer from nothing allocates and copies the file several
-	// times. A file that grew meanwhile is still read to its end, or to
-	// limit.
-	data := make([]byte, 0, size+1)
+	// times. The size is what the file says of itself, so no more than
+	// maxPresize is taken on its word. A file that grew meanwhile is
+	// still read to its end, or to limit and one byte more, past which
+	// nothing is read.
+	end := int64(1<<63 - 1)
+	if limit >= 0 {
+		end = limit + 1
+	}
+	data := make([]byte, 0, min(size+1, end, maxPresize))
 	for {
-		n, err := f.Read(data[len(data):cap(data)])
+		n, err := r.Read(data[len(data):min(int64(cap(data)), end)])
 		data = data[:len(data)+n]
-		if limit >= 0 && int64(len(data)) > limit {
+		if int64(len(data)) >= end {
 			return nil, &fs.PathError{Op: "read", Path: path, Err: ErrTooLarge}
 		}
 		if err == io.EOF {
@@ -109,14 +122,13 @@ func read(path string, limit int64) ([]byte, error) {
 			return nil, err
 		}
 		if len(data) == cap(data) {
-			more := cap(data)
-			if limit >= 0 {
-				more = min(more, int(limit)+1-len(data))
-			}
-			data = slices.Grow(data, max(more, 1))
+			data = slices.Grow(data, len(data))
 		}
 	}
 }
+
+// maxPresize is the most read takes for a file before reading it.
+const maxPresize = 64 << 20
 
 // Dir reads the directory at path, as os.ReadDir does, following links;
 // what is not a directory cannot be read as one.
