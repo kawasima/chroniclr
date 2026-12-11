@@ -59,7 +59,7 @@ func runValidate(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	c, err := loadCorpus(env)
+	c, err := loadCorpus(env, corpus.Load)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func runResolve(env Env, args []string) error {
 	if *path == "" {
 		return errors.New("--path is required")
 	}
-	c, err := loadCorpus(env)
+	c, err := loadCorpus(env, corpus.LoadCached)
 	if err != nil {
 		return err
 	}
@@ -202,7 +202,7 @@ func runExplain(env Env, args []string) error {
 	if fl.NArg() != 1 {
 		return errors.New("usage: chroniclr explain <decision-id> [--section <name> [--of <digest>] [--page <n>]]")
 	}
-	c, err := loadCorpus(env)
+	c, err := loadCorpus(env, corpus.LoadCached)
 	if err != nil {
 		return err
 	}
@@ -254,7 +254,7 @@ func runChallenge(env Env, args []string) error {
 	if fl.NArg() != 1 {
 		return errors.New("usage: chroniclr challenge <decision-id> [--page <n>]")
 	}
-	c, err := loadCorpus(env)
+	c, err := loadCorpus(env, corpus.LoadCached)
 	if err != nil {
 		return err
 	}
@@ -282,7 +282,7 @@ func runRender(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	c, err := loadCorpus(env)
+	c, err := loadCorpus(env, corpus.LoadCached)
 	if err != nil {
 		return err
 	}

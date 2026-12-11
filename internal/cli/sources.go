@@ -17,13 +17,14 @@ import (
 	"github.com/kawasima/chroniclr/internal/source"
 )
 
-// work gathers what intake needs of the corpus the command works on.
-func work(env Env) (*intake.Work, error) {
-	root, err := corpusRoot(env)
+// work gathers what intake needs of the corpus the command works on,
+// loaded with load (loadCorpus).
+func work(env Env, load func(root string) *corpus.Corpus) (*intake.Work, error) {
+	c, err := loadCorpus(env, load)
 	if err != nil {
 		return nil, err
 	}
-	return intake.Open(context.Background(), corpus.Load(root), env.Now())
+	return intake.Open(context.Background(), c, env.Now())
 }
 
 func runSources(env Env, args []string) error {
@@ -45,7 +46,7 @@ func runSourcesPending(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	w, err := work(env)
+	w, err := work(env, corpus.LoadCached)
 	if err != nil {
 		return err
 	}
@@ -142,7 +143,7 @@ func runSourcesRead(env Env, args []string) error {
 		return errors.New("usage: chroniclr sources read <source or locator> [--page N]")
 	}
 	ref := fl.Arg(0)
-	w, err := work(env)
+	w, err := work(env, corpus.LoadCached)
 	if err != nil {
 		return err
 	}
@@ -282,7 +283,7 @@ func runExamine(env Env, args []string) error {
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	w, err := work(env)
+	w, err := work(env, corpus.Load)
 	if err != nil {
 		return err
 	}

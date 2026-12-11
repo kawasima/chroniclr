@@ -1,0 +1,137 @@
+id: D-GEH66T01Y5X3
+question: Q-P63857VKJCV6
+statement: Commands whose answer guides, the hooks, resolve, explain, challenge, render and the sources commands, load the corpus through corpus.LoadCached, which keeps in .chroniclr/.local/records.cache of each working tree the JSON of each record found valid, keyed by its kind and the SHA-256 of its file's content and stored with the identity of the build that checked it, and decodes a record whose content that build checked before from there without parsing or checking it again; validate and every write read the files alone (corpus.Load); which files there are, whether each can be read and what the records mean together are found anew at every load, invalid records are not kept, and a build is identified only when its build information names its sources, a released module with its checksum or a commit with nothing changed and no dependency replaced by a directory.
+rationale: 'Parsing and checking one record depends only on its content and on the build that does it, so its result can be kept by those and needs no invalidation; what records mean together changes with records added beside them, and project() costs about 2% of the allocation of a load, so it is not kept. Content, not path or stat data, decides a hit. The cache is a file no check reads, and build information does not record every input of a build (-overlay, a file Git ignores), so a check others rely on, validate in CI and the check before a write, reads the files alone; a reader whose answer guides gains the speed and risks only guidance. Kept in .chroniclr/.local/, which init already has Git ignore, the cache goes with its working tree: nothing to prune, no directory to configure, and one cache however the root is spelled. Go stamps a build in a checkout with a version from its commit, adding +dirty and vcs.modified=true for changes not committed, so the version alone cannot tell two builds apart. The file ends with a CRC-32C because a change inside a record''s JSON still decodes.'
+force: precedent
+scope:
+  include:
+  - internal/corpus/cache.go
+  - internal/corpus/corpus.go
+  - internal/claudecode/hooks.go
+  - internal/cli/cli.go
+  - internal/cli/commands.go
+  - internal/cli/sources.go
+context: 'D-54DQ5D8KA6E5 kept the cache in the user''s cache directory, per root, for the hooks alone. Asked to apply it to the commands as well, a design that let every load use the cache was attacked by a subagent: validate and writes would rest on a file no check reads; a cache directory set to a shared place would be pruned of files not Chroniclr''s; a root spelled two ways made two caches; temporary checkouts left caches behind. It also proposed .chroniclr/.local/.'
+criteria:
+- id: K1
+  text: A hook or command knows and decides the same with or without the cache, whatever state the cache is in, for a build that is what its build information says
+  priority: must
+- id: K2
+  text: What validate and a write find depends only on the record files
+  priority: must
+- id: K3
+  text: No record whose file did not change is parsed or checked again by a reader
+  priority: high
+- id: K4
+  text: Nothing to prune or configure
+  priority: medium
+options:
+- id: O1
+  text: Readers use a cache in .chroniclr/.local/ of the working tree; validate and writes read the files
+  chosen: true
+- id: O2
+  text: Every load uses the cache, validate and writes included
+  chosen: false
+  rejectedBecause: validate in CI and the check before a write would rest on a file no check reads, which a build that its information does not fully describe, or a process sharing the cache, could make wrong.
+- id: O3
+  text: Keep the cache in the user's cache directory, per root, and prune old files
+  chosen: false
+  rejectedBecause: It needs a directory setting, pruning by name in a directory a person may share, and keeps one cache per spelling of a root, where .chroniclr/.local/ needs none of it.
+- id: O4
+  text: Name the cache file by the build, so that two builds keep a cache each
+  chosen: false
+  rejectedBecause: Old builds' files would need pruning; two identified builds alternating in one working tree, which only a developer of Chroniclr meets, cost a full load each time, as with no cache.
+- id: O5
+  text: Keep records by path and stat data
+  chosen: false
+  rejectedBecause: A file rewritten with the same size and time would be served stale, and telling that apart needs the racy-identity handling of internal/worktree.
+- id: O6
+  text: Keep the projected corpus
+  chosen: false
+  rejectedBecause: A record added changes the lifecycle and force of others whose files did not change, so it needs invalidation by relations, for 2% of the allocation.
+arguments:
+- option: O1
+  criterion: K3
+  stance: pro
+  text: explain and resolve on 10,000 decisions take 145 ms instead of 240, as the hooks do.
+  claims:
+  - C1
+- option: O1
+  criterion: K1
+  stance: pro
+  text: Tests hold the cached load equal to Load and refuse a cache of another build, a damaged cache and a record edited since.
+  claims:
+  - C2
+- option: O2
+  criterion: K2
+  stance: con
+  text: Build information leaves out -overlay and files Git ignores.
+  claims:
+  - C3
+claims:
+- id: C1
+  text: On an Apple M3 Max, on a generated corpus of 10,000 decisions, chroniclr explain and resolve took about 240 ms built from 988830f and about 145 ms built from 55cae32 with the cache written; validate took about 235 ms in both.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: timing in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:55cae32
+- id: C2
+  text: TestALoadFromTheCacheIsTheLoad, TestTheCacheServesOnlyTheContentAndBuildItWasCheckedFor and TestOnlyABuildOfNamedSourcesIsIdentified pass.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: code:internal/corpus/cache_test.go
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:55cae32
+- id: C3
+  text: Go's build information records no -overlay setting, and vcs.modified follows git status, which leaves out files Git ignores.
+  kind: fact
+  status: unverified
+  provenance:
+    source: a review by a subagent in the session, of cmd/go/internal/load/pkg.go in Go 1.27
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: summary
+- id: C4
+  text: With every record in the cache, most of a load's CPU time on 10,000 decisions goes to opening and reading the record files, and the number of goroutines reading them makes no difference from 8 to 64.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: CPU profile and BenchmarkLoadCached runs in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:9c7d357
+consequences:
+  expected:
+  - A reader in an unchanged corpus parses and checks no record.
+  - A build with changes not committed, a test binary and go run of a local checkout always load in full.
+  - validate in CI reads every record file.
+  acceptedTradeoffs:
+  - Each working tree has its own cache, so its first reader loads in full.
+  - Every record file is still opened at every load (C4).
+  - A build made with -overlay, or with a file Git ignores added, is taken for the build it names, so a reader may be guided by records it would not accept (C3).
+  - A cache committed to the repository against .chroniclr/.gitignore would be read by the hooks.
+  - Two identified builds alternating in one working tree load in full each time.
+  reversal: 'Little is built on it: the cache file is expendable, and the README and spec/semantics.md describe it.'
+reconsiderWhen:
+- text: Opening the record files dominates latency on corpora people use, so stat data are worth their racy cases.
+  claims:
+  - C4
+- text: Go changes what build information records, so that a build with changes can no longer be told.
+  claims:
+  - C3
+- text: A reader's answer comes to be relied on as validate's is.
+supersedes:
+- D-54DQ5D8KA6E5
+recorded:
+  at: '2026-12-11T00:22:09Z'
+  by: agent:claude-code
+  session: e9914aa4-fdf7-4b31-a16f-139a6618c37c
+  baseCommit: 55cae326351b3951497d3090b7e3655881f69812

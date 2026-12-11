@@ -79,3 +79,41 @@ func TestAFileReplacedByALinkToItIsNotTheFileExamined(t *testing.T) {
 		t.Fatalf("a link to the file examined: %v", err)
 	}
 }
+
+// FileAtMost reads a file of up to its limit whole, and refuses a larger
+// one; File reads a file of any size whole.
+func TestFileAtMostReadsNoMoreThanItsLimit(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "f")
+	os.WriteFile(file, []byte("0123456789"), 0o644)
+	for _, c := range []struct {
+		limit int64
+		want  string
+		err   error
+	}{{-1, "0123456789", nil}, {10, "0123456789", nil}, {9, "", ErrTooLarge}, {0, "", ErrTooLarge}} {
+		got, err := read(file, c.limit)
+		if string(got) != c.want || !errors.Is(err, c.err) {
+			t.Errorf("limit %d: read %q, %v; want %q, %v", c.limit, got, err, c.want, c.err)
+		}
+	}
+}
+
+// A file read reads no more than its limit and one byte more, however
+// much more it holds than it said and however the buffer grows.
+func TestFillReadsNoMoreThanItsLimit(t *testing.T) {
+	t.Parallel()
+	for _, said := range []int64{0, 10, 1000} {
+		r := &endless{}
+		if _, err := fill(r, said, 100, "f"); !errors.Is(err, ErrTooLarge) || r.read > 101 {
+			t.Errorf("said %d: %v after reading %d bytes", said, err, r.read)
+		}
+	}
+}
+
+// endless gives as many bytes as each read asks.
+type endless struct{ read int }
+
+func (r *endless) Read(p []byte) (int, error) {
+	r.read += len(p)
+	return len(p), nil
+}

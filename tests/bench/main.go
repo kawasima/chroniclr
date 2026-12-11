@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -78,9 +79,12 @@ func main() {
 				cmd.Dir = root
 				return cmd
 			}
-			report(s.name, n, "hook PostToolUse(Read)", measure(*runs, hook("PostToolUse", "Read")))
-			report(s.name, n, "hook PreToolUse(Edit)", measure(*runs, hook("PreToolUse", "Edit")))
-			report(s.name, n, "resolve", measure(*runs, resolve))
+			report(s.name, n, "hook PostToolUse(Read)", measure(*runs, hook("PostToolUse", "Read"), false))
+			report(s.name, n, "hook PreToolUse(Edit)", measure(*runs, hook("PreToolUse", "Edit"), false))
+			// The first hook for a corpus, with no record cache; a build
+			// that cannot be identified never has one.
+			report(s.name, n, "hook PreToolUse(Edit), no record cache", measure(*runs, hook("PreToolUse", "Edit"), true))
+			report(s.name, n, "resolve", measure(*runs, resolve, false))
 			os.RemoveAll(root)
 		}
 	}
@@ -92,19 +96,31 @@ type result struct {
 	output int   // bytes of stdout of the last run
 }
 
-func measure(runs int, mk func(int) *exec.Cmd) result {
+// measure runs mk runs times, each with a user cache directory of the
+// case's own, which an empty one replaces before each run when cold, and
+// a session state of its own.
+func measure(runs int, mk func(int) *exec.Cmd, cold bool) result {
 	stateDir, _ := os.MkdirTemp("", "chroniclr-bench-state-")
 	defer os.RemoveAll(stateDir)
-	env := append(os.Environ(), "CHRONICLR_STATE_DIR="+stateDir)
+	cacheDir, _ := os.MkdirTemp("", "chroniclr-bench-cache-")
+	defer os.RemoveAll(cacheDir)
+	env := append(os.Environ(), "CHRONICLR_STATE_DIR="+stateDir, userCacheDir(cacheDir))
+	prepare := func(cmd *exec.Cmd) {
+		if cold {
+			os.RemoveAll(cacheDir)
+			os.Mkdir(cacheDir, 0o755)
+		}
+		cmd.Env = env
+	}
 	for i := range 5 { // warm the file system cache
 		cmd := mk(-i - 1)
-		cmd.Env = env
+		prepare(cmd)
 		cmd.Run()
 	}
 	var r result
 	for i := range runs {
 		cmd := mk(i)
-		cmd.Env = env
+		prepare(cmd)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		start := time.Now()
@@ -117,6 +133,20 @@ func measure(runs int, mk func(int) *exec.Cmd) result {
 	}
 	sort.Slice(r.times, func(i, j int) bool { return r.times[i] < r.times[j] })
 	return r
+}
+
+// userCacheDir is the variable by which os.UserCacheDir finds dir, or
+// under it, on this system.
+func userCacheDir(dir string) string {
+	switch runtime.GOOS {
+	case "windows":
+		return "LocalAppData=" + dir
+	case "darwin", "ios":
+		return "HOME=" + dir
+	case "plan9":
+		return "home=" + dir
+	}
+	return "XDG_CACHE_HOME=" + dir
 }
 
 func report(shape string, n int, name string, r result) {

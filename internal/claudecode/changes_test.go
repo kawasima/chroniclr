@@ -869,7 +869,7 @@ func TestATreeThatCannotBeObservedIsTold(t *testing.T) {
 // its work, not taken for an event with nothing to check.
 func TestUnreadableHookInputIsTold(t *testing.T) {
 	t.Parallel()
-	root := gitFixture(t)
+	root := fixture(t)
 	for _, in := range []string{
 		"{not json",
 		fmt.Sprintf(`{"session_id":%q,"cwd":%q,"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":"src/ast/Node.java"}`, testenv.SessionID(t, ""), root),

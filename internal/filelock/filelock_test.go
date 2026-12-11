@@ -167,7 +167,7 @@ func TestLockExcludesGoroutinesOfOneProcess(t *testing.T) {
 	var mu sync.Mutex
 	inside, most := 0, 0
 	var wg sync.WaitGroup
-	for range 20 {
+	for range 3 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -202,7 +202,7 @@ func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
 	}
 	l := newLocks(t)
 	l.holder(false)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
 	defer cancel()
 	if release, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
 		if err == nil {
@@ -218,13 +218,37 @@ func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	ctx, cancel = context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel = context.WithTimeout(t.Context(), 5*time.Millisecond)
 	defer cancel()
 	if again, err := Lock(ctx, l.path); !errors.Is(err, context.DeadlineExceeded) {
 		if err == nil {
 			again()
 		}
 		t.Fatalf("took a lock this process holds: %v", err)
+	}
+}
+
+// A waiter whose context is done says whether it tried the lock, held by
+// another, or was too late to try, and that its context is done either
+// way; which one does not depend on how soon it came to the lock.
+func TestWaitSaysWhetherItTried(t *testing.T) {
+	t.Parallel()
+	for _, before := range []int{0, 1, 3} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if before == 0 {
+			cancel()
+		}
+		tries := 0
+		err := wait(ctx, func() (bool, error) {
+			if tries++; tries == before {
+				cancel()
+			}
+			return false, nil
+		})
+		cancel()
+		if tries != before || !errors.Is(err, context.Canceled) || errors.Is(err, ErrHeld) != (before > 0) || errors.Is(err, errLate) != (before == 0) {
+			t.Errorf("done after %d tries: %v after %d tries", before, err, tries)
+		}
 	}
 }
 

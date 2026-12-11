@@ -124,12 +124,15 @@ func corpusRoot(env Env) (string, error) {
 	return root, nil
 }
 
-func loadCorpus(env Env) (*corpus.Corpus, error) {
+// loadCorpus loads the corpus the command works on with load, which the
+// command names: corpus.LoadCached for one whose result nobody else relies
+// on, corpus.Load for validate and every write.
+func loadCorpus(env Env, load func(root string) *corpus.Corpus) (*corpus.Corpus, error) {
 	root, err := corpusRoot(env)
 	if err != nil {
 		return nil, err
 	}
-	return corpus.Load(root), nil
+	return load(root), nil
 }
 
 // invocation is how the output should tell the reader to run chroniclr on

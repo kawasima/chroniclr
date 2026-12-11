@@ -1,0 +1,15 @@
+id: A-4V13WWP0K34W
+target:
+  decision: D-54DQ5D8KA6E5
+text: 'tests/bench with 15 to 30 runs per case on an Apple M3 Max, both builds made from commits with nothing changed: on 10,000 independent decisions a PreToolUse(Edit) hook took a median of 243 ms and 272 MB peak RSS built from 988830f, and 145 ms and 150 MB with every record in the cache built from 9c7d357; the first hook, with no cache, took 256 ms and 292 MB, about 6% longer than before, as it also writes the cache. On 1,000 it went from 31 ms to 20 ms. With 500 decisions of twenty annotations each it went only from 93 ms to 84 ms, so most of that case''s time is not in parsing.'
+provenance:
+  source: code:tests/bench/main.go
+  assertedBy: agent
+  recordedBy: agent:claude-code
+  extraction: observation
+  revision: git:9c7d357
+recorded:
+  at: '2026-12-11T00:00:23Z'
+  by: agent:claude-code
+  session: e9914aa4-fdf7-4b31-a16f-139a6618c37c
+  baseCommit: 9c7d357ea9a8e16a2ee4978c1955eed7a7e00ec9

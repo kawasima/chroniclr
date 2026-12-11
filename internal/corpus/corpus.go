@@ -4,6 +4,7 @@ package corpus
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -119,15 +120,24 @@ func IsRoot(dir string) bool {
 // Load reads every record under root/.chroniclr. What cannot be read, a
 // file or a directory of records, becomes a problem and does not stop the
 // rest from loading, so loading never fails. The result does not depend
-// on the order the filesystem lists files in.
+// on the order the filesystem lists files in. It reads the files alone, as
+// validate and every write do, since others rely on what they find
+// (LoadCached).
 func Load(root string) *Corpus {
+	return load(root, nil)
+}
+
+// load is Load, taking from cache, unless it is nil, each record this
+// build checked with the content its file has now, and adding to it every
+// record found valid.
+func load(root string, cache *recordCache) *Corpus {
 	c := empty(root)
-	loadKind(c, decision.KindQuestion, c.Questions)
-	loadKind(c, decision.KindDecision, c.Decisions)
-	loadKind(c, decision.KindWithdrawal, c.Withdrawals)
-	loadKind(c, decision.KindAnnotation, c.Annotations)
-	loadKind(c, decision.KindReframing, c.Reframings)
-	loadKind(c, decision.KindExamination, c.Examinations)
+	loadKind(c, decision.KindQuestion, c.Questions, cache)
+	loadKind(c, decision.KindDecision, c.Decisions, cache)
+	loadKind(c, decision.KindWithdrawal, c.Withdrawals, cache)
+	loadKind(c, decision.KindAnnotation, c.Annotations, cache)
+	loadKind(c, decision.KindReframing, c.Reframings, cache)
+	loadKind(c, decision.KindExamination, c.Examinations, cache)
 	c.project()
 	return c
 }
@@ -145,11 +155,12 @@ func empty(root string) *Corpus {
 	}
 }
 
-// loadKind reads every file of kind k into into, keyed by ID.
+// loadKind reads every file of kind k into into, keyed by ID, as load
+// does with cache.
 func loadKind[T any, PT interface {
 	*T
 	Record
-}](c *Corpus, k decision.Kind, into map[string]PT) {
+}](c *Corpus, k decision.Kind, into map[string]PT, cache *recordCache) {
 	dir := filepath.Join(c.Root, DirName, KindDir(k))
 	paths, err := recordFiles(dir)
 	if err != nil {
@@ -165,8 +176,7 @@ func loadKind[T any, PT interface {
 	}
 	type result struct {
 		path string
-		rec  PT
-		sum  string
+		read read[T, PT]
 		err  error
 	}
 	results := make([]result, len(paths))
@@ -183,12 +193,14 @@ func loadKind[T any, PT interface {
 			defer wg.Done()
 			for i := range next {
 				p := paths[i]
-				v := PT(new(T))
-				sum, err := readRecord(p, k, v)
+				r, err := readRecord[T, PT](p, k, cache)
 				if err == nil {
-					err = checkFileID(p, idOf(v))
+					err = checkFileID(p, idOf(r.rec))
 				}
-				results[i] = result{p, v, sum, err}
+				if err != nil || !cache.keep(r.raw) {
+					r.raw = nil
+				}
+				results[i] = result{p, r, err}
 			}
 		}()
 	}
@@ -204,12 +216,13 @@ func loadKind[T any, PT interface {
 				Subjects: []string{strings.TrimSuffix(filepath.Base(r.path), ".yaml")},
 				// The content is part of the violation: a file broken in a
 				// new way is a new problem.
-				Violations: []string{key("unreadable", rel, r.sum)},
+				Violations: []string{key("unreadable", rel, r.read.short())},
 				Message:    fmt.Sprintf("%s could not be read: %v", rel, r.err),
 				kind:       k, cause: r.err})
 			continue
 		}
-		into[idOf(r.rec)] = r.rec
+		into[idOf(r.read.rec)] = r.read.rec
+		cache.add(k, *r.read.sum, r.read.raw, r.read.fromCache)
 	}
 }
 
@@ -259,20 +272,61 @@ func recordFiles(dir string) ([]string, error) {
 	return out, nil
 }
 
-// readRecord decodes the record at path into v and returns a hash of the
-// file's content.
-func readRecord(path string, k decision.Kind, v Record) (string, error) {
+// read is what reading a record file found.
+type read[T any, PT interface {
+	*T
+	Record
+}] struct {
+	rec PT
+	// sum is the SHA-256 of the file's content, nil when the file could
+	// not be read.
+	sum *[sha256.Size]byte
+	// raw is the JSON rec was decoded from, kept only for a cache, and
+	// fromCache whether it was taken from there.
+	raw       []byte
+	fromCache bool
+}
+
+// short names the file's content in a violation: what a file broken in a
+// new way is, and nothing for a file that could not be read.
+func (r read[T, PT]) short() string {
+	if r.sum == nil {
+		return ""
+	}
+	return hex.EncodeToString(r.sum[:8])
+}
+
+// readRecord decodes the record at path. A record that cache holds for
+// the file's content, checked under this build, is decoded from there
+// without being checked again.
+func readRecord[T any, PT interface {
+	*T
+	Record
+}](path string, k decision.Kind, cache *recordCache) (read[T, PT], error) {
+	var r read[T, PT]
 	data, err := fsread.File(path)
 	if err != nil {
-		return "", err
+		return r, err
 	}
 	sum := sha256.Sum256(data)
-	h := hex.EncodeToString(sum[:8])
+	r.sum = &sum
+	if raw := cache.lookup(k, sum); raw != nil {
+		r.rec = PT(new(T))
+		if json.Unmarshal(raw, r.rec) == nil {
+			r.raw, r.fromCache = raw, true
+			return r, nil
+		}
+	}
+	r.rec = PT(new(T))
 	g, err := ParseYAML(data)
 	if err != nil {
-		return h, err
+		return r, err
 	}
-	return h, DecodeRecord(k, g, v)
+	raw, err := decodeRecord(k, g, r.rec)
+	if cache != nil {
+		r.raw = raw
+	}
+	return r, err
 }
 
 func checkFileID(path, id string) error {

@@ -1,0 +1,8 @@
+id: Q-P63857VKJCV6
+text: What may a hook reuse of what earlier hooks found by reading the records?
+background: 'Issue #17: every hook process reads, parses and checks every record, and nothing passes from one hook to the next, though records are added far more rarely than tools are called. What the records mean together, such as a decision''s lifecycle, changes with records added beside it; what one record holds changes only with its file.'
+recorded:
+  at: '2026-12-10T23:55:47Z'
+  by: agent:claude-code
+  session: e9914aa4-fdf7-4b31-a16f-139a6618c37c
+  baseCommit: 864906c3c3e8ec8380a95e2882ea425d46932019
