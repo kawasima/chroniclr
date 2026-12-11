@@ -184,7 +184,7 @@ var cachedReaders = map[string]string{
 }
 
 // Only the functions listed name the loader of the record cache.
-func TestOnlyReadersWhoseAnswerGuidesUseTheRecordCache(t *testing.T) {
+func TestOnlyTheListedFunctionsNameTheCachedLoader(t *testing.T) {
 	root := filepath.Join("..", "..")
 	cached := map[string][]string{module + "/internal/corpus": {"LoadCached"}}
 	used := map[string]bool{}
