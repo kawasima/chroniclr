@@ -15,8 +15,10 @@ import (
 )
 
 // Design review of PR #27: a hook that cannot have the session's lock in
-// its time for it tells why in its output, and leaves the state as it was,
-// which it cannot write safely.
+// its time for it tells so in its output, and leaves the state as it was,
+// which it cannot write safely. Why it could not, held or too late to try,
+// depends on how soon the hook comes to the lock, and is filelock's to say
+// (TestWaitSaysWhetherItTried).
 func TestAHookThatCannotHaveTheLockSaysSoAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -25,13 +27,12 @@ func TestAHookThatCannotHaveTheLockSaysSoAndWritesNothing(t *testing.T) {
 		event string
 		// since is how long before the hook was handled it began.
 		since time.Duration
-		says  string
 	}{
 		// Its time for the lock is nearly over, and another holds it.
-		{"held", true, "UserPromptSubmit", lockBy - 50*time.Millisecond, "held by another process"},
+		{"held", true, "UserPromptSubmit", lockBy - 50*time.Millisecond},
 		// Its time for the lock is over, as pruning may spend it: a lock
 		// nobody holds is not taken either.
-		{"late", false, "SessionStart", lockBy + time.Second, "the time to take it was over"},
+		{"late", false, "SessionStart", lockBy + time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -60,7 +61,7 @@ func TestAHookThatCannotHaveTheLockSaysSoAndWritesNothing(t *testing.T) {
 			if d := time.Since(began); d > 5*time.Second {
 				t.Fatalf("took %s", d)
 			}
-			if !strings.Contains(out.String(), c.says) {
+			if !strings.Contains(out.String(), "could not finish its "+c.event+" hook: the session's lock") {
 				t.Errorf("did not say why: %s", out.String())
 			}
 			if now, _ := os.ReadFile(state); !bytes.Equal(now, kept) {

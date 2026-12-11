@@ -228,6 +228,30 @@ func TestLockGivesUpWhenItsContextIsDone(t *testing.T) {
 	}
 }
 
+// A waiter whose context is done says whether it tried the lock, held by
+// another, or was too late to try, and that its context is done either
+// way; which one does not depend on how soon it came to the lock.
+func TestWaitSaysWhetherItTried(t *testing.T) {
+	t.Parallel()
+	for _, before := range []int{0, 1, 3} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if before == 0 {
+			cancel()
+		}
+		tries := 0
+		err := wait(ctx, func() (bool, error) {
+			if tries++; tries == before {
+				cancel()
+			}
+			return false, nil
+		})
+		cancel()
+		if tries != before || !errors.Is(err, context.Canceled) || errors.Is(err, ErrHeld) != (before > 0) || errors.Is(err, errLate) != (before == 0) {
+			t.Errorf("done after %d tries: %v after %d tries", before, err, tries)
+		}
+	}
+}
+
 // A lock is not taken once the time to take it is over, though nobody
 // holds it, and no lock file is made for it.
 func TestALockIsNeverTakenOnceItsContextIsDone(t *testing.T) {
