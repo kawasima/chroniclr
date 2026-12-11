@@ -1,7 +1,7 @@
-id: D-FYQRC5KXMRZE
+id: D-72NM8SC5HWDS
 question: Q-P63857VKJCV6
-statement: 'Each command names how it loads the corpus: the hooks, resolve, explain, challenge, render and the sources commands, whose findings nobody else relies on, through corpus.LoadCached, and validate and every write, examine included, through corpus.Load, which reads the files alone. LoadCached keeps, per corpus in chroniclr/records under the user cache directory, named by the root with its links resolved, the JSON of each record found valid, keyed by its kind and the SHA-256 of its file''s content and stored with the identity of the build that checked it, and decodes a record whose content that build checked before from there without parsing or checking it again; nothing in the working tree is read as a cache. Which files there are, whether each can be read and what the records mean together are found anew at every load, invalid records are not kept, and a build is identified only when its build information names its sources. Nothing the cache does makes a load fail, and Chroniclr waits for no other process to replace it; a load keeps for it no more than 64 MiB, charged as each record is read, the cache file is read no further, and a cache not written for 30 days is removed at the start of a session.'
-rationale: 'Parsing and checking one record depends only on its content and on the build that does it, so its result can be kept by those and needs no invalidation; what records mean together changes with records added beside them, and project() costs about 2% of the allocation of a load, so it is not kept. Content, not path or stat data, decides a hit. The cache is a file no check reads, and build information does not record every input of a build (-overlay, a file Git ignores), so a check others rely on, validate in CI and the check before a write, reads the files alone; a reader whose answer guides gains the speed and risks only guidance. Kept in .chroniclr/.local/, which init already has Git ignore, the cache goes with its working tree: nothing to prune, no directory to configure, and one cache however the root is spelled. Go stamps a build in a checkout with a version from its commit, adding +dirty and vcs.modified=true for changes not committed, so the version alone cannot tell two builds apart. The file ends with a CRC-32C because a change inside a record''s JSON still decodes. A review found that the cache could still fail or delay a load where a full load would not, an unbounded read, a write that waited for a reader on Windows, a damaged entry never written again, JSON kept by a load without a cache, because each failure had been handled as it was thought of; every use of the cache is therefore bounded and gives up, so the property holds of the operations, not of a list of failures. A second review found that the cache, kept in the working tree, could be supplied by whoever supplies the repository, its build ID and checksum being no secret, so the hooks could follow records validate never saw; that the limit was on the file, not on what a load kept for it; that fsread could read past its limit into capacity the buffer grew to; and that the loader was chosen inside helpers examine shared. Each came from a property held of a proxy: trust held of what the cache says of itself rather than of who could write it, a limit held of files rather than of what the work holds and reads, and a policy held inside shared helpers rather than where a command is. So the cache is kept where only the user writes, as the session state, which already decides whether an edit is refused, and the source cache are; what remains between LoadCached and Load is that others rely on what validate and writes find, and build information does not record every input of a build.'
+statement: 'Each command names how it loads the corpus: the hooks, resolve, explain, challenge, render and the sources commands, whose findings nobody else relies on, through corpus.LoadCached, and validate and every write, examine included, through corpus.Load, which reads the files alone. LoadCached keeps, per corpus in chroniclr/records under the user cache directory, named by the root with its links resolved, the JSON of each record found valid, keyed by its kind and the SHA-256 of its file''s content and stored with the identity of the build that checked it, and decodes a record whose content that build checked before from there without parsing or checking it again; nothing in the working tree is read as a cache. Which files there are, whether each can be read and what the records mean together are found anew at every load, invalid records are not kept, and a build is identified only when its build information names its sources. Nothing the cache does makes a load fail, and Chroniclr waits for no other process to replace it. The cache a load reads and the records it keeps to write, charged as each is found valid, are each at most 64 MiB; a load over that keeps none to write and still takes what it read. Whether a build uses caches, and where they are, is decided in one place, through which loading and pruning go, and a cache not written for 30 days is removed at the start of a session.'
+rationale: 'Parsing and checking one record depends only on its content and on the build that does it, so its result can be kept by those and needs no invalidation; what records mean together changes with records added beside them, and project() costs about 2% of the allocation of a load, so it is not kept. Content, not path or stat data, decides a hit. A cache is believed for who could write it, not for what it says of itself: its build ID and checksum are no secret, so it is kept where only the user writes, as the session state, which already decides whether an edit is refused, and the source cache are, and nothing in the working tree, which whoever supplies the repository writes, is read as one. Build information does not record every input of a build (-overlay, a file Git ignores), and others rely on what validate and every write find, so those read the files alone; each command names its loader where it is, so no shared helper decides it for a write. Go stamps a build in a checkout with a version from its commit, adding +dirty and vcs.modified=true for changes not committed, so the version alone cannot tell two builds apart. The file ends with a CRC-32C because a change inside a record''s JSON still decodes. Limits are held of what the work holds and reads, not of files: the read stops at its limit, and what a load keeps to write is charged as each valid record is found. Every use of the cache gives up rather than fails, and replacing it waits for no other process, so the property holds of the operations, not of a list of failures.'
 force: precedent
 scope:
   include:
@@ -12,7 +12,7 @@ scope:
   - internal/cli/commands.go
   - internal/cli/sources.go
   - internal/fsread/fsread.go
-context: 'D-54DQ5D8KA6E5 kept the cache in the user''s cache directory, per root, for the hooks alone. Asked to apply it to the commands as well, a design that let every load use the cache was attacked by a subagent: validate and writes would rest on a file no check reads; a cache directory set to a shared place would be pruned of files not Chroniclr''s; a root spelled two ways made two caches; temporary checkouts left caches behind. It also proposed .chroniclr/.local/. A review of the pull request pasted into the session without an author then found that a large cache could make a hook fail where a full load would not, that a file that could not be read was named by a hash of zeros, that a damaged entry was never written again, and that the guarantee in K1 claimed more than a checksum gives. A further review of 72f9161 found the cache''s place a change of trust boundary, the limit not applied while building, fsread able to read past its limit, examine loading from the cache through a shared helper, and K1 claiming that no use of the cache waits, which file system I/O cannot promise; an unanchored subagent reviewed the redesign in prose before it was written.'
+context: 'D-54DQ5D8KA6E5 kept the cache in the user''s cache directory, per root, for the hooks alone. Asked to apply it to the commands as well, a design that let every load use the cache was attacked by a subagent: validate and writes would rest on a file no check reads; a cache directory set to a shared place would be pruned of files not Chroniclr''s; a root spelled two ways made two caches; temporary checkouts left caches behind. It also proposed .chroniclr/.local/. A review of the pull request pasted into the session without an author then found that a large cache could make a hook fail where a full load would not, that a file that could not be read was named by a hash of zeros, that a damaged entry was never written again, and that the guarantee in K1 claimed more than a checksum gives. A further review of 72f9161 found the cache''s place a change of trust boundary, the limit not applied while building, fsread able to read past its limit, examine loading from the cache through a shared helper, and K1 claiming that no use of the cache waits, which file system I/O cannot promise; an unanchored subagent reviewed the redesign in prose before it was written. A review of 90fd2d9 found that the benchmark''s cold case removed the cache where it was no longer kept, that pruning ran in builds that use no cache, test binaries included, that the 64 MiB wording claimed more than the limits bound, that a record refused for its file''s name took room, and that the rationale still gave reasons of the design replaced.'
 criteria:
 - id: K1
   text: A reader knows and decides the same with a cache this build wrote as without one; a cache that is missing, unreadable, too large, of another build or found damaged changes nothing it finds, nothing the cache does makes a load fail, and Chroniclr waits for no other process to replace it
@@ -96,7 +96,7 @@ claims:
     extraction: observation
     revision: git:55cae32
 - id: C2
-  text: TestALoadFromTheCacheIsTheLoadAsTheCorpusChanges, TestAnUnreadableFileIsNamedByNoContent, TestTheCacheServesOnlyTheContentAndBuildItWasCheckedFor, TestARecordTheCacheCannotGiveIsWrittenAgain, TestACacheIsNoLargerThanItsLimit, TestACacheIsKeptOutsideTheWorkingTree, TestLoadsAtOnceAreEachTheLoad, TestPruningRemovesOnlyOldCaches, TestACacheThatCannotBeWrittenCostsNothing, TestFillReadsNoMoreThanItsLimit and TestOnlyTheListedFunctionsNameTheCachedLoader pass; keeping JSON for the cache past the limit, reading into the capacity past the limit, keeping the cache under the root, and examine loading through LoadCached each fail one of them.
+  text: TestALoadFromTheCacheIsTheLoadAsTheCorpusChanges, TestAnUnreadableFileIsNamedByNoContent, TestTheCacheServesOnlyTheContentAndBuildItWasCheckedFor, TestARecordTheCacheCannotGiveIsWrittenAgain, TestACacheIsNoLargerThanItsLimit, TestACacheIsKeptOutsideTheWorkingTree, TestLoadsAtOnceAreEachTheLoad, TestPruningRemovesOnlyOldCaches, TestOnlyValidRecordsTakeRoomInTheCache, TestABuildNotIdentifiedHasNoCaches, TestACacheThatCannotBeWrittenCostsNothing, TestFillReadsNoMoreThanItsLimit and TestOnlyTheListedFunctionsNameTheCachedLoader pass; keeping JSON for the cache past the limit, reading into the capacity past the limit, keeping the cache under the root, charging a record before its name is checked, and examine loading through LoadCached each fail one of them.
   kind: fact
   status: confirmed
   provenance:
@@ -104,7 +104,7 @@ claims:
     assertedBy: agent
     recordedBy: agent:claude-code
     extraction: observation
-    revision: git:4613c4a
+    revision: git:1ef9610
 - id: C3
   text: Go's build information records no -overlay setting, and vcs.modified follows git status, which leaves out files Git ignores.
   kind: fact
@@ -144,6 +144,16 @@ claims:
     recordedBy: agent:claude-code
     extraction: observation
     revision: git:80821ca
+- id: C7
+  text: tests/bench at 1ef9610, built from the commit, measured a PreToolUse hook on 10,000 independent decisions at 144 ms with the cache and 255 ms with each run given an empty user cache directory, and left the user cache directory as it was.
+  kind: fact
+  status: confirmed
+  provenance:
+    source: a run in the session, not kept
+    assertedBy: agent
+    recordedBy: agent:claude-code
+    extraction: observation
+    revision: git:1ef9610
 consequences:
   expected:
   - A reader in an unchanged corpus parses and checks no record.
@@ -154,11 +164,11 @@ consequences:
   - A build made with -overlay, or with a file Git ignores added, is taken for the build it names, so a reader may be guided by records it would not accept (C3).
   - Two identified builds alternating in one working tree load in full each time.
   - A cache rewritten on purpose with a valid checksum is believed by readers (C6).
-  - A corpus whose cache would be larger than 64 MiB, about twice that of 10,000 decisions, loads in full each time.
   - A cache read but not written for 30 days, as for a corpus that does not change, is removed, costing one full load.
   - Two spellings of a root that differ only in case on a file system that folds case keep two caches.
   - A cache directory several users can write is trusted as far as each of them, as the source cache is.
   - A record whose content two files hold is charged twice against the limit.
+  - A corpus whose valid records would take more than 64 MiB in the cache, about twice those of 10,000 decisions, writes none, and parses and checks again each record its last cache did not hold.
   reversal: 'Little is built on it: the cache file is expendable, and the README and spec/semantics.md describe it.'
 reconsiderWhen:
 - text: Opening the record files dominates latency on corpora people use, so stat data are worth their racy cases.
@@ -171,7 +181,7 @@ reconsiderWhen:
 supersedes:
 - D-TS8SKWXB8H5N
 recorded:
-  at: '2026-12-11T01:00:38Z'
+  at: '2026-12-11T01:22:17Z'
   by: agent:claude-code
   session: e9914aa4-fdf7-4b31-a16f-139a6618c37c
-  baseCommit: 4613c4a54e8d44edafff4c845066ee99028724f0
+  baseCommit: 1ef961089c381ab140645f568f05a81866747d88
